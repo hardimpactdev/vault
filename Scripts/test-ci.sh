@@ -30,6 +30,21 @@ python3 Scripts/test-app-groups.py
 xcodegen generate
 Scripts/build-chrome-focus-fixture.sh
 
+# Keep verbose build and fixture output out of the way of XCTest failures in
+# size-limited CI logs. Retain the full log alongside the other test evidence.
+run_xcode_tests() {
+    local log="$evidence/$1.log" status
+    shift
+    echo "Running Apple tests ($log)"
+    xcodebuild "$@" > "$log" 2>&1 || {
+        status=$?
+        grep -E '(^|: )error: |^Test Case .* failed |^Failing tests:' "$log" || true
+        tail -n 60 "$log"
+        return "$status"
+    }
+    tail -n 15 "$log"
+}
+
 # Restricted Mac entitlements require profiles even for ad-hoc signing.
 mac_skips=(
     -skip-testing:VaultMacTests/ChromeActivationTests # Requires switching the foreground app between Vault and a browser.
@@ -72,7 +87,7 @@ mac_skips=(
     -skip-testing:VaultMacTests/MacSharedStorageTests/testLegacyKeychainMigrationAndDeletionWithPublicFixture # Migration requires both legacy and shared Keychain groups.
     -skip-testing:VaultMacTests/SecurityRegressionTests/testProtectedKeychainUpdateRetainsSingleItem # Updating a protected item requires the shared Keychain group.
 )
-xcodebuild -project Vault.xcodeproj -scheme VaultMac -destination 'platform=macOS,arch=arm64' \
+run_xcode_tests mac -project Vault.xcodeproj -scheme VaultMac -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath .build-ci-mac -parallel-testing-enabled NO \
     CODE_SIGNING_ALLOWED=NO "${mac_skips[@]}" test
 
@@ -82,7 +97,7 @@ python3 Scripts/test-ssh-forwarding.py "$evidence/forwarded-openssh"
 phone=$(xcrun simctl create vault-ci 'iPhone 18 Pro')
 trap 'xcrun simctl delete "$phone"' EXIT
 # The Apple credential index XPC call can hang on an empty simulator.
-xcodebuild -project Vault.xcodeproj -scheme Vault -destination "platform=iOS Simulator,id=$phone" \
+run_xcode_tests iphone -project Vault.xcodeproj -scheme Vault -destination "platform=iOS Simulator,id=$phone" \
     -derivedDataPath .build-ci-ios -parallel-testing-enabled NO \
     CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
     -skip-testing:VaultTests/VaultTests/testAppleCodeIndexRoundTripOnEmptySimulator test
