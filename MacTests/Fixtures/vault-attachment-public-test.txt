@@ -1,0 +1,2 @@
+Vault attachment validation
+Public test content. No credentials or personal data.

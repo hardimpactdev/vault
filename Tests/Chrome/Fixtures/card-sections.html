@@ -1,0 +1,15 @@
+<!-- Synthetic checkout without a form: a card section, and a gift card section with its own security code and expiry. -->
+<main>
+<section id="card">
+  <div><label for="pan">Card number</label><input id="pan" autocomplete="cc-number"></div>
+  <div><label for="exp">Expiry</label><input id="exp" autocomplete="cc-exp" placeholder="MM / YY" maxlength="5"></div>
+  <div><label for="cvc">CVC</label><input id="cvc" autocomplete="cc-csc"></div>
+  <div><label for="first">First name on card</label><input id="first" autocomplete="cc-given-name">
+  <label for="last">Last name on card</label><input id="last" autocomplete="cc-family-name"></div>
+</section>
+<section id="gift">
+  <div><label for="gift-exp">Expiry</label><input id="gift-exp" autocomplete="cc-exp"></div>
+  <div><label for="gift-cvc">Security code</label><input id="gift-cvc" autocomplete="cc-csc"></div>
+</section>
+<button type="button">Pay</button>
+</main>

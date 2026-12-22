@@ -1,0 +1,20 @@
+<!-- Synthetic passkey sign-in shaped like webauthn.io: the sign-in button submits its form, the page fetches its options, then calls navigator.credentials.get(). ?auto=1 calls get() with no click. -->
+<form id="signin"><label for="username">Username</label><input id="username" name="username" autocomplete="username webauthn">
+<button id="authenticate">Authenticate</button></form>
+<p id="result">idle</p>
+<script>
+  const result = document.getElementById("result");
+  async function signIn() {
+    result.textContent = "fetching options";
+    await fetch(location.pathname, {cache: "no-store"}); // stands in for the server's options request
+    await new Promise(resolve => setTimeout(resolve, 300));
+    result.textContent = "waiting for passkey";
+    try {
+      const credential = await navigator.credentials.get({publicKey: {challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rpId: location.hostname, userVerification: "preferred", timeout: 30000}});
+      result.textContent = `signed ${credential?.id ? "credential" : "nothing"}`;
+    } catch (error) { result.textContent = `rejected ${error.name}`; }
+  }
+  document.getElementById("signin").addEventListener("submit", event => { event.preventDefault(); signIn(); });
+  if (new URLSearchParams(location.search).has("auto")) setTimeout(signIn, 1500);
+</script>

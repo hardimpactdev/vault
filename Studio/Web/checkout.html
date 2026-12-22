@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Example checkout form</title>
+<style>
+:root {font:14px -apple-system,BlinkMacSystemFont,system-ui;color-scheme:light dark;color:light-dark(#202024,#eee);background:light-dark(#f3f3f5,#19191b)}
+*{box-sizing:border-box}body{margin:0}header{height:44px;display:flex;align-items:center;padding:0 18px;border-bottom:1px solid light-dark(#d8d8dc,#3b3b40);font-size:12px;color:light-dark(#666,#aaa)}
+main{width:min(380px,calc(100% - 48px));margin:36px auto 0}h1{font-size:24px;margin:0 0 8px}p{color:light-dark(#666,#aaa);line-height:1.5;margin:0 0 22px}
+label{display:block;margin:0 0 8px;font-weight:500}input{width:100%;font:inherit;padding:12px;border:1px solid light-dark(#c6c6cc,#55555c);border-radius:9px;background:light-dark(#fff,#29292d);color:inherit;outline:none}
+input:focus{border-color:light-dark(#777,#aaa);box-shadow:0 0 0 3px light-dark(#0001,#fff1)}.field{margin-bottom:18px}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+button{font:inherit;cursor:pointer;border:0;border-radius:9px;padding:12px;background:light-dark(#242426,#eee);color:light-dark(#fff,#242426);width:100%}
+#result{margin-top:16px;min-height:20px;font-size:12px}#picker{position:fixed;display:none;border:0;border-radius:14px;box-shadow:0 8px 32px #0004;z-index:10;color-scheme:light dark}
+footer{position:fixed;bottom:18px;left:24px;right:24px;font-size:11px;color:light-dark(#777,#999);line-height:1.5}#reopen{margin-top:6px;background:transparent;color:inherit;border:1px solid light-dark(#ccc,#444)}
+</style></head><body><header>shop.example / checkout</header><main><h1>Payment</h1><p>Order total €48.00. Your card is charged when you pay.</p>
+<form id="checkout" action="/checkout/pay" method="post">
+<div class="field"><label for="number">Card number</label><input id="number" name="cardnumber" autocomplete="cc-number" inputmode="numeric" placeholder="1234 1234 1234 1234"></div>
+<div class="field"><label for="holder">Name on card</label><input id="holder" name="cardholder" autocomplete="cc-name" placeholder="Full name"></div>
+<div class="row"><div class="field"><label for="expiry">Expiry</label><input id="expiry" name="exp-date" autocomplete="cc-exp" inputmode="numeric" placeholder="MM / YY" maxlength="7"></div>
+<div class="field"><label for="cvc">CVC</label><input id="cvc" name="cvc" autocomplete="cc-csc" inputmode="numeric" placeholder="123" maxlength="4"></div></div>
+<button type="submit">Pay €48.00</button></form><div id="result" role="status"></div><button id="reopen" type="button">Show Vault cards</button></main>
+<iframe id="picker" title="Vault card suggestions"></iframe>
+<footer>Interactive example checkout · Public demo cards<br>Choose a card to fill these fields. Vault never submits a payment.</footer>
+<script src="../ChromeExtension/detector.js"></script><script src="checkout.js"></script></body></html>

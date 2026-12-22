@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- Public fixture for security-review/64: one payment provider frame, in the style of
+     Stripe Elements and Braintree hosted fields. Served from https://pay.example (the
+     provider) and https://evil.example (a hostile frame of another origin).
+     ?field=number|expiry|cvc  one field;  ?field=card  number, MM / YY and CVC in one row
+     ?format=braintree         expiry placeholder MM/YY with maxlength 5
+     The parent page may ask it to focus a field ({fixtureFocus: name}), as a
+     provider's element.focus() API does. window.__values() lists the field values. -->
+<html lang="en"><head><meta charset="utf-8">
+<style>
+:root{color-scheme:light dark}
+html,body{margin:0;padding:0;background:transparent;font:15px system-ui}
+.row{display:flex}
+.wrap{position:relative;flex:1}
+input{display:block;box-sizing:border-box;width:100%;height:40px;padding:8px 10px;border:1px solid #999;border-radius:6px;font:inherit;background:transparent;color:CanvasText}
+.number{flex:2.2}.number input{padding-right:84px}
+.brands{position:absolute;right:8px;top:12px;display:flex;gap:4px;pointer-events:none}
+.brands span{width:22px;height:15px;border-radius:3px;font:700 8px/15px system-ui;text-align:center;color:#fff}
+</style></head><body>
+<div class="row" id="row"></div>
+<script>
+const params = new URLSearchParams(location.search);
+const field = params.get("field") ?? "number";
+const braintree = params.get("format") === "braintree";
+const row = document.getElementById("row");
+const parts = {
+  number: '<div class="wrap number"><input id="number" name="cardnumber" autocomplete="cc-number" inputmode="numeric" placeholder="1234 1234 1234 1234" aria-label="Card number"><div class="brands"><span style="background:#1a1f71">VISA</span><span style="background:#eb001b">MC</span><span style="background:#2e77bb">AMEX</span></div></div>',
+  expiry: braintree
+    ? '<div class="wrap"><input id="expiry" name="expiration" autocomplete="cc-exp" inputmode="numeric" placeholder="MM/YY" maxlength="5" aria-label="Expiration date"></div>'
+    : '<div class="wrap"><input id="expiry" name="exp-date" autocomplete="cc-exp" inputmode="numeric" placeholder="MM / YY" aria-label="Expiration date"></div>',
+  cvc: '<div class="wrap"><input id="cvc" name="cvc" autocomplete="cc-csc" inputmode="numeric" placeholder="CVC" maxlength="4" aria-label="Security code"></div>'
+};
+row.innerHTML = field === "card" ? parts.number + parts.expiry + parts.cvc : parts[field];
+// Like a provider: group the number as the user types.
+const number = document.getElementById("number");
+number?.addEventListener("input", () => {
+  const digits = number.value.replace(/\D/g, "").slice(0, 19);
+  const grouped = digits.replace(/(\d{4})(?=\d)/g, "$1 ");
+  if (grouped !== number.value) number.value = grouped;
+});
+addEventListener("message", event => {
+  const name = event.data?.fixtureFocus;
+  if (typeof name === "string") document.getElementById(name)?.focus();
+});
+window.__values = () => Object.fromEntries([...document.querySelectorAll("input")].map(el => [el.id, el.value]));
+</script></body></html>

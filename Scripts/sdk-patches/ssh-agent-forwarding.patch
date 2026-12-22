@@ -1,0 +1,222 @@
+diff --git a/ssh_agent/src/server/connection.rs b/ssh_agent/src/server/connection.rs
+index 9077949..ef2b98d 100644
+--- a/ssh_agent/src/server/connection.rs
++++ b/ssh_agent/src/server/connection.rs
+@@ -152,6 +152,7 @@ async fn read_or_cancel<S: AsyncRead + Unpin>(
+ 
+ fn handle_extension_message(payload: &[u8], session_bind_state: &mut SessionBindState) -> Vec<u8> {
+     let Some((name, rest)) = read_ssh_string(payload) else {
++        session_bind_state.invalid = true;
+         return failure();
+     };
+     match name {
+@@ -182,6 +183,7 @@ async fn handle_message<K: KeyStore, A: AuthPolicy>(
+     keystore: &Arc<K>,
+     auth_policy: &Arc<A>,
+ ) -> Vec<u8> {
++    if session_bind_state.invalid { return failure(); }
+     let Some(message) = parse_message(msg) else {
+         error!("Received malformed message");
+         return failure();
+@@ -272,6 +274,7 @@ async fn handle_sign_request<K: KeyStore, A: AuthPolicy>(
+     auth_policy: &Arc<A>,
+ ) -> Vec<u8> {
+     debug!("handling sign request");
++    if session_bind_state.invalid { return failure(); }
+ 
+     let sign_request = SignRequest {
+         public_key: public_key.clone(),
+@@ -337,6 +340,27 @@ mod tests {
+         write_ssh_string, AlwaysAllowPolicy,
+     };
+ 
++    use super::{handle_session_bind, handle_message};
++    use crate::server::protocol::failure;
++
++    #[tokio::test]
++    async fn failed_bind_cannot_fall_back_to_direct_signing_or_listing() {
++        let mut state = SessionBindState::default();
++        assert_eq!(handle_session_bind(&[], &mut state), failure());
++        assert!(state.invalid);
++        let store = Arc::new(MockKeyStore::new());
++        struct MustNotAuthorize;
++        #[async_trait::async_trait]
++        impl AuthPolicy for MustNotAuthorize {
++            async fn authorize(&self, _: &AuthRequest) -> Result<bool, AuthError> { panic!("Failed bind reached authorization") }
++        }
++        let policy = Arc::new(MustNotAuthorize);
++        // No expectations: either policy/keystore call would panic.
++        let packet = make_sign_request_msg(&make_minimal_ed25519_blob(), b"public", 0);
++        assert_eq!(handle_message(&packet, None, &state, &store, &policy).await, failure());
++        assert_eq!(handle_message(&[REQUEST_IDENTITIES], None, &state, &store, &policy).await, failure());
++    }
++
+     fn make_minimal_rsa_blob() -> Vec<u8> {
+         let alg = b"ssh-rsa";
+         let mut blob = Vec::new();
+diff --git a/ssh_agent/src/server/session_bind.rs b/ssh_agent/src/server/session_bind.rs
+index 97e2b18..b2ab87b 100644
+--- a/ssh_agent/src/server/session_bind.rs
++++ b/ssh_agent/src/server/session_bind.rs
+@@ -12,6 +12,8 @@ use super::protocol::{read_ssh_string, RSA_SHA2_256, RSA_SHA2_512};
+ #[derive(Debug, Default)]
+ pub(super) struct SessionBindState {
+     pub is_forwarding: bool,
++    /// A failed bind permanently denies signing on this connection.
++    pub invalid: bool,
+     pub host_fingerprint: String,
+ }
+ 
+@@ -19,32 +21,37 @@ impl SessionBindState {
+     /// Parses and verifies a `session-bind@openssh.com` extension payload
+     ///
+     /// Returns `true` on success, `false` on any parse or verification failure — on failure
+-    /// the state is left unchanged.
++    /// binding metadata is unchanged and signing is permanently denied.
+     pub(super) fn parse_and_verify(&mut self, payload: &[u8]) -> bool {
+-        self.try_update(payload).is_some()
++        let verified = self.try_update(payload).is_some();
++        if !verified { self.invalid = true; }
++        verified
+     }
+ 
+     fn try_update(&mut self, payload: &[u8]) -> Option<()> {
+         let (hostkey_bytes, rest) = read_ssh_string(payload)?;
+         let (session_id, rest) = read_ssh_string(rest)?;
+         let (sig_outer, rest) = read_ssh_string(rest)?;
+-        let is_forwarding = rest.first().map(|&b| b == 1).unwrap_or(false);
++        let is_forwarding = match rest { [0] => false, [1] => true, _ => return None };
++        if session_id.is_empty() { return None; }
+ 
+         // sig_outer = [string alg_name][string raw_sig_bytes]
+         let (alg_bytes, sig_inner) = read_ssh_string(sig_outer)?;
+-        let (raw_sig, _) = read_ssh_string(sig_inner)?;
++        let (raw_sig, trailing) = read_ssh_string(sig_inner)?;
++        if !trailing.is_empty() { return None; }
+         let alg = std::str::from_utf8(alg_bytes).ok()?;
+ 
+         let pub_key = ssh_key::PublicKey::from_bytes(hostkey_bytes).ok()?;
+         let verified = match pub_key.key_data() {
+             KeyData::Ed25519(key) => {
++                if alg != "ssh-ed25519" { return None; }
+                 let sig = Signature::new(Algorithm::Ed25519, raw_sig.to_vec()).ok()?;
+                 key.verify(session_id, &sig).is_ok()
+             }
+             KeyData::Rsa(key) => verify_rsa(key, alg, session_id, raw_sig),
+-            KeyData::Ecdsa(_) => {
+-                warn!("session-bind ECDSA host key not yet supported");
+-                false
++            KeyData::Ecdsa(key) => {
++                let sig = Signature::new(alg.parse().ok()?, raw_sig.to_vec()).ok()?;
++                key.verify(session_id, &sig).is_ok()
+             }
+             _ => {
+                 warn!("session-bind received unknown host key type");
+@@ -130,6 +137,81 @@ mod tests {
+         }
+     }
+ 
++    fn payload_for(key: &ssh_key::PrivateKey, session: &[u8], signature_tail: &[u8]) -> Vec<u8> {
++        let sig: ssh_key::Signature = key.try_sign(session).unwrap();
++        let mut signature = Vec::new();
++        write_ssh_string(&mut signature, sig.algorithm().to_string().as_bytes());
++        write_ssh_string(&mut signature, sig.as_bytes());
++        signature.extend_from_slice(signature_tail);
++        let mut payload = Vec::new();
++        write_ssh_string(&mut payload, &key.public_key().to_bytes().unwrap());
++        write_ssh_string(&mut payload, session);
++        write_ssh_string(&mut payload, &signature);
++        payload.push(1);
++        payload
++    }
++
++    #[test]
++    fn ecdsa_curves_verify_and_reject_tampering_and_malformed_fields() {
++        use ssh_key::{Algorithm, EcdsaCurve, PrivateKey};
++        for curve in [EcdsaCurve::NistP256, EcdsaCurve::NistP384, EcdsaCurve::NistP521] {
++            let key = PrivateKey::random(&mut OsRng, Algorithm::Ecdsa { curve }).unwrap();
++            let valid = payload_for(&key, &[0x42;32], &[]);
++            assert!(apply(&valid).unwrap().is_forwarding);
++            let mut tampered = valid.clone(); let n=tampered.len(); tampered[n-2] ^= 1;
++            assert!(apply(&tampered).is_none());
++            for mut malformed in [payload_for(&key, &[0x42;32], &[0]), payload_for(&key, &[], &[])] {
++                assert!(apply(&malformed).is_none());
++                malformed.push(0); assert!(apply(&malformed).is_none());
++            }
++            let mut trailing = valid.clone(); trailing.push(0); assert!(apply(&trailing).is_none());
++            for n in 0..valid.len() { assert!(apply(&valid[..n]).is_none()); }
++        }
++    }
++
++    #[test]
++    fn wrong_ed25519_algorithm_and_signature_trailing_data_are_rejected() {
++        let key = ssh_key::PrivateKey::random(&mut OsRng, ssh_key::Algorithm::Ed25519).unwrap();
++        let valid = payload_for(&key, &[0x42;32], &[]);
++        let mut wrong = valid.clone();
++        let at = wrong.windows(11).position(|s| s == b"ssh-ed25519").unwrap();
++        // Change the signature algorithm, not the host key's algorithm.
++        let at = wrong[at+11..].windows(11).position(|s| s == b"ssh-ed25519").unwrap()+at+11;
++        wrong[at] = b'x'; assert!(apply(&wrong).is_none());
++        assert!(apply(&payload_for(&key, &[0x42;32], &[0])).is_none());
++        let mut state = SessionBindState::default();
++        assert!(!state.parse_and_verify(&wrong)); assert!(state.invalid);
++        assert!(state.parse_and_verify(&valid));
++        assert!(state.invalid, "A later valid bind cannot rehabilitate a failed connection");
++    }
++
++    #[test]
++    fn strict_fields_and_tampering_are_rejected_for_ed25519_rsa_and_ecdsa() {
++        use ssh_key::{Algorithm, EcdsaCurve, PrivateKey};
++        for algorithm in [Algorithm::Ed25519, Algorithm::Rsa { hash: None },
++            Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 }] {
++            let key = if matches!(algorithm, Algorithm::Rsa { .. }) {
++                PrivateKey::new(KeypairData::Rsa(RsaKeypair::random(&mut OsRng, 2048).unwrap()), "").unwrap()
++            } else { PrivateKey::random(&mut OsRng, algorithm).unwrap() };
++            let valid = payload_for(&key, &[0x42;32], &[]);
++            assert!(apply(&valid).is_some());
++            let mut bad_signature = valid.clone(); let n = bad_signature.len(); bad_signature[n-2] ^= 1;
++            let mut bad_session = valid.clone();
++            let host_len = u32::from_be_bytes(valid[..4].try_into().unwrap()) as usize;
++            bad_session[4+host_len+4] ^= 1;
++            let mut missing_boolean = valid.clone(); missing_boolean.pop();
++            let mut bad_boolean = valid.clone(); *bad_boolean.last_mut().unwrap() = 255;
++            let mut trailing = valid.clone(); trailing.push(0);
++            for malformed in [bad_signature, bad_session, missing_boolean, bad_boolean, trailing,
++                payload_for(&key, &[0x42;32], &[0]), payload_for(&key, &[], &[])] {
++                let mut state = SessionBindState::default();
++                assert!(!state.parse_and_verify(&malformed)); assert!(state.invalid);
++                assert!(state.parse_and_verify(&valid));
++                assert!(state.invalid, "A failed connection must never become direct/approved again");
++            }
++        }
++    }
++
+     #[test]
+     fn valid_ed25519_not_forwarding_returns_true() {
+         let keypair = Ed25519Keypair::random(&mut OsRng);
+@@ -269,21 +351,19 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn non_one_byte_treated_as_not_forwarding() {
++    fn invalid_boolean_is_rejected() {
+         let keypair = Ed25519Keypair::random(&mut OsRng);
+         let mut payload = make_session_bind_payload_ed25519(&keypair, &[0x42u8; 32], false);
+         *payload.last_mut().unwrap() = 2u8;
+-        let state = apply(&payload).unwrap();
+-        assert!(!state.is_forwarding);
++        assert!(apply(&payload).is_none());
+     }
+ 
+     #[test]
+-    fn missing_forwarding_byte_defaults_to_false() {
++    fn missing_boolean_is_rejected() {
+         let keypair = Ed25519Keypair::random(&mut OsRng);
+         let mut payload = make_session_bind_payload_ed25519(&keypair, &[0x42u8; 32], false);
+         payload.pop();
+-        let state = apply(&payload).unwrap();
+-        assert!(!state.is_forwarding);
++        assert!(apply(&payload).is_none());
+     }
+ 
+     #[test]

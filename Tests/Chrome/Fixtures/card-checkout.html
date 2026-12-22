@@ -1,0 +1,9 @@
+<!-- Synthetic checkout with autocomplete tokens, expiry selects and a billing name that must stay empty. -->
+<form action="/checkout/pay" method="post">
+<label for="billing">Full name</label><input id="billing" name="billing_name" autocomplete="name">
+<label for="holder">Name on card</label><input id="holder" name="holder" autocomplete="cc-name">
+<label for="pan">Card number</label><input id="pan" name="pan" autocomplete="cc-number" inputmode="numeric">
+<label for="month">Expiry month</label><select id="month" name="month" autocomplete="cc-exp-month"><option value="">Month</option><option value="1">01 - January</option><option value="2">02 - February</option><option value="3">03 - March</option><option value="4">04 - April</option><option value="5">05 - May</option><option value="6">06 - June</option><option value="7">07 - July</option><option value="8">08 - August</option><option value="9">09 - September</option><option value="10">10 - October</option><option value="11">11 - November</option><option value="12">12 - December</option></select>
+<label for="year">Expiry year</label><select id="year" name="year" autocomplete="cc-exp-year"><option value="">Year</option><option>2026</option><option>2027</option><option>2028</option><option>2029</option></select>
+<label for="cvc">Security code</label><input id="cvc" name="cvc" autocomplete="cc-csc" inputmode="numeric" maxlength="4">
+<button>Pay</button></form>

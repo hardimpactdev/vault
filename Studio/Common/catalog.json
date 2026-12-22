@@ -1,0 +1,1980 @@
+[
+  {
+    "id": "signin",
+    "title": "Sign in",
+    "group": "Account",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "Vault has no saved account, or the user chooses another server or account.",
+    "actions": [
+      "Enter server, email and master password",
+      "Continue to unlock or two-factor verification"
+    ],
+    "sources": [
+      "Mac/MacLockScreen.swift",
+      "Vault/ContentView.swift"
+    ],
+    "components": [
+      "KitTextField",
+      "KitGroup",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "first-run",
+        "title": "First run"
+      },
+      {
+        "id": "change-account",
+        "title": "Change account"
+      },
+      {
+        "id": "error",
+        "title": "Error"
+      },
+      {
+        "id": "two-factor",
+        "title": "Two factor"
+      }
+    ],
+    "width": 900,
+    "height": 640,
+    "flow": [
+      "signin",
+      "unlock",
+      "library"
+    ]
+  },
+  {
+    "id": "unlock",
+    "title": "Unlock Vault",
+    "group": "Account",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "A saved vault is locked after launch, timeout, app switching or a manual lock.",
+    "actions": [
+      "Authenticate with biometrics",
+      "Use the master password",
+      "Change account"
+    ],
+    "sources": [
+      "Mac/MacLockScreen.swift",
+      "Mac/DesktopUnlock.swift",
+      "Vault/ContentView.swift"
+    ],
+    "components": [
+      "KitShell",
+      "MacLockedSkeleton",
+      "ApprovalAuthenticationView"
+    ],
+    "states": [
+      {
+        "id": "touch-id",
+        "title": "Touch ID"
+      },
+      {
+        "id": "touch-id-waiting",
+        "title": "Waiting for Touch ID"
+      },
+      {
+        "id": "password",
+        "title": "Password"
+      },
+      {
+        "id": "password-typed",
+        "title": "Password typed"
+      },
+      {
+        "id": "error",
+        "title": "Error"
+      },
+      {
+        "id": "unlocking",
+        "title": "Unlocking"
+      },
+      {
+        "id": "biometrics-unavailable",
+        "title": "Biometrics unavailable"
+      }
+    ],
+    "width": 900,
+    "height": 640,
+    "flow": [
+      "unlock",
+      "library"
+    ]
+  },
+  {
+    "id": "library",
+    "title": "Items",
+    "group": "Vault",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "Vault is unlocked and the user opens the item collection.",
+    "actions": [
+      "Select an item",
+      "Search or filter",
+      "Create an entry"
+    ],
+    "sources": [
+      "Vault/VaultWindow.swift",
+      "Vault/ItemListColumn.swift",
+      "Vault/ContentView.swift"
+    ],
+    "components": [
+      "KitShell",
+      "KitSidebarRow",
+      "ItemRow",
+      "KitHeaderSearchField"
+    ],
+    "states": [
+      {
+        "id": "populated",
+        "title": "Populated"
+      },
+      {
+        "id": "empty",
+        "title": "Empty"
+      },
+      {
+        "id": "no-results",
+        "title": "No results"
+      },
+      {
+        "id": "favorites",
+        "title": "Favorites"
+      }
+    ],
+    "width": 900,
+    "height": 640,
+    "flow": [
+      "library",
+      "detail",
+      "edit-login"
+    ]
+  },
+  {
+    "id": "detail",
+    "title": "Entry details",
+    "group": "Vault",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user selects an entry from a collection or search result.",
+    "actions": [
+      "Reveal or copy permitted fields",
+      "Edit or duplicate",
+      "Move to Trash"
+    ],
+    "sources": [
+      "Vault/ItemDetailView.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitFieldRow",
+      "KitDisclosure",
+      "KitCopyButton",
+      "SSHPrivateKeyField"
+    ],
+    "states": [
+      {
+        "id": "login",
+        "title": "Login"
+      },
+      {
+        "id": "code",
+        "title": "Code"
+      },
+      {
+        "id": "ssh",
+        "title": "Ssh"
+      },
+      {
+        "id": "database",
+        "title": "Database"
+      },
+      {
+        "id": "note",
+        "title": "Note"
+      },
+      {
+        "id": "card",
+        "title": "Card"
+      },
+      {
+        "id": "identity",
+        "title": "Identity"
+      },
+      {
+        "id": "reprompt",
+        "title": "Reprompt"
+      }
+    ],
+    "width": 900,
+    "height": 640,
+    "flow": [
+      "library",
+      "detail",
+      "properties"
+    ]
+  },
+  {
+    "id": "settings",
+    "title": "Settings",
+    "group": "Vault",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user opens Settings from the sidebar or phone toolbar.",
+    "actions": [
+      "Manage account and unlock options",
+      "Inspect AutoFill and SSH settings",
+      "Sign out"
+    ],
+    "sources": [
+      "Mac/MacSettingsPage.swift",
+      "Vault/SettingsView.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitRow",
+      "KitSwitch",
+      "KitPicker",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "default",
+        "title": "Default"
+      },
+      {
+        "id": "error",
+        "title": "Error"
+      }
+    ],
+    "width": 900,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "health",
+    "title": "Password health",
+    "group": "Vault",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user opens Password health; analysis runs locally on unlocked entries.",
+    "actions": [
+      "Review weak or reused passwords",
+      "Open an affected entry"
+    ],
+    "sources": [
+      "Vault/VaultPages.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitRow",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "report",
+        "title": "Report"
+      },
+      {
+        "id": "empty",
+        "title": "Empty"
+      }
+    ],
+    "width": 900,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "trash",
+    "title": "Trash",
+    "group": "Vault",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user opens Trash to inspect deleted entries.",
+    "actions": [
+      "Restore an entry",
+      "Delete permanently"
+    ],
+    "sources": [
+      "Vault/VaultPages.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "ItemRow"
+    ],
+    "states": [
+      {
+        "id": "empty",
+        "title": "Empty"
+      },
+      {
+        "id": "populated",
+        "title": "Deleted entries"
+      }
+    ],
+    "width": 900,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "pending",
+    "title": "Pending changes",
+    "group": "Recovery",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "Unsent edits, write uncertainty or conflicts need review.",
+    "actions": [
+      "Review an edit",
+      "Retry after reconciliation",
+      "Discard a local draft"
+    ],
+    "sources": [
+      "Vault/VaultSyncStatus.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitNotice",
+      "KitRow"
+    ],
+    "states": [
+      {
+        "id": "empty",
+        "title": "Empty"
+      },
+      {
+        "id": "queued",
+        "title": "Waiting to sync"
+      },
+      {
+        "id": "conflict",
+        "title": "Changed on server"
+      },
+      {
+        "id": "uncertain",
+        "title": "Save not confirmed"
+      }
+    ],
+    "width": 900,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "edit-login",
+    "title": "Login editor",
+    "group": "Editors",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user creates this entry type or chooses Edit on an existing entry.",
+    "actions": [
+      "Edit fields",
+      "Save the entry",
+      "Cancel without saving"
+    ],
+    "sources": [
+      "Vault/LoginEditor.swift",
+      "Vault/EditorForm.swift",
+      "Vault/ItemListColumn.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitFieldRow",
+      "KitTextField",
+      "KitNotice",
+      "NewItemButton"
+    ],
+    "states": [
+      {
+        "id": "new",
+        "title": "New"
+      },
+      {
+        "id": "edit",
+        "title": "Edit"
+      },
+      {
+        "id": "error",
+        "title": "Error"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": [
+      "library",
+      "detail",
+      "edit-login"
+    ]
+  },
+  {
+    "id": "edit-note",
+    "title": "Secure note editor",
+    "group": "Editors",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user creates this entry type or chooses Edit on an existing entry.",
+    "actions": [
+      "Edit fields",
+      "Save the entry",
+      "Cancel without saving"
+    ],
+    "sources": [
+      "Vault/RecordEditor.swift",
+      "Vault/EditorForm.swift",
+      "Vault/ItemListColumn.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitFieldRow",
+      "KitTextField",
+      "KitNotice",
+      "NewItemButton"
+    ],
+    "states": [
+      {
+        "id": "new",
+        "title": "New"
+      },
+      {
+        "id": "edit",
+        "title": "Edit"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": [
+      "library",
+      "detail",
+      "edit-note"
+    ]
+  },
+  {
+    "id": "edit-card",
+    "title": "Card editor",
+    "group": "Editors",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user creates this entry type or chooses Edit on an existing entry.",
+    "actions": [
+      "Edit fields",
+      "Save the entry",
+      "Cancel without saving"
+    ],
+    "sources": [
+      "Vault/RecordEditor.swift",
+      "Vault/EditorForm.swift",
+      "Vault/ItemListColumn.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitFieldRow",
+      "KitTextField",
+      "KitNotice",
+      "NewItemButton"
+    ],
+    "states": [
+      {
+        "id": "new",
+        "title": "New"
+      },
+      {
+        "id": "edit",
+        "title": "Edit"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": [
+      "library",
+      "detail",
+      "edit-card"
+    ]
+  },
+  {
+    "id": "edit-identity",
+    "title": "Identity editor",
+    "group": "Editors",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user creates this entry type or chooses Edit on an existing entry.",
+    "actions": [
+      "Edit fields",
+      "Save the entry",
+      "Cancel without saving"
+    ],
+    "sources": [
+      "Vault/RecordEditor.swift",
+      "Vault/EditorForm.swift",
+      "Vault/ItemListColumn.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitFieldRow",
+      "KitTextField",
+      "KitNotice",
+      "NewItemButton"
+    ],
+    "states": [
+      {
+        "id": "new",
+        "title": "New"
+      },
+      {
+        "id": "edit",
+        "title": "Edit"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": [
+      "library",
+      "detail",
+      "edit-identity"
+    ]
+  },
+  {
+    "id": "edit-database",
+    "title": "Database editor",
+    "group": "Editors",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user creates this entry type or chooses Edit on an existing entry.",
+    "actions": [
+      "Edit fields",
+      "Save the entry",
+      "Cancel without saving"
+    ],
+    "sources": [
+      "Vault/DatabaseEditor.swift",
+      "Vault/EditorForm.swift",
+      "Vault/ItemListColumn.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitFieldRow",
+      "KitTextField",
+      "KitNotice",
+      "NewItemButton"
+    ],
+    "states": [
+      {
+        "id": "new",
+        "title": "New"
+      },
+      {
+        "id": "edit",
+        "title": "Edit"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": [
+      "library",
+      "detail",
+      "edit-database"
+    ]
+  },
+  {
+    "id": "edit-ssh",
+    "title": "SSH key editor",
+    "group": "Editors",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user creates this entry type or chooses Edit on an existing entry.",
+    "actions": [
+      "Edit fields",
+      "Save the entry",
+      "Cancel without saving"
+    ],
+    "sources": [
+      "Vault/SSHKeyEditor.swift",
+      "Vault/EditorForm.swift",
+      "Vault/ItemListColumn.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitFieldRow",
+      "KitTextField",
+      "KitNotice",
+      "NewItemButton"
+    ],
+    "states": [
+      {
+        "id": "new",
+        "title": "New"
+      },
+      {
+        "id": "edit",
+        "title": "Edit"
+      },
+      {
+        "id": "import",
+        "title": "Import"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": [
+      "library",
+      "detail",
+      "edit-ssh"
+    ]
+  },
+  {
+    "id": "properties",
+    "title": "Fields and folders",
+    "group": "Editors",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user edits an entry’s custom fields, favorite flag or folder.",
+    "actions": [
+      "Add, reorder or remove fields",
+      "Choose a folder",
+      "Save properties"
+    ],
+    "sources": [
+      "Vault/EntryPropertiesEditor.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitRow",
+      "KitPicker"
+    ],
+    "states": [
+      {
+        "id": "default",
+        "title": "Default"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "duplicate",
+    "title": "Duplicate entry",
+    "group": "Editors",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user chooses Duplicate in entry actions.",
+    "actions": [
+      "Choose a name and destination",
+      "Create a separate entry",
+      "Cancel"
+    ],
+    "sources": [
+      "Vault/DuplicateEntryEditor.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "default",
+        "title": "Default"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "folders",
+    "title": "Manage folders",
+    "group": "Organization",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user opens Manage folders from a scope menu or Settings.",
+    "actions": [
+      "Create or rename a folder",
+      "Preview folder deletion"
+    ],
+    "sources": [
+      "Vault/VaultChassis.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitRow"
+    ],
+    "states": [
+      {
+        "id": "list",
+        "title": "List"
+      },
+      {
+        "id": "empty",
+        "title": "Empty"
+      }
+    ],
+    "width": 520,
+    "height": 560,
+    "flow": []
+  },
+  {
+    "id": "delete-folder",
+    "title": "Delete folder",
+    "group": "Organization",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user previews deletion of a folder and its affected entries.",
+    "actions": [
+      "Keep entries without a folder",
+      "Move entries to Trash",
+      "Confirm or cancel"
+    ],
+    "sources": [
+      "Vault/FolderDeletionView.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitNotice",
+      "KitPicker"
+    ],
+    "states": [
+      {
+        "id": "keep-entries",
+        "title": "Keep entries"
+      },
+      {
+        "id": "trash-entries",
+        "title": "Trash entries"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "tag-filter",
+    "title": "Filter by tags",
+    "group": "Organization",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user opens the tag filter above the collection.",
+    "actions": [
+      "Select tags",
+      "Match any or all",
+      "Manage tags"
+    ],
+    "sources": [
+      "Vault/TagFilterView.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitRow",
+      "KitPicker"
+    ],
+    "states": [
+      {
+        "id": "selected",
+        "title": "Selected"
+      },
+      {
+        "id": "empty",
+        "title": "Empty"
+      }
+    ],
+    "width": 480,
+    "height": 520,
+    "flow": []
+  },
+  {
+    "id": "tags",
+    "title": "Manage tags",
+    "group": "Organization",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user opens Manage tags from the tag filter or Settings.",
+    "actions": [
+      "Rename, merge or delete a tag",
+      "Assign tags to entries"
+    ],
+    "sources": [
+      "Vault/TagManagementView.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitRow"
+    ],
+    "states": [
+      {
+        "id": "list",
+        "title": "List"
+      }
+    ],
+    "width": 520,
+    "height": 560,
+    "flow": []
+  },
+  {
+    "id": "edit-tag",
+    "title": "Edit tag",
+    "group": "Organization",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user chooses an operation on an existing tag.",
+    "actions": [
+      "Rename, merge or delete",
+      "Preview affected entries"
+    ],
+    "sources": [
+      "Vault/TagManagementView.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitNotice",
+      "KitPicker"
+    ],
+    "states": [
+      {
+        "id": "rename",
+        "title": "Rename"
+      },
+      {
+        "id": "merge",
+        "title": "Merge"
+      },
+      {
+        "id": "delete",
+        "title": "Delete"
+      }
+    ],
+    "width": 480,
+    "height": 380,
+    "flow": []
+  },
+  {
+    "id": "assign-tags",
+    "title": "Assign tags",
+    "group": "Organization",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user chooses Add tag to entries in tag management.",
+    "actions": [
+      "Choose entries and a tag",
+      "Preview the operation"
+    ],
+    "sources": [
+      "Vault/TagManagementView.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitRow"
+    ],
+    "states": [
+      {
+        "id": "default",
+        "title": "Default"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "tag-preview",
+    "title": "Review tag change",
+    "group": "Organization",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user previews a tag operation before applying it.",
+    "actions": [
+      "Inspect affected entries",
+      "Apply or cancel"
+    ],
+    "sources": [
+      "Vault/TagManagementView.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "rename",
+        "title": "Rename"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "otp",
+    "title": "Add verification code",
+    "group": "Editors",
+    "platforms": [
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "Vault receives an otpauth link or a scanned TOTP QR code.",
+    "actions": [
+      "Choose a login",
+      "Confirm replacing an existing code",
+      "Save or cancel"
+    ],
+    "sources": [
+      "Vault/OTPSetupView.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitRow"
+    ],
+    "states": [
+      {
+        "id": "choose-login",
+        "title": "Choose login"
+      }
+    ],
+    "width": 520,
+    "height": 560,
+    "flow": []
+  },
+  {
+    "id": "attachment",
+    "title": "Attachment preview",
+    "group": "Vault",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user opens an attachment from entry details.",
+    "actions": [
+      "Read supported in-memory content",
+      "Close the preview"
+    ],
+    "sources": [
+      "Vault/AttachmentPreview.swift"
+    ],
+    "components": [
+      "NavigationStack",
+      "ContentUnavailableView",
+      "ProgressView"
+    ],
+    "states": [
+      {
+        "id": "text",
+        "title": "Text attachment"
+      },
+      {
+        "id": "unavailable",
+        "title": "Unavailable"
+      }
+    ],
+    "width": 620,
+    "height": 580,
+    "flow": []
+  },
+  {
+    "id": "tableplus",
+    "title": "Import from TablePlus",
+    "group": "Editors",
+    "platforms": [
+      "Mac"
+    ],
+    "trigger": "The user chooses Import from TablePlus in Mac Settings.",
+    "actions": [
+      "Select an export",
+      "Review database connections",
+      "Import or cancel"
+    ],
+    "sources": [
+      "Mac/TablePlusImportView.swift"
+    ],
+    "components": [
+      "VaultSheet",
+      "KitGroup",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "choose-file",
+        "title": "Choose file"
+      }
+    ],
+    "width": 560,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "ssh-approval",
+    "title": "SSH approval",
+    "group": "Access",
+    "platforms": [
+      "Mac"
+    ],
+    "trigger": "An unapproved application asks the SSH agent to unlock Vault or sign with a selected key.",
+    "actions": [
+      "Authenticate",
+      "Use the master password",
+      "Cancel the request"
+    ],
+    "sources": [
+      "Mac/AccessRequestWindow.swift",
+      "Mac/SSHApproval.swift"
+    ],
+    "components": [
+      "AccessRequesterIcon",
+      "ApprovalAuthenticationView",
+      "MasterPasswordField",
+      "KitIconButton"
+    ],
+    "states": [
+      {
+        "id": "unlock",
+        "title": "Unlock"
+      },
+      {
+        "id": "sign",
+        "title": "Sign"
+      },
+      {
+        "id": "password",
+        "title": "Password"
+      },
+      {
+        "id": "password-error",
+        "title": "Password error"
+      },
+      {
+        "id": "long-request",
+        "title": "Long request"
+      }
+    ],
+    "width": 360,
+    "height": 400,
+    "flow": [
+      "ssh-approval",
+      "unlock"
+    ]
+  },
+  {
+    "id": "browser-unlock",
+    "title": "Browser or Conn unlock",
+    "group": "Access",
+    "platforms": [
+      "Mac"
+    ],
+    "trigger": "A browser fill or Conn request needs a locked Vault session.",
+    "actions": [
+      "Authenticate in the request panel",
+      "Use master password",
+      "Use another provider when available"
+    ],
+    "sources": [
+      "Mac/AccessRequestWindow.swift",
+      "Mac/ChromeNativeHost.swift"
+    ],
+    "components": [
+      "AccessRequesterIcon",
+      "ApprovalAuthenticationView",
+      "KitIconButton"
+    ],
+    "states": [
+      {
+        "id": "biometric",
+        "title": "Biometric"
+      },
+      {
+        "id": "password",
+        "title": "Password"
+      },
+      {
+        "id": "password-error",
+        "title": "Password error"
+      },
+      {
+        "id": "conn",
+        "title": "Conn"
+      }
+    ],
+    "width": 360,
+    "height": 400,
+    "flow": []
+  },
+  {
+    "id": "chrome-passkey",
+    "title": "Chrome passkey sign-in",
+    "group": "Browser",
+    "platforms": [
+      "Mac"
+    ],
+    "trigger": "Chrome starts a WebAuthn assertion. One native panel at Chrome's top right owns the whole attempt. An unlocked Vault signs with no Touch ID or master password; a passive offer waits for a click, and a locked Vault asks once to unlock.",
+    "actions": [
+      "Choose an identity",
+      "Unlock with Touch ID",
+      "Use master password",
+      "Try again",
+      "Use another provider",
+      "Cancel"
+    ],
+    "sources": [
+      "Mac/ChromePasskeyPanel.swift"
+    ],
+    "components": [
+      "AccessRequesterIcon",
+      "ApprovalAuthenticationView",
+      "BrowserRequestList",
+      "BrowserRequestRow",
+      "ItemIcon",
+      "KitIconButton",
+      "KitButtonStyle",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "single-choice",
+        "title": "One identity, waiting for a click"
+      },
+      {
+        "id": "single-locked",
+        "title": "One identity, locked"
+      },
+      {
+        "id": "multiple-choice",
+        "title": "Several identities"
+      },
+      {
+        "id": "multiple-locked",
+        "title": "Several identities, locked"
+      },
+      {
+        "id": "password",
+        "title": "Unlock with master password"
+      },
+      {
+        "id": "password-error",
+        "title": "Master password error"
+      },
+      {
+        "id": "cancelled",
+        "title": "Unlock stopped, Try again"
+      },
+      {
+        "id": "signing",
+        "title": "Signing"
+      },
+      {
+        "id": "multiple-signing",
+        "title": "Signing, several identities"
+      },
+      {
+        "id": "error",
+        "title": "Signing failed"
+      },
+      {
+        "id": "none",
+        "title": "No passkey"
+      }
+    ],
+    "width": 360,
+    "height": 420,
+    "flow": [
+      "chrome-passkey"
+    ]
+  },
+  {
+    "id": "chrome-fill",
+    "title": "Browser login picker",
+    "group": "Browser",
+    "platforms": [
+      "Mac"
+    ],
+    "trigger": "The browser explicitly asks Vault to fill a login or choose another account.",
+    "actions": [
+      "Choose a matching login",
+      "Cancel"
+    ],
+    "sources": [
+      "Mac/ChromeFillView.swift"
+    ],
+    "components": [
+      "BrowserRequestRow",
+      "KitGroup",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "matches",
+        "title": "Matches"
+      },
+      {
+        "id": "none",
+        "title": "None"
+      },
+      {
+        "id": "error",
+        "title": "Error"
+      }
+    ],
+    "width": 420,
+    "height": 480,
+    "flow": []
+  },
+  {
+    "id": "chrome-save",
+    "title": "Save or update password",
+    "group": "Browser",
+    "platforms": [
+      "Mac"
+    ],
+    "trigger": "The browser submits a captured password for explicit review.",
+    "actions": [
+      "Create a login or update a match",
+      "Cancel"
+    ],
+    "sources": [
+      "Mac/ChromeFillView.swift",
+      "Shared/PasswordSave.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitTextField",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "new",
+        "title": "New"
+      },
+      {
+        "id": "update",
+        "title": "Update"
+      }
+    ],
+    "width": 420,
+    "height": 520,
+    "flow": []
+  },
+  {
+    "id": "chrome-create",
+    "title": "Create a browser passkey",
+    "group": "Browser",
+    "platforms": [
+      "Mac"
+    ],
+    "trigger": "A website asks Vault to create a passkey.",
+    "actions": [
+      "Choose an existing login or a new entry",
+      "Save through Vault",
+      "Cancel"
+    ],
+    "sources": [
+      "Mac/ChromeFillView.swift",
+      "Shared/PasskeySaveView.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitRow",
+      "KitNotice"
+    ],
+    "states": [
+      {
+        "id": "default",
+        "title": "Default"
+      }
+    ],
+    "width": 420,
+    "height": 520,
+    "flow": []
+  },
+  {
+    "id": "native-provider",
+    "title": "Mac AutoFill",
+    "group": "AutoFill",
+    "platforms": [
+      "Mac"
+    ],
+    "trigger": "macOS or Safari invokes Vault’s credential provider.",
+    "actions": [
+      "Unlock",
+      "Choose a password, code or passkey",
+      "Create a passkey",
+      "Cancel"
+    ],
+    "sources": [
+      "Mac/MacProviderView.swift"
+    ],
+    "components": [
+      "BrowserRequestRow",
+      "KitGroup",
+      "KitNotice",
+      "MasterPasswordField"
+    ],
+    "states": [
+      {
+        "id": "locked",
+        "title": "Locked"
+      },
+      {
+        "id": "passwords",
+        "title": "Passwords"
+      },
+      {
+        "id": "codes",
+        "title": "Codes"
+      },
+      {
+        "id": "passkeys",
+        "title": "Passkeys"
+      },
+      {
+        "id": "create",
+        "title": "Create"
+      },
+      {
+        "id": "configuring",
+        "title": "Configuring"
+      },
+      {
+        "id": "error",
+        "title": "Error"
+      }
+    ],
+    "width": 420,
+    "height": 540,
+    "flow": []
+  },
+  {
+    "id": "phone-provider",
+    "title": "iOS AutoFill",
+    "group": "AutoFill",
+    "platforms": [
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "iOS invokes Vault to fill a password or verification code.",
+    "actions": [
+      "Unlock",
+      "Choose a matching account",
+      "Cancel"
+    ],
+    "sources": [
+      "AutoFill/CredentialProviderViewController.swift"
+    ],
+    "components": [
+      "AutoFillView"
+    ],
+    "states": [
+      {
+        "id": "locked",
+        "title": "Locked"
+      },
+      {
+        "id": "passwords",
+        "title": "Passwords"
+      },
+      {
+        "id": "codes",
+        "title": "Codes"
+      },
+      {
+        "id": "error",
+        "title": "Error"
+      }
+    ],
+    "width": 393,
+    "height": 700,
+    "flow": []
+  },
+  {
+    "id": "phone-passkey",
+    "title": "iOS passkey sign-in",
+    "group": "AutoFill",
+    "platforms": [
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "iOS asks Vault’s credential provider for a passkey assertion.",
+    "actions": [
+      "Unlock",
+      "Choose an identity",
+      "Cancel"
+    ],
+    "sources": [
+      "AutoFill/PasskeyAutoFillView.swift"
+    ],
+    "components": [
+      "PasskeyAutoFillView"
+    ],
+    "states": [
+      {
+        "id": "locked",
+        "title": "Locked"
+      },
+      {
+        "id": "choice",
+        "title": "Choice"
+      },
+      {
+        "id": "none",
+        "title": "None"
+      }
+    ],
+    "width": 393,
+    "height": 700,
+    "flow": []
+  },
+  {
+    "id": "phone-create",
+    "title": "iOS passkey registration",
+    "group": "AutoFill",
+    "platforms": [
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "iOS asks Vault to save a new passkey.",
+    "actions": [
+      "Unlock",
+      "Choose a destination",
+      "Create or cancel"
+    ],
+    "sources": [
+      "AutoFill/PasskeyRegistrationView.swift"
+    ],
+    "components": [
+      "PasskeySaveContent"
+    ],
+    "states": [
+      {
+        "id": "locked",
+        "title": "Locked"
+      },
+      {
+        "id": "default",
+        "title": "Default"
+      }
+    ],
+    "width": 393,
+    "height": 700,
+    "flow": []
+  },
+  {
+    "id": "phone-save",
+    "title": "iOS password save",
+    "group": "AutoFill",
+    "platforms": [
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "iOS asks Vault to save or update a password.",
+    "actions": [
+      "Unlock",
+      "Review a destination",
+      "Save or cancel"
+    ],
+    "sources": [
+      "AutoFill/PasswordSaveView.swift"
+    ],
+    "components": [
+      "PasswordSaveView"
+    ],
+    "states": [
+      {
+        "id": "review",
+        "title": "Review"
+      }
+    ],
+    "width": 393,
+    "height": 700,
+    "flow": []
+  },
+  {
+    "id": "extension-inline",
+    "title": "Inline account suggestions",
+    "group": "Extension",
+    "platforms": [
+      "Extension"
+    ],
+    "trigger": "A focused website field asks the extension for account suggestions or password tools.",
+    "actions": [
+      "Focus username or password to show suggestions",
+      "Choose an account to fill the demo form",
+      "Generate a password, submit the form, and confirm saving",
+      "Unlock or retry the simulated connection"
+    ],
+    "sources": [
+      "ChromeExtension/picker.html",
+      "ChromeExtension/picker.js"
+    ],
+    "components": [
+      "Extension HTML/CSS"
+    ],
+    "states": [
+      {
+        "id": "matches",
+        "title": "Matches"
+      },
+      {
+        "id": "locked",
+        "title": "Locked"
+      },
+      {
+        "id": "empty",
+        "title": "Empty"
+      },
+      {
+        "id": "error",
+        "title": "Error"
+      },
+      {
+        "id": "save-new",
+        "title": "Save new"
+      },
+      {
+        "id": "save-update",
+        "title": "Save update"
+      },
+      {
+        "id": "saved",
+        "title": "Saved"
+      },
+      {
+        "id": "disconnected",
+        "title": "Disconnected"
+      }
+    ],
+    "width": 620,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "extension-card-inline",
+    "title": "Inline card suggestions",
+    "group": "Extension",
+    "platforms": [
+      "Extension"
+    ],
+    "trigger": "A focused card field on an HTTPS checkout page asks the extension for the user's payment cards.",
+    "actions": [
+      "Focus the card number field to show cards",
+      "Choose a card to fill number, name, expiry and security code",
+      "Unlock Vault to list cards",
+      "Submit the demo payment yourself; Vault never submits it"
+    ],
+    "sources": [
+      "ChromeExtension/picker.html",
+      "ChromeExtension/picker.js",
+      "ChromeExtension/detector.js",
+      "ChromeExtension/fields.js",
+      "Studio/Web/checkout.html"
+    ],
+    "components": [
+      "Extension HTML/CSS"
+    ],
+    "states": [
+      {
+        "id": "matches",
+        "title": "Matches"
+      },
+      {
+        "id": "locked",
+        "title": "Locked"
+      },
+      {
+        "id": "empty",
+        "title": "Empty"
+      },
+      {
+        "id": "filled",
+        "title": "Filled"
+      }
+    ],
+    "width": 620,
+    "height": 640,
+    "flow": []
+  },
+  {
+    "id": "extension-popup",
+    "title": "Extension toolbar popup",
+    "group": "Extension",
+    "platforms": [
+      "Extension"
+    ],
+    "trigger": "The user clicks the Vault toolbar icon.",
+    "actions": [
+      "Inspect connection or permission state",
+      "Retry or enable suggestions where offered"
+    ],
+    "sources": [
+      "ChromeExtension/inline-setup.html",
+      "ChromeExtension/inline-setup.js"
+    ],
+    "components": [
+      "Extension HTML/CSS"
+    ],
+    "states": [
+      {
+        "id": "disabled",
+        "title": "Disabled"
+      },
+      {
+        "id": "enabled",
+        "title": "Enabled"
+      }
+    ],
+    "width": 420,
+    "height": 600,
+    "flow": []
+  },
+  {
+    "id": "extension-setup",
+    "title": "Extension setup",
+    "group": "Extension",
+    "platforms": [
+      "Extension"
+    ],
+    "trigger": "The user opens the extension options page to check the Mac connection and permissions.",
+    "actions": [
+      "Inspect connection or permission state",
+      "Retry or enable suggestions where offered"
+    ],
+    "sources": [
+      "ChromeExtension/setup.html",
+      "ChromeExtension/setup.js"
+    ],
+    "components": [
+      "Extension HTML/CSS"
+    ],
+    "states": [
+      {
+        "id": "connected",
+        "title": "Connected"
+      },
+      {
+        "id": "disconnected",
+        "title": "Disconnected"
+      }
+    ],
+    "width": 420,
+    "height": 600,
+    "flow": []
+  },
+  {
+    "id": "extension-status",
+    "title": "Extension status",
+    "group": "Extension",
+    "platforms": [
+      "Extension"
+    ],
+    "trigger": "The browser opens the extension connection status popup.",
+    "actions": [
+      "Inspect connection or permission state",
+      "Retry or enable suggestions where offered"
+    ],
+    "sources": [
+      "ChromeExtension/status.html",
+      "ChromeExtension/status.js"
+    ],
+    "components": [
+      "Extension HTML/CSS"
+    ],
+    "states": [
+      {
+        "id": "default",
+        "title": "Default"
+      }
+    ],
+    "width": 420,
+    "height": 600,
+    "flow": []
+  },
+  {
+    "id": "safari-setup",
+    "title": "Safari extension popup",
+    "group": "Extension",
+    "platforms": [
+      "Extension"
+    ],
+    "trigger": "The user taps or clicks the Vault button in Safari's toolbar.",
+    "actions": [
+      "Read how to allow Vault on the website",
+      "Check the connection to Vault"
+    ],
+    "sources": [
+      "SafariExtension/setup.html",
+      "SafariExtension/setup.js",
+      "Studio/Web/safari/setup.html"
+    ],
+    "components": [
+      "Extension HTML/CSS"
+    ],
+    "states": [
+      {
+        "id": "default",
+        "title": "Default"
+      }
+    ],
+    "width": 420,
+    "height": 600,
+    "flow": []
+  },
+  {
+    "id": "sync-status",
+    "title": "Sync status",
+    "group": "Recovery",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "A refresh cannot complete, the account needs a fresh sign-in, or the device is offline.",
+    "actions": [
+      "Inspect the sync issue",
+      "Sign in again or review pending changes"
+    ],
+    "sources": [
+      "Vault/VaultSyncStatus.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitNotice",
+      "KitRow"
+    ],
+    "states": [
+      {
+        "id": "offline",
+        "title": "Offline"
+      },
+      {
+        "id": "sign-in-required",
+        "title": "Sign in required"
+      },
+      {
+        "id": "failed",
+        "title": "Sync paused"
+      }
+    ],
+    "width": 620,
+    "height": 140,
+    "flow": []
+  },
+  {
+    "id": "sync-signin",
+    "title": "Sign in to sync",
+    "group": "Recovery",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The saved account needs new authentication while the unlocked vault stays available.",
+    "actions": [
+      "Enter the master password and verification code",
+      "Sign in or cancel"
+    ],
+    "sources": [
+      "Vault/VaultSyncStatus.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitNotice",
+      "KitRow"
+    ],
+    "states": [
+      {
+        "id": "password",
+        "title": "Master password"
+      },
+      {
+        "id": "two-factor",
+        "title": "Verification code"
+      },
+      {
+        "id": "error",
+        "title": "Sign-in error"
+      }
+    ],
+    "width": 460,
+    "height": 340,
+    "flow": []
+  },
+  {
+    "id": "conflict",
+    "title": "Compare changes",
+    "group": "Recovery",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user compares a pending draft with the latest server version before choosing which values to keep.",
+    "actions": [
+      "Compare local and server fields",
+      "Choose values to keep",
+      "Apply or refresh the comparison",
+      "Cancel"
+    ],
+    "sources": [
+      "Vault/VaultSyncStatus.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitNotice",
+      "KitRow"
+    ],
+    "states": [
+      {
+        "id": "differences",
+        "title": "Local and server differences"
+      },
+      {
+        "id": "unavailable",
+        "title": "Comparison unavailable"
+      }
+    ],
+    "width": 720,
+    "height": 680,
+    "flow": []
+  },
+  {
+    "id": "passkey-destination",
+    "title": "Choose passkey destination",
+    "group": "AutoFill",
+    "platforms": [
+      "Mac",
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user chooses a different destination while creating a passkey.",
+    "actions": [
+      "Search existing logins",
+      "Choose an existing entry",
+      "Save as a new login",
+      "Cancel"
+    ],
+    "sources": [
+      "Shared/PasskeySaveView.swift"
+    ],
+    "components": [
+      "KitGroup",
+      "KitRow",
+      "KitTextField"
+    ],
+    "states": [
+      {
+        "id": "matches",
+        "title": "Existing logins"
+      }
+    ],
+    "width": 520,
+    "height": 560,
+    "flow": []
+  },
+  {
+    "id": "scanner",
+    "title": "Scan verification code",
+    "group": "Editors",
+    "platforms": [
+      "iPhone",
+      "iPad"
+    ],
+    "trigger": "The user chooses Scan QR code while adding a verification code. This fixture shows the unavailable-camera fallback.",
+    "actions": [
+      "Close scanning",
+      "Enter the setup key instead"
+    ],
+    "sources": [
+      "Vault/OTPScanner.swift"
+    ],
+    "components": [
+      "DataScannerViewController"
+    ],
+    "states": [
+      {
+        "id": "unavailable",
+        "title": "Camera unavailable"
+      }
+    ],
+    "width": 393,
+    "height": 700,
+    "flow": []
+  }
+]

@@ -1,0 +1,9 @@
+<!-- Synthetic checkout with common unlabelled names only: no autocomplete tokens, no labels, MM and YY selects. -->
+<form action="/checkout/payment" method="post">
+<input id="cardholdername" name="cardholdername" placeholder="Name">
+<input id="cardnumber" name="cardnumber" inputmode="numeric">
+<select id="exp_month" name="exp_month"><option value="">MM</option><option value="01">01</option><option value="02">02</option><option value="03">03</option><option value="04">04</option><option value="05">05</option><option value="06">06</option><option value="07">07</option><option value="08">08</option><option value="09">09</option><option value="10">10</option><option value="11">11</option><option value="12">12</option></select>
+<select id="exp_year" name="exp_year"><option value="">YY</option><option value="26">2026</option><option value="27">2027</option><option value="28">2028</option><option value="29">2029</option><option value="30">2030</option></select>
+<input id="cvc" name="cvc" inputmode="numeric" maxlength="4">
+<input id="cid" name="campaign" type="hidden" value="public">
+<button>Pay now</button></form>

@@ -1,0 +1,15 @@
+<!-- Derived from Cloudflare's public cf-TOTPForm.nlA0Jddo.js and
+     cf-authenticated-app.DQp-Liey.js, inspected 2026-10-14. No account DOM. -->
+<form action="/two-factor" method="post">
+  <h1>Enter your authentication code</h1>
+  <div role="group" style="display:flex;gap:8px">
+    <input type="text" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]" maxlength="6" aria-label="Digit 1" style="width:42px;height:42px">
+    <input type="text" autocomplete="off" inputmode="numeric" pattern="[0-9]" aria-label="Digit 2" style="width:42px;height:42px" tabindex="-1">
+    <input type="text" autocomplete="off" inputmode="numeric" pattern="[0-9]" aria-label="Digit 3" style="width:42px;height:42px" tabindex="-1">
+    <input type="text" autocomplete="off" inputmode="numeric" pattern="[0-9]" aria-label="Digit 4" style="width:42px;height:42px" tabindex="-1">
+    <input type="text" autocomplete="off" inputmode="numeric" pattern="[0-9]" aria-label="Digit 5" style="width:42px;height:42px" tabindex="-1">
+    <input type="text" autocomplete="off" inputmode="numeric" pattern="[0-9]" aria-label="Digit 6" style="width:42px;height:42px" tabindex="-1">
+  </div>
+  <input type="text" autocomplete="one-time-code" inputmode="numeric" minlength="6" maxlength="6" pattern="[0-9]{6}" aria-hidden="true" tabindex="-1" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none">
+  <button type="submit">Verify</button><button type="button">Use another method</button>
+</form>

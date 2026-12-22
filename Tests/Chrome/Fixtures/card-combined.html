@@ -1,0 +1,8 @@
+<!-- Synthetic checkout with split cardholder names, a combined expiry field described by its label and a generic security code. -->
+<form action="/pay" method="post">
+<label for="first">First name on card</label><input id="first" name="first" autocomplete="cc-given-name">
+<label for="last">Last name on card</label><input id="last" name="last" autocomplete="cc-family-name">
+<label for="ccnum">Number</label><input id="ccnum" name="ccnum" type="tel">
+<label for="exp">Expiration (MM/YYYY)</label><input id="exp" name="exp-date">
+<label for="code">Security code</label><input id="code" name="securityCode" maxlength="4">
+<button>Pay</button></form>

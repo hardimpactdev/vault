@@ -1,0 +1,29 @@
+diff --git a/crates/bitwarden-fido/src/types.rs b/crates/bitwarden-fido/src/types.rs
+index c10a66f..e76445b 100644
+--- a/crates/bitwarden-fido/src/types.rs
++++ b/crates/bitwarden-fido/src/types.rs
+@@ -769,6 +769,8 @@ impl From<UserVerificationRequirement> for UV {
+ pub enum ClientData {
+     DefaultWithExtraData { android_package_name: String },
+     DefaultWithCustomHash { hash: Vec<u8> },
++    /// Standard web client data generated and hashed by the official passkey client.
++    WebDefault,
+ }
+ 
+ #[derive(Serialize, Clone)]
+@@ -785,13 +787,13 @@ impl passkey::client::ClientData<Option<AndroidClientData>> for ClientData {
+             } => Some(AndroidClientData {
+                 android_package_name: android_package_name.clone(),
+             }),
+-            ClientData::DefaultWithCustomHash { .. } => None,
++            ClientData::DefaultWithCustomHash { .. } | ClientData::WebDefault => None,
+         }
+     }
+ 
+     fn client_data_hash(&self) -> Option<Vec<u8>> {
+         match self {
+-            ClientData::DefaultWithExtraData { .. } => None,
++            ClientData::DefaultWithExtraData { .. } | ClientData::WebDefault => None,
+             ClientData::DefaultWithCustomHash { hash } => Some(hash.clone()),
+         }
+     }

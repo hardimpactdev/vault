@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Public fixture for security-review/64: a wrapper frame of a third origin
+     (https://wrap.example) that holds the provider's frames, as some billing widgets
+     do. Its border and padding shift the inner frames; the picker must still line up.
+     The expiry frame uses the Braintree format (MM/YY, maxlength 5). -->
+<html lang="en"><head><meta charset="utf-8">
+<style>
+:root{color-scheme:light dark}
+html,body{margin:0;background:transparent;font:13px system-ui}
+.box{border:3px solid #6a5acd;padding:7px 9px;border-radius:8px}
+label{display:block;margin:4px 0 2px}
+iframe{display:block;border:0;width:100%;height:40px}
+.row{display:flex;gap:10px}.row>div{flex:1}
+</style></head><body>
+<div class="box">
+  <label>Card number</label>
+  <iframe id="number" title="Secure card number" src="https://pay.example/hosted-field.html?field=number"></iframe>
+  <div class="row">
+    <div><label>Expiration date</label><iframe id="expiry" title="Secure expiration date" src="https://pay.example/hosted-field.html?field=expiry&amp;format=braintree"></iframe></div>
+    <div><label>Security code</label><iframe id="cvc" title="Secure security code" src="https://pay.example/hosted-field.html?field=cvc"></iframe></div>
+  </div>
+</div>
+<script>
+// Pass the page's focus requests on to the provider frames.
+addEventListener("message", event => {
+  if (typeof event.data?.fixtureFocus !== "string") return;
+  const frame = document.getElementById(event.data.fixtureFocus);
+  frame?.focus();
+  frame?.contentWindow.postMessage(event.data, "*");
+});
+</script></body></html>

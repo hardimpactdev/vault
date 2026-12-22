@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "Vault",
+  "version": "0.27.0",
+  "description": "Passwords, verification codes and passkeys using Vault and Touch ID on this Mac.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "contextMenus",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Fill with Vault",
+    "default_icon": {
+      "16": "icon-16.png",
+      "32": "icon-32.png",
+      "128": "icon-128.png"
+    },
+    "default_popup": "inline-setup.html"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+L",
+        "mac": "Command+Shift+L"
+      }
+    },
+    "fill-code": {
+      "description": "Fill verification code with Vault"
+    },
+    "choose-login": {
+      "description": "Choose a different Vault account"
+    }
+  },
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "128": "icon-128.png"
+  },
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "picker.html",
+        "picker.js",
+        "icon-32.png"
+      ],
+      "matches": [
+        "https://*/*"
+      ]
+    }
+  ],
+  "options_page": "setup.html"
+}

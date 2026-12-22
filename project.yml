@@ -1,0 +1,585 @@
+name: Vault
+options:
+  bundleIdPrefix: com.nckrtl
+  deploymentTarget:
+    iOS: "26.2"
+    macOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.36.6"
+    CURRENT_PROJECT_VERSION: "139"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: 9SVJ4SYB9B
+    GENERATE_INFOPLIST_FILE: YES
+    PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault
+    INFOPLIST_KEY_CFBundleDisplayName: Vault
+    INFOPLIST_KEY_VaultKeychainGroup: $(AppIdentifierPrefix)com.nckrtl.vault.shared
+packages:
+  BitwardenSdk:
+    path: Vendor/BitwardenSdk
+  # The shared design language: clone https://github.com/hardimpactdev/design-kit next to this repository.
+  DesignKit:
+    path: ../design-kit/DesignKit
+targetTemplates:
+  BundleResources:
+    sources:
+      - path: LICENSE
+        buildPhase: resources
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: GPL-SOURCE-OFFER.md
+        buildPhase: resources
+      - path: Configuration/PrivacyInfo.xcprivacy
+        buildPhase: resources
+targets:
+  Vault:
+    type: application
+    platform: iOS
+    templates: [BundleResources]
+    sources:
+      - Vault
+      - Shared
+      - AutoFill/PasswordSaveView.swift
+    info:
+      path: Configuration/Vault-Info.plist
+      properties:
+        CFBundleDisplayName: Vault
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        VaultKeychainGroup: $(AppIdentifierPrefix)com.nckrtl.vault.shared
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nckrtl.vault.codes
+            CFBundleURLSchemes: [otpauth]
+        NSFaceIDUsageDescription: Unlock Vault.
+        UILaunchStoryboardName: LaunchScreen
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: Scan an authenticator QR code to add it to a login.
+    dependencies:
+      - package: BitwardenSdk
+      - package: DesignKit
+      - target: VaultAutoFill
+        embed: true
+      - target: VaultSafari
+        embed: true
+    entitlements:
+      path: Configuration/Vault.entitlements
+      properties:
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+        com.apple.security.application-groups: [group.com.nckrtl.vault]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.nckrtl.vault.shared]
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_KEY_UILaunchScreen_Generation: NO
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Vault.
+  VaultAutoFill:
+    type: app-extension
+    platform: iOS
+    templates: [BundleResources]
+    sources:
+      - AutoFill
+      - Shared
+    dependencies:
+      - package: BitwardenSdk
+      - package: DesignKit
+    info:
+      path: Configuration/AutoFill-Info.plist
+      properties:
+        CFBundleDisplayName: Vault
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        VaultKeychainGroup: $(AppIdentifierPrefix)com.nckrtl.vault.shared
+        NSFaceIDUsageDescription: Unlock Vault to fill a password.
+        NSExtension:
+          NSExtensionAttributes:
+            ASCredentialProviderExtensionShowsConfigurationUI: true
+            ASCredentialProviderExtensionCapabilities:
+              ProvidesPasswords: true
+              SupportsSavePasswordCredentials: true
+              ProvidesPasskeys: true
+              ProvidesOneTimeCodes: true
+              ShowsConfigurationUI: true
+          NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderViewController
+    entitlements:
+      path: Configuration/AutoFill.entitlements
+      properties:
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+        com.apple.security.application-groups: [group.com.nckrtl.vault]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.nckrtl.vault.shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.autofill
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+  VaultChromeBridge:
+    type: tool
+    platform: macOS
+    sources: [Native/ChromeBridge, Mac/LightweightPeerAuth.swift, Shared/ChromeFraming.swift, Shared/VaultLocalSocket.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.chrome-bridge
+        PRODUCT_NAME: VaultChromeBridge
+        # VaultMac embeds the helper. The archive must contain only one product.
+        SKIP_INSTALL: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        CODE_SIGN_IDENTITY: Apple Development
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+        OTHER_CODE_SIGN_FLAGS: "$(inherited) --identifier com.nckrtl.vault.chrome-bridge"
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_PARSE_AS_LIBRARY: YES
+        OTHER_SWIFT_FLAGS: ["$(inherited)", "-parse-as-library"]
+        ARCHS: arm64
+  VaultStudio:
+    type: application
+    platform: macOS
+    templates: [BundleResources]
+    sources:
+      - Studio/Common
+      - Studio/Mac
+      - path: Studio/Web
+        type: folder
+      - path: ChromeExtension
+        type: folder
+      - Mac
+      - Shared
+      - Vault/OpenSourceLicenses.swift
+      - Vault/EditorForm.swift
+      - Vault/VaultStyle.swift
+      - Vault/ItemIcon.swift
+      - Vault/VaultDemo.swift
+      - Vault/ItemDetailView.swift
+      - Vault/VaultChassis.swift
+      - Vault/VaultWindow.swift
+      - Vault/ItemListColumn.swift
+      - Vault/VaultPages.swift
+      - Vault/LoginEditor.swift
+      - Vault/RecordEditor.swift
+      - Vault/SSHKeyEditor.swift
+      - Vault/SSHPrivateKeyField.swift
+      - Vault/EntryPropertiesEditor.swift
+      - Vault/TagFilterView.swift
+      - Vault/TagManagementView.swift
+      - Vault/FolderDeletionView.swift
+      - Vault/OrganizationEditorSection.swift
+      - Vault/VaultSyncStatus.swift
+      - Vault/DatabaseEditor.swift
+      - Vault/PlatformViewModifiers.swift
+      - Vault/PlatformImage.swift
+      - Vault/AttachmentPreview.swift
+      - Vault/VaultFieldRow.swift
+      - Vault/DuplicateEntryEditor.swift
+      - Vault/Assets.xcassets
+    preBuildScripts:
+      - name: Build official Bitwarden SSH agent bridge
+        script: '"$SRCROOT/Scripts/build-ssh-agent.sh"'
+        basedOnDependencyAnalysis: false
+    dependencies:
+      - package: BitwardenSdk
+      - package: DesignKit
+      - framework: Native/SSHAgent/target/release/libvault_ssh_bridge.dylib
+        embed: true
+        codeSign: true
+    entitlements:
+      path: Configuration/VaultStudio.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        # WebKit's helper processes require this even for bundled local HTML.
+        # Studio blocks remote WebKit requests and rejects Vault API creation.
+        com.apple.security.network.client: true
+    settings:
+      base:
+        PRODUCT_NAME: VaultStudio
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.studio
+        INFOPLIST_KEY_CFBundleDisplayName: Vault Studio
+        INFOPLIST_KEY_VaultSharedStorage: false
+        INFOPLIST_KEY_VaultLegacyCacheMigration: false
+        INFOPLIST_KEY_VaultKeychainGroup: com.nckrtl.vault.studio
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG VAULT_STUDIO"
+        SWIFT_OBJC_BRIDGING_HEADER: Native/SSHAgent/include/VaultSSH.h
+        LIBRARY_SEARCH_PATHS: ["$(inherited)", "$(SRCROOT)/Native/SSHAgent/target/release"]
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_APP_SANDBOX: YES
+        ARCHS: arm64
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+  VaultStudioMobile:
+    type: application
+    platform: iOS
+    templates: [BundleResources]
+    sources:
+      - Vault
+      - Shared
+      - AutoFill
+      - Studio/Common
+      - Studio/iOS
+    dependencies:
+      - package: BitwardenSdk
+      - package: DesignKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.studio.mobile
+        INFOPLIST_KEY_CFBundleDisplayName: Vault Studio
+        INFOPLIST_KEY_VaultSharedStorage: false
+        INFOPLIST_KEY_VaultLegacyCacheMigration: false
+        INFOPLIST_KEY_VaultKeychainGroup: com.nckrtl.vault.studio.mobile
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG VAULT_STUDIO"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Public layout fixtures only.
+        CODE_SIGNING_ALLOWED: NO
+  VaultMac:
+    type: application
+    platform: macOS
+    templates: [BundleResources]
+    sources:
+      - Mac
+      - Shared
+      - Vault/OpenSourceLicenses.swift
+      - Vault/EditorForm.swift
+      - Vault/VaultStyle.swift
+      - Vault/ItemIcon.swift
+      - Vault/VaultDemo.swift
+      - Vault/ItemDetailView.swift
+      - Vault/VaultChassis.swift
+      - Vault/VaultWindow.swift
+      - Vault/ItemListColumn.swift
+      - Vault/VaultPages.swift
+      - Vault/LoginEditor.swift
+      - Vault/RecordEditor.swift
+      - Vault/SSHKeyEditor.swift
+      - Vault/SSHPrivateKeyField.swift
+      - Vault/EntryPropertiesEditor.swift
+      - Vault/TagFilterView.swift
+      - Vault/TagManagementView.swift
+      - Vault/FolderDeletionView.swift
+      - Vault/OrganizationEditorSection.swift
+      - Vault/VaultSyncStatus.swift
+      - Vault/DatabaseEditor.swift
+      - Vault/PlatformViewModifiers.swift
+      - Vault/PlatformImage.swift
+      - Vault/AttachmentPreview.swift
+      - Vault/VaultFieldRow.swift
+      - Vault/DuplicateEntryEditor.swift
+      - Vault/Assets.xcassets
+    preBuildScripts:
+      - name: Build official Bitwarden SSH agent bridge
+        script: '"$SRCROOT/Scripts/build-ssh-agent.sh"'
+        basedOnDependencyAnalysis: false
+    postBuildScripts:
+      - name: Embed Connected Apps LaunchAgent
+        inputFiles: ["$(SRCROOT)/Configuration/group.com.nckrtl.vault.connected-apps.plist"]
+        outputFiles: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/group.com.nckrtl.vault.connected-apps.plist"]
+        script: |
+          set -eu
+          mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
+          cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+      - name: Embed signed Chrome transport
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+          ditto "$BUILT_PRODUCTS_DIR/VaultChromeBridge" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/VaultChromeBridge"
+        inputFiles: ["$(BUILT_PRODUCTS_DIR)/VaultChromeBridge"]
+        outputFiles: ["$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/VaultChromeBridge"]
+    dependencies:
+      - target: VaultChromeBridge
+        embed: false
+        link: false
+      - framework: Native/SSHAgent/target/release/libvault_ssh_bridge.dylib
+        embed: true
+        codeSign: true
+      - package: BitwardenSdk
+      - package: DesignKit
+      - target: VaultMacAutoFill
+        embed: true
+      - target: VaultSafariMac
+        embed: true
+    info:
+      path: Configuration/VaultMac-Info.plist
+      properties:
+        CFBundleDisplayName: Vault
+        CFBundleIconFile: Vault.icns
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        VaultKeychainGroup: $(AppIdentifierPrefix)com.nckrtl.vault.shared
+        VaultAppGroup: group.com.nckrtl.vault
+        VaultSharedStorage: true
+        VaultLegacyCacheMigration: true
+        VaultLegacyKeychainGroup: $(AppIdentifierPrefix)com.nckrtl.vault.mac
+    settings:
+      base:
+        PRODUCT_NAME: Vault
+        SWIFT_OBJC_BRIDGING_HEADER: Native/SSHAgent/include/VaultSSH.h
+        LIBRARY_SEARCH_PATHS: ["$(inherited)", "$(SRCROOT)/Native/SSHAgent/target/release"]
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.mac
+        MARKETING_VERSION: "0.36.6"
+        CURRENT_PROJECT_VERSION: "139"
+        ENABLE_APP_SANDBOX: YES
+        ARCHS: arm64
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+        # Provision group-prefixed containers on macOS; preserve the existing group.
+        REGISTER_APP_GROUPS: YES
+        # XcodeGen otherwise infers AppIcon from the shared iOS asset catalog.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Configuration/VaultMac.Debug.entitlements
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Configuration/VaultMac.entitlements
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+          ENABLE_HARDENED_RUNTIME: YES
+  VaultMacAutoFill:
+    type: app-extension
+    platform: macOS
+    templates: [BundleResources]
+    sources:
+      - MacAutoFill
+      - Shared
+      - Mac/BrowserPasskeys.swift
+      - Mac/BrowserRequestParts.swift
+      - Mac/MacProviderView.swift
+      - Mac/ContentSizedHostingController.swift
+      - Mac/MasterPasswordField.swift
+      - Vault/ItemIcon.swift
+      - Vault/PlatformImage.swift
+      - Vault/Assets.xcassets
+    dependencies:
+      - package: BitwardenSdk
+      - package: DesignKit
+    info:
+      path: Configuration/MacAutoFill-Info.plist
+      properties:
+        CFBundleDisplayName: Vault
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        VaultKeychainGroup: $(AppIdentifierPrefix)com.nckrtl.vault.shared
+        VaultAppGroup: group.com.nckrtl.vault
+        VaultSharedStorage: true
+        NSExtension:
+          NSExtensionAttributes:
+            ASCredentialProviderExtensionShowsConfigurationUI: true
+            ASCredentialProviderExtensionCapabilities:
+              ProvidesPasswords: true
+              ProvidesPasskeys: true
+              ProvidesOneTimeCodes: true
+          NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MacCredentialProviderViewController
+    entitlements:
+      path: Configuration/MacAutoFill.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+        com.apple.security.application-groups: [group.com.nckrtl.vault]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.nckrtl.vault.shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.mac.autofill
+        MARKETING_VERSION: "0.36.6"
+        CURRENT_PROJECT_VERSION: "139"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        CODE_SIGN_IDENTITY: "Apple Development"
+        # Provision group-prefixed containers on macOS; preserve the existing group.
+        REGISTER_APP_GROUPS: YES
+        ARCHS: arm64
+      configs:
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+          ENABLE_HARDENED_RUNTIME: YES
+  VaultSafari:
+    type: app-extension
+    platform: iOS
+    templates: [BundleResources]
+    sources:
+      - path: SafariExtension
+        excludes: [Resources, background.js, password-fields.js, password-capture.js, manifest.json, setup.html, setup.js]
+      - Shared
+      - path: SafariExtension/Resources
+        buildPhase: resources
+    preBuildScripts:
+      - name: Package shared Safari resources
+        script: 'python3 "$SRCROOT/Scripts/build-safari-resources.py"'
+        basedOnDependencyAnalysis: false
+    dependencies:
+      - package: BitwardenSdk
+      - package: DesignKit
+    info:
+      path: Configuration/VaultSafari-Info.plist
+      properties:
+        CFBundleDisplayName: Vault
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        VaultKeychainGroup: $(AppIdentifierPrefix)com.nckrtl.vault.shared
+        VaultSharedStorage: true
+        NSFaceIDUsageDescription: Unlock Vault to fill this login.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    entitlements:
+      path: Configuration/VaultSafari.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.nckrtl.vault]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.nckrtl.vault.shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.safari
+        CURRENT_PROJECT_VERSION: "139"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+  VaultSafariMac:
+    type: app-extension
+    platform: macOS
+    templates: [BundleResources]
+    sources:
+      - path: SafariExtension
+        excludes: [Resources, background.js, password-fields.js, password-capture.js, manifest.json, setup.html, setup.js]
+      - Shared
+      - path: SafariExtension/Resources
+        buildPhase: resources
+      - Mac/BrowserPasskeys.swift
+    preBuildScripts:
+      - name: Package shared Safari resources
+        script: 'python3 "$SRCROOT/Scripts/build-safari-resources.py"'
+        basedOnDependencyAnalysis: false
+    dependencies:
+      - package: BitwardenSdk
+      - package: DesignKit
+    info:
+      path: Configuration/VaultSafariMac-Info.plist
+      properties:
+        CFBundleDisplayName: Vault
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        VaultKeychainGroup: $(AppIdentifierPrefix)com.nckrtl.vault.shared
+        VaultSharedStorage: true
+        NSFaceIDUsageDescription: Unlock Vault to fill this login.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    entitlements:
+      path: Configuration/VaultSafariMac.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.nckrtl.vault]
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.mac.safari
+        MARKETING_VERSION: "0.36.6"
+        CURRENT_PROJECT_VERSION: "139"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        ARCHS: arm64
+        CODE_SIGN_IDENTITY: "Apple Development"
+        # Provision group-prefixed containers on macOS; preserve the existing group.
+        REGISTER_APP_GROUPS: YES
+      configs:
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+          ENABLE_HARDENED_RUNTIME: YES
+  VaultMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [MacTests, Tests/RecentPasswordSelectionTests.swift, Tests/UnlockRequestTests.swift, Tests/CacheCompatibilityTests.swift, Tests/SDKFixtures.swift, Tests/OrganizationFixtures.swift, Tests/OrganizationTests.swift, Tests/AttachmentTests.swift, Tests/SecurityRegressionTests.swift, Tests/SafariBrokerTests.swift, Tests/PasswordHealthTests.swift, Tests/RecoveryTests.swift, Tests/DuplicateTests.swift, Tests/RecordEditorTests.swift, Tests/EntryPropertiesTests.swift, Tests/SyncTests.swift, Tests/OfflineEditingTests.swift, Tests/NotificationTests.swift, Tests/PasskeyUpdateTests.swift, Tests/DatabaseEditorTests.swift, Tests/WebsiteIconCacheTests.swift, Tests/TablePlusImportTests.swift, Tests/DatabaseURLTests.swift, Tests/LoginDetectionTests.swift,
+      {path: Tests/Chrome/Fixtures, type: folder},
+      {path: ChromeExtension/detector.js, buildPhase: resources},
+      {path: ChromeExtension/form-policy.js, buildPhase: resources},
+      {path: ChromeExtension/submit-guard.js, buildPhase: resources},
+      {path: ChromeExtension/card-plan.js, buildPhase: resources},
+      {path: ChromeExtension/fill-plan.js, buildPhase: resources},
+      {path: ChromeExtension/auto-submit.js, buildPhase: resources},
+      {path: ChromeExtension/fill-executor.js, buildPhase: resources},
+      {path: ChromeExtension/fields.js, buildPhase: resources},
+      {path: ChromeExtension/inline.js, buildPhase: resources},
+      {path: ChromeExtension/picker.html, buildPhase: resources},
+      {path: ChromeExtension/picker.js, buildPhase: resources}]
+    dependencies:
+      - target: VaultMac
+      - package: BitwardenSdk
+    postBuildScripts:
+      - name: Build untrusted Chrome bridge fixture
+        inputFiles:
+          - "$(BUILT_PRODUCTS_DIR)/Vault.app/Contents/Helpers/VaultChromeBridge"
+        outputFiles:
+          - "$(BUILT_PRODUCTS_DIR)/ResignedVaultChromeBridge"
+        script: |
+          set -eu
+          cp -f "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+          /usr/bin/codesign --force --sign - --identifier com.nckrtl.vault.chrome-bridge "$SCRIPT_OUTPUT_FILE_0"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.mac.tests
+        INFOPLIST_KEY_NSPrincipalClass: VaultDefaultsObserver
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Vault.app/Contents/MacOS/Vault
+        BUNDLE_LOADER: $(TEST_HOST)
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+  VaultTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes: [Chrome, Safari]
+      - path: Tests/Chrome/Fixtures
+        type: folder
+      - path: ChromeExtension/detector.js
+        buildPhase: resources
+      - path: ChromeExtension/form-policy.js
+        buildPhase: resources
+      - path: ChromeExtension/submit-guard.js
+        buildPhase: resources
+      - path: ChromeExtension/card-plan.js
+        buildPhase: resources
+      - path: ChromeExtension/fill-plan.js
+        buildPhase: resources
+      - path: ChromeExtension/auto-submit.js
+        buildPhase: resources
+      - path: ChromeExtension/fill-executor.js
+        buildPhase: resources
+      - path: ChromeExtension/fields.js
+        buildPhase: resources
+      - path: ChromeExtension/inline.js
+        buildPhase: resources
+      - path: ChromeExtension/picker.html
+        buildPhase: resources
+      - path: ChromeExtension/picker.js
+        buildPhase: resources
+    dependencies:
+      - target: Vault
+      - package: BitwardenSdk
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.tests
+schemes:
+  Vault:
+    build:
+      targets:
+        Vault: all
+    run:
+      config: Debug
+    test:
+      targets: [VaultTests]
+  VaultMac:
+    build:
+      targets:
+        VaultMac: all
+    run:
+      config: Debug
+    test:
+      targets: [VaultMacTests]

@@ -1,0 +1,19 @@
+.DS_Store
+DerivedData/
+*.xcuserstate
+xcuserdata/
+Vault.xcodeproj/
+
+# Build output (xcodebuild -derivedDataPath .build*, SDK and agent builds)
+.build*/
+.sdk-build/
+Native/SSHAgent/target/
+
+# The SDK binaries are too large for Git; Scripts/fetch-bitwarden-sdk.sh downloads them.
+Vendor/BitwardenSdk/BitwardenFFI.xcframework/
+
+# Python script bytecode
+__pycache__/
+
+# Chrome Web Store upload and checksum
+/dist/

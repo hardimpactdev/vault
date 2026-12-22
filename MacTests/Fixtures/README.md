@@ -1,0 +1,1 @@
+Public test key from bitwarden/sdk-internal 7d5b1010297d6f2352b55c3d2ff27352e37433cd, crates/bitwarden-ssh/resources/import/ed25519_openssh_encrypted. Test passphrase: password. Not a user key. Upstream SDK license applies.

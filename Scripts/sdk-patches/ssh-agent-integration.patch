@@ -1,0 +1,475 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,20 +1,6 @@
+ [workspace]
+ resolver = "2"
+-members = [
+-    "autofill_provider",
+-    "autotype",
+-    "biometric",
+-    "bitwarden_chromium_import_helper",
+-    "chromium_importer",
+-    "core",
+-    "napi",
+-    "process_isolation",
+-    "proxy",
+-    "secure_memory",
+-    "ssh_agent",
+-    "win_webauthn",
+-    "windows_plugin_authenticator",
+-]
++members = ["ssh_agent", "secure_memory"]
+ 
+ [workspace.package]
+ version = "0.0.0"
+--- a/ssh_agent/src/agent.rs
++++ b/ssh_agent/src/agent.rs
+@@ -45,6 +45,15 @@
+         self.server.start_with_default_listeners()
+     }
+ 
++    /// Vault integration: use the app-group socket without process-global environment changes.
++    #[cfg(unix)]
++    pub fn start_at(&mut self, path: &std::path::Path) -> Result<()> {
++        self.server.start_at(path)
++    }
++
++    /// Vault integration: locking invalidates keys while retaining the unlock listener.
++    pub fn clear_keys(&self) { self.keystore.clear(); }
++
+     /// Stops the server and clears the keystore.
+     pub fn stop(&mut self) {
+         debug!("Stopping server and clearing keys.");
+--- a/ssh_agent/src/server/mod.rs
++++ b/ssh_agent/src/server/mod.rs
+@@ -66,6 +66,11 @@
+         self.start(listeners)
+     }
+ 
++    #[cfg(unix)]
++    pub(crate) fn start_at(&mut self, path: &std::path::Path) -> Result<()> {
++        self.start(vec![listener::unix::UnixListener::at(path.to_path_buf())?])
++    }
++
+     /// Starts the server, listening on the provided listeners.
+     ///
+     /// Each listener runs in its own task and sends accepted connections to a shared
+--- a/ssh_agent/src/server/listener/unix.rs
++++ b/ssh_agent/src/server/listener/unix.rs
+@@ -34,9 +34,23 @@
+     /// Returns an error if the socket path cannot be resolved, the stale socket cannot be removed,
+     /// binding fails, or permissions cannot be set.
+     pub(crate) fn new() -> Result<Self> {
+-        let socket_path = get_socket_path()?;
+-
+-        remove_stale_socket(&socket_path)?;
++        Self::at(get_socket_path()?)
++    }
++
++    pub(crate) fn at(socket_path: PathBuf) -> Result<Self> {
++        // Vault must not replace an active agent, a symlink, or a regular file.
++        use std::os::unix::fs::{FileTypeExt, MetadataExt};
++        if let Ok(meta) = fs::symlink_metadata(&socket_path) {
++            if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::getuid() } {
++                anyhow::bail!("Unsafe socket path");
++            }
++            match std::os::unix::net::UnixStream::connect(&socket_path) {
++                Ok(_) => anyhow::bail!("Socket already in use"),
++                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused || e.kind() == std::io::ErrorKind::NotFound => {},
++                Err(_) => anyhow::bail!("Socket unavailable"),
++            }
++            remove_stale_socket(&socket_path)?;
++        }
+ 
+         debug!(?socket_path, "Binding socket");
+ 
+@@ -75,6 +89,20 @@
+         .and_then(|cred| cred.pid())
+         .and_then(|pid| u32::try_from(pid).ok())?;
+
++    #[cfg(target_os = "macos")]
++    {
++        use std::os::fd::AsRawFd;
++        let mut token = [0u8; 32];
++        let mut length = token.len() as libc::socklen_t;
++        // SAFETY: stream owns the live descriptor. The output buffer is exactly length bytes.
++        let status = unsafe {
++            libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERTOKEN,
++                             token.as_mut_ptr().cast(), &mut length)
++        };
++        let audit_token = (status == 0 && length as usize == token.len()).then_some(token);
++        Some(PeerInfo::from_socket(pid, audit_token))
++    }
++    #[cfg(not(target_os = "macos"))]
+     PeerInfo::from_pid(pid)
+ }
+
+@@ -191,6 +219,18 @@
+         assert!(peer_info.is_some());
+     }
+
++    #[cfg(target_os = "macos")]
++    #[tokio::test]
++    async fn accepted_peer_has_kernel_audit_token() {
++        let path = rand_path_in_temp();
++        let mut listener = UnixListener::at(path.clone()).unwrap();
++        let _client = UnixStream::connect(&path).await.unwrap();
++        let peer = listener.accept().await.unwrap().peer_info.unwrap();
++        remove_stale_socket(&path).unwrap();
++        let token = peer.audit_token.unwrap();
++        assert_eq!(u32::from_ne_bytes(token[20..24].try_into().unwrap()), std::process::id());
++    }
++
+     #[test]
+     fn test_remove_stale_socket_exists() {
+         let path = rand_path_in_temp();
+--- a/ssh_agent/README.md
++++ b/ssh_agent/README.md
+@@ -206,7 +206,7 @@
+         request: SignApprovalRequest,
+     ) -> Result<bool, ApprovalError>;
+ 
+-    async fn request_list_approval(&self) -> Result<bool, ApprovalError>;
++    async fn request_list_approval(&self, connection: ConnectionContext) -> Result<bool, ApprovalError>;
+ }
+ ```
+ 
+--- a/ssh_agent/src/approval.rs
++++ b/ssh_agent/src/approval.rs
+@@ -4,7 +4,7 @@
+ 
+ use thiserror::Error;
+ 
+-use crate::server::SignRequest;
++use crate::server::{ConnectionContext, SignRequest};
+ 
+ /// Errors that can occur when requesting approval from an external handler.
+ #[derive(Debug, Error)]
+@@ -48,9 +48,13 @@
+ 
+     /// Requests approval for a list-keys operation.
+     ///
++    /// # Arguments
++    ///
++    /// * `connection` - The requesting peer, so the handler can say who asks
++    ///
+     /// # Returns
+     ///
+     /// * `Ok(true)` - Request was approved
+     /// * `Ok(false)` - Request was denied.
+-    async fn request_list_approval(&self) -> Result<bool, ApprovalError>;
++    async fn request_list_approval(&self, connection: ConnectionContext) -> Result<bool, ApprovalError>;
+ }
+--- a/ssh_agent/src/authorization.rs
++++ b/ssh_agent/src/authorization.rs
+@@ -63,7 +63,7 @@
+ {
+     async fn authorize(&self, request: &AuthRequest) -> Result<bool, AuthError> {
+         match request {
+-            AuthRequest::List => {
++            AuthRequest::List(connection) => {
+                 // The keystore being initialized means that the vault has been unlocked and keys
+                 // received from the vault. The before keystore initialization is a case that arises
+                 // in BFU (Before First Unlock)- where the vault state is logged into but hasn't
+@@ -73,7 +73,7 @@
+                         "Keystore not yet initialized on list request, requesting list approval."
+                     );
+                     self.approval_handler
+-                        .request_list_approval()
++                        .request_list_approval(connection.clone())
+                         .await
+                         .map_err(Into::into)
+                 } else {
+@@ -147,6 +147,8 @@
+             public_key,
+             ConnectionContext {
+                 process_name: Some(TEST_PROCESS_NAME.to_string()),
++                pid: None,
++                audit_token: None,
+                 session_bind: None,
+             },
+             None,
+@@ -174,6 +176,10 @@
+ 
+     const TEST_PROCESS_NAME: &str = "ssh";
+ 
++    fn list_context() -> ConnectionContext {
++        ConnectionContext { process_name: Some(TEST_PROCESS_NAME.to_string()), pid: Some(42), audit_token: None, session_bind: None }
++    }
++
+     #[tokio::test]
+     async fn test_authorize_list_initialized_keystore_allows_without_callback() {
+         let mut keystore = MockKeyStore::new();
+@@ -183,7 +189,7 @@
+ 
+         let policy = BitwardenAuthPolicy::new(Arc::new(keystore), approval_handler);
+ 
+-        let result = policy.authorize(&AuthRequest::List).await;
++        let result = policy.authorize(&AuthRequest::List(list_context())).await;
+ 
+         assert!(
+             matches!(result, Ok(true)),
+@@ -199,11 +205,11 @@
+         approval_handler
+             .expect_request_list_approval()
+             .once()
+-            .returning(|| Ok(true));
+-
+-        let policy = BitwardenAuthPolicy::new(Arc::new(keystore), approval_handler);
+-
+-        let result = policy.authorize(&AuthRequest::List).await;
++            .returning(|_| Ok(true));
++
++        let policy = BitwardenAuthPolicy::new(Arc::new(keystore), approval_handler);
++
++        let result = policy.authorize(&AuthRequest::List(list_context())).await;
+ 
+         assert!(
+             matches!(result, Ok(true)),
+@@ -219,11 +225,11 @@
+         approval_handler
+             .expect_request_list_approval()
+             .once()
+-            .returning(|| Ok(false));
+-
+-        let policy = BitwardenAuthPolicy::new(Arc::new(keystore), approval_handler);
+-
+-        let result = policy.authorize(&AuthRequest::List).await;
++            .returning(|_| Ok(false));
++
++        let policy = BitwardenAuthPolicy::new(Arc::new(keystore), approval_handler);
++
++        let result = policy.authorize(&AuthRequest::List(list_context())).await;
+ 
+         assert!(
+             matches!(result, Ok(false)),
+@@ -396,6 +402,8 @@
+             test_pub_key,
+             ConnectionContext {
+                 process_name: Some("test-process".to_string()),
++                pid: None,
++                audit_token: None,
+                 session_bind: Some(SessionBindContext {
+                     is_forwarding: true,
+                     host_fingerprint: "test-fingerprint".to_string(),
+--- a/ssh_agent/src/server/auth_policy.rs
++++ b/ssh_agent/src/server/auth_policy.rs
+@@ -18,6 +18,10 @@
+ pub struct ConnectionContext {
+     /// Name of the process making the request. Often unavailable in sandboxed environments.
+     pub process_name: Option<String>,
++    /// Process id of the peer, from the socket's credentials. Can be stale once the peer exits.
++    pub pid: Option<u32>,
++    /// Kernel snapshot of the connecting macOS process, including its PID version.
++    pub audit_token: Option<[u8; 32]>,
+     /// Session-bind context. `None` when no session-bind extension was received.
+     pub session_bind: Option<SessionBindContext>,
+ }
+@@ -37,8 +41,8 @@
+ /// Authorization request for SSH agent operations.
+ #[derive(Debug, Clone)]
+ pub enum AuthRequest {
+-    /// Request to list available SSH keys
+-    List,
++    /// Request to list available SSH keys, with the requesting connection
++    List(ConnectionContext),
+     /// Request to sign data with a specific key
+     Sign(SignRequest),
+ }
+--- a/ssh_agent/src/server/connection.rs
++++ b/ssh_agent/src/server/connection.rs
+@@ -190,7 +190,9 @@
+     };
+ 
+     match message {
+-        AgentMessage::RequestIdentities => handle_list_request(keystore, auth_policy).await,
++        AgentMessage::RequestIdentities => {
++            handle_list_request(peer_info, session_bind_state, keystore, auth_policy).await
++        }
+         AgentMessage::SignRequest {
+             public_key,
+             data,
+@@ -214,14 +216,35 @@
+     }
+ }
+ 
++fn connection_context(
++    peer_info: Option<&PeerInfo>,
++    session_bind_state: &SessionBindState,
++) -> ConnectionContext {
++    ConnectionContext {
++        process_name: peer_info.map(|p| p.process_name().to_string()),
++        pid: peer_info.map(PeerInfo::pid),
++        audit_token: peer_info.and_then(|peer| peer.audit_token),
++        session_bind: if session_bind_state.host_fingerprint.is_empty() {
++            None
++        } else {
++            Some(SessionBindContext {
++                is_forwarding: session_bind_state.is_forwarding,
++                host_fingerprint: session_bind_state.host_fingerprint.clone(),
++            })
++        },
++    }
++}
++
+ async fn handle_list_request<K: KeyStore, A: AuthPolicy>(
++    peer_info: Option<&PeerInfo>,
++    session_bind_state: &SessionBindState,
+     keystore: &Arc<K>,
+     auth_policy: &Arc<A>,
+ ) -> Vec<u8> {
+     debug!("handling list request");
+ 
+     let Ok(authorized) = auth_policy
+-        .authorize(&AuthRequest::List)
++        .authorize(&AuthRequest::List(connection_context(peer_info, session_bind_state)))
+         .await
+         .inspect_err(|error| error!(%error, "Authorization error for list request"))
+     else {
+@@ -257,17 +280,7 @@
+     let sign_request = SignRequest {
+         public_key: public_key.clone(),
+         namespace: detect_namespace(&data),
+-        connection: ConnectionContext {
+-            process_name: peer_info.map(|p| p.process_name().to_string()),
+-            session_bind: if session_bind_state.host_fingerprint.is_empty() {
+-                None
+-            } else {
+-                Some(SessionBindContext {
+-                    is_forwarding: session_bind_state.is_forwarding,
+-                    host_fingerprint: session_bind_state.host_fingerprint.clone(),
+-                })
+-            },
+-        },
++        connection: connection_context(peer_info, session_bind_state),
+     };
+ 
+     let Ok(authorized) = auth_policy
+--- a/ssh_agent/tests/common.rs
++++ b/ssh_agent/tests/common.rs
+@@ -1,8 +1,8 @@
+ //! Shared helpers for integration tests
+ 
+ use ssh_agent::{
+-    ApprovalError, ApprovalRequester, BitwardenSSHAgent, InMemoryEncryptedKeyStore, SSHKeyData,
+-    SignApprovalRequest,
++    ApprovalError, ApprovalRequester, BitwardenSSHAgent, ConnectionContext,
++    InMemoryEncryptedKeyStore, SSHKeyData, SignApprovalRequest,
+ };
+ 
+ // Unencrypted Ed25519 test key for testing only
+@@ -92,7 +92,7 @@
+         .returning(|_| Ok(true));
+     requester
+         .expect_request_list_approval()
+-        .returning(|| Ok(true));
++        .returning(|_| Ok(true));
+     BitwardenSSHAgent::new(InMemoryEncryptedKeyStore::new(), requester)
+ }
+ 
+@@ -247,7 +247,7 @@
+         .returning(|_| Ok(false));
+     requester
+         .expect_request_list_approval()
+-        .returning(|| Ok(false));
++        .returning(|_| Ok(false));
+     BitwardenSSHAgent::new(InMemoryEncryptedKeyStore::new(), requester)
+ }
+ 
+@@ -296,7 +296,7 @@
+             request: SignApprovalRequest,
+         ) -> Result<bool, ApprovalError>;
+ 
+-        async fn request_list_approval(&self) -> Result<bool, ApprovalError>;
++        async fn request_list_approval(&self, connection: ConnectionContext) -> Result<bool, ApprovalError>;
+     }
+ }
+ 
+--- a/ssh_agent/tests/server_unix.rs
++++ b/ssh_agent/tests/server_unix.rs
+@@ -591,10 +591,12 @@
+         .expect_request_sign_approval()
+         .returning(|_| Ok(true));
+     // .once() — mockall fails on drop if the callback is not called exactly once.
++    // The callback names the connecting peer, which is this test process.
+     requester
+         .expect_request_list_approval()
++        .withf(|connection| connection.pid == Some(std::process::id()))
+         .once()
+-        .returning(|| Ok(true));
++        .returning(|_| Ok(true));
+ 
+     // No replace() called — keystore is uninitialized; the callback must fire exactly once.
+     let mut agent = BitwardenSSHAgent::new(InMemoryEncryptedKeyStore::new(), requester);
+@@ -632,7 +634,7 @@
+     requester
+         .expect_request_list_approval()
+         .once()
+-        .returning(|| Ok(false));
++        .returning(|_| Ok(false));
+ 
+     // No replace() called — keystore is uninitialized; the denied callback must yield FAILURE.
+     let mut agent = BitwardenSSHAgent::new(InMemoryEncryptedKeyStore::new(), requester);
+--- a/ssh_agent/src/server/peer_info.rs
++++ b/ssh_agent/src/server/peer_info.rs
+@@ -7,6 +7,7 @@
+ #[derive(Debug, Clone)]
+ pub(crate) struct PeerInfo {
+     pid: u32,
++    pub(crate) audit_token: Option<[u8; 32]>,
+     process_name: String,
+ }
+
+@@ -33,6 +34,19 @@
+         }
+     }
+
++    // Sandbox restrictions can hide the executable name. That must not
++    // discard the kernel credentials of a connected socket.
++    #[cfg(target_os = "macos")]
++    pub(crate) fn from_socket(pid: u32, audit_token: Option<[u8; 32]>) -> Self {
++        let mut peer = Self::from_pid(pid).unwrap_or_else(|| Self {
++            pid,
++            process_name: "unknown".to_owned(),
++            audit_token: None,
++        });
++        peer.audit_token = audit_token;
++        peer
++    }
++
+     pub(crate) fn pid(&self) -> u32 {
+         self.pid
+     }
+@@ -52,7 +66,7 @@
+     if process_name.is_empty() {
+         return Err("Process name is empty".to_string());
+     }
+-    Ok(PeerInfo { pid, process_name })
++    Ok(PeerInfo { pid, process_name, audit_token: None })
+ }
+
+ /// Safe wrapper over `proc_pidpath(2)`, declared in macOS's
+@@ -110,7 +124,7 @@
+         .to_str()
+         .ok_or_else(|| format!("sysinfo: process {pid} name is not valid UTF-8"))?
+         .to_string();
+-    Ok(PeerInfo { pid, process_name })
++    Ok(PeerInfo { pid, process_name, audit_token: None })
+ }
+
+ /// Extract the basename from a path string, falling back to the original
+@@ -140,6 +154,14 @@
+         assert!(!peer_info.process_name().is_empty());
+     }
+
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn socket_credentials_survive_a_missing_process_name() {
++        let peer = PeerInfo::from_socket(u32::MAX, Some([7; 32]));
++        assert_eq!(peer.audit_token, Some([7; 32]));
++        assert_eq!(peer.pid(), u32::MAX);
++    }
++
+     #[test]
+     fn test_from_pid_nonexistent_returns_none() {
+         // u32::MAX = 4294967295 far exceeds the maximum PID on any supported platform

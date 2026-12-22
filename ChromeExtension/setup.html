@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Vault for Chrome</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui; }
+  body { max-width: 560px; margin: 12vh auto; padding: 24px; line-height: 1.6; }
+  img { width: 64px; border-radius: 14px; }
+  h1 { line-height: 1.2; }
+  button { font: inherit; padding: 10px 16px; border-radius: 10px; cursor: pointer; }
+  #diagnostics { padding-left: 20px; font-size: 14px; } #diagnostics time { color: GrayText; margin-right: 6px; }
+</style></head><body><img src="icon-128.png" alt="Vault"><h1>Vault for Chrome</h1>
+<p id="status" role="status">Checking the Mac connection…</p>
+<button id="check">Check connection</button>
+<p>Sign in and enable Touch ID in the Vault Mac app. Pin Vault using Chrome’s Extensions menu.</p>
+<h2>Suggestions inside login forms</h2>
+<p>Enable website access to show Vault below username and password fields. Unlock once with Touch ID, then choose your account. Verification codes fill automatically for that account on the same website.</p>
+<button id="enable">Enable inline suggestions</button><p id="permission" role="status"></p>
+<p>Website access also enables passkeys and native save/update confirmation. You can keep using the Vault toolbar button or ⌘⇧L without this optional access.</p>
+<p>Right-click a field to choose another account. Selecting a login submits an unambiguous login form; verification codes are filled without submission.</p>
+<h2>Diagnostics</h2>
+<p>Recent Vault errors in this browser session. They hold no passwords, codes or account names, and only the website’s origin. Chrome forgets them when it quits.</p>
+<ol id="diagnostics"></ol><p id="diagnostics-empty">No errors recorded.</p>
+<button id="copy">Copy diagnostics</button> <button id="clear">Clear</button> <span id="copied" role="status"></span>
+<script src="setup.js"></script></body></html>

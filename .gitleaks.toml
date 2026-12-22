@@ -1,0 +1,17 @@
+# Gitleaks config: the default rules, plus known public test material.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public test keys, vendored upstream test vectors, a synthetic TOTP seed used only in tests, and Apple Keychain group names"
+paths = [
+  '''^Vendor/RustCryptoSshKey/''',
+  '''^Vendor/BitwardenSshAgent/ssh_agent/(src/storage/keydata\.rs|tests/common\.rs)$''',
+  '''^Native/SSHAgent/tests/fixtures/''',
+  '''^MacTests/Fixtures/public-ssh-encrypted\.pem$''',
+]
+regexes = [
+  # Synthetic TOTP seed used only by the Swift tests; not a real account secret.
+  '''JBSWY3DPEHPK3PXQ''',
+  '''[A-Z0-9]{10}\.com\.nckrtl\.vault(\.[a-z.-]+)?''',
+]

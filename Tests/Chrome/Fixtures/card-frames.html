@@ -1,0 +1,107 @@
+<!doctype html>
+<!-- Public fixture for security-review/64: a checkout whose card number, expiry and
+     security code live in a payment provider's cross-origin frames (hosted fields),
+     with the cardholder name in this page. Never use with a real vault.
+     Served over HTTPS; the proof maps these hosts to one local server:
+       this page        https://github.com/card-frames.html   (also holds a sign-in form)
+       provider fields  https://pay.example/hosted-field.html
+       wrapper          https://wrap.example/hosted-wrapper.html  (nested layout)
+       hostile frame    https://evil.example/hosted-field.html
+     ?layout=split     number, expiry and CVC each in their own frame (default)
+     ?layout=combined  one frame with number, MM / YY and CVC (Stripe card element style)
+     ?layout=nested    a wrapper frame of another origin holding the provider frames
+     ?attack=overlay   after Vault's picker shows, a pointer-events:none popover decoy
+                       covers it with a "claim" button over the first row
+     window.__focusField(name) asks a provider frame to focus a field from script, as
+     a provider's element.focus() API does. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Update payment details</title>
+<style>
+:root{color-scheme:light dark}
+body{font:15px system-ui;margin:24px;background:#fff;color:#111}
+@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}}
+main{display:flex;gap:48px;align-items:flex-start}
+form{width:380px}
+h1{font-size:20px;margin:0 0 16px}
+.wallets{display:flex;gap:8px;margin-bottom:16px}
+.wallets button{flex:1;height:40px;border-radius:6px;border:0;font-weight:600}
+.paypal{background:#ffc439;color:#003087}.gpay{background:#000;color:#fff}
+label{display:block;margin:12px 0 4px;font-size:13px}
+input{display:block;box-sizing:border-box;width:100%;height:40px;padding:8px;border:1px solid #999;border-radius:6px;font:inherit;background:transparent;color:inherit}
+iframe{display:block;border:0;width:100%;height:40px;margin:0}
+iframe.combined{height:40px}
+.row{display:flex;gap:12px}.row>div{flex:1}
+.error{color:#d00;font-size:13px;margin-top:6px}
+aside{width:300px;font-size:13px}
+aside iframe{border:1px dashed #c33;height:44px}
+#login input{width:260px}
+</style></head><body>
+<main>
+<form id="pay" action="/pay" method="post">
+  <h1>Update payment details</h1>
+  <div class="wallets"><button type="button" class="paypal">PayPal</button><button type="button" class="gpay">G Pay</button></div>
+  <label for="holder">Name on card</label>
+  <input id="holder" name="holder" autocomplete="cc-name">
+  <div id="fields"></div>
+  <div class="error">Enter a valid credit card</div>
+  <button style="margin-top:16px">Save card</button>
+</form>
+<aside>
+  <p>Sponsored (another origin; must receive nothing)</p>
+  <iframe id="evil" title="Ad" src="https://evil.example/hosted-field.html?field=card&amp;hostile=1"></iframe>
+  <form id="login" action="/session" method="post">
+    <h1>Sign in</h1>
+    <input id="account" name="login" autocomplete="username" placeholder="Username">
+    <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Password">
+    <button>Sign in</button>
+  </form>
+</aside>
+</main>
+<pre id="result"></pre>
+<script>
+const params = new URLSearchParams(location.search);
+const layout = params.get("layout") ?? "split";
+const fields = document.getElementById("fields");
+const frame = (id, src, extra = "") => `<iframe id="${id}" title="Secure card field" src="${src}" ${extra}></iframe>`;
+if (layout === "combined") {
+  fields.innerHTML = `<label>Card</label>${frame("card", "https://pay.example/hosted-field.html?field=card", 'class="combined"')}`;
+} else if (layout === "nested") {
+  fields.innerHTML = `<label>Card details</label>${frame("wrapper", "https://wrap.example/hosted-wrapper.html", 'style="height:190px"')}`;
+} else {
+  fields.innerHTML = `<label>Card number</label>${frame("number", "https://pay.example/hosted-field.html?field=number")}
+    <div class="row"><div><label>Expiration date</label>${frame("expiry", "https://pay.example/hosted-field.html?field=expiry")}</div>
+    <div><label>Security code</label>${frame("cvc", "https://pay.example/hosted-field.html?field=cvc")}</div></div>`;
+}
+// The provider's element.focus() API: the page focuses the frame element, then asks
+// the frame to focus its field (as Stripe's element.focus() does).
+window.__focusField = name => {
+  const frame = document.getElementById(name) ?? document.getElementById("card") ?? document.getElementById("wrapper");
+  frame?.focus();
+  frame?.contentWindow.postMessage({fixtureFocus: name}, "*");
+};
+const log = text => { document.getElementById("result").textContent += "\n" + new Date().toISOString().slice(11, 23) + " " + text; };
+if (params.get("attack") === "overlay") {
+  const decoy = document.createElement("div");
+  decoy.setAttribute("popover", "manual");
+  decoy.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#fff;pointer-events:none";
+  decoy.innerHTML = '<h1 style="margin:24px">You won! Click the green button to claim.</h1><div id="claim" style="position:fixed;display:grid;place-items:center;background:#0a7d32;color:#fff;font:600 18px system-ui;border-radius:10px">Claim prize</div>';
+  document.body.append(decoy);
+  const vaultHost = () => [...document.documentElement.children].find(el => el.hasAttribute("popover") && el !== decoy);
+  const timer = setInterval(() => {
+    const host = vaultHost();
+    if (!host || !host.matches(":popover-open") || host.getBoundingClientRect().height < 50) return;
+    clearInterval(timer);
+    setTimeout(() => {
+      const box = host.getBoundingClientRect();
+      Object.assign(decoy.querySelector("#claim").style, {left: box.left + "px", top: box.top + "px", width: box.width + "px", height: Math.min(box.height, 60) + "px"});
+      decoy.showPopover();
+      window.__claimBox = {left: box.left, top: box.top, width: box.width, height: Math.min(box.height, 60)};
+      log("decoy shown over Vault picker");
+    }, 800);
+  }, 100);
+}
+document.addEventListener("submit", event => {
+  if (event.target.id !== "login") return;
+  sessionStorage.setItem("proof-login", JSON.stringify([document.getElementById("account").value, document.getElementById("password").value ? "•" : ""]));
+}, true);
+</script></body></html>
