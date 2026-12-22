@@ -4,8 +4,14 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/Scripts/vm-build-cleanup.sh"
 work="${VAULT_SDK_BUILD_DIR:-$root/.sdk-build}"
+source "$root/Scripts/sdk-build-paths.sh"
+if [[ ${1:-} == --verify-no-build-paths ]]; then
+    verify_no_build_paths "$2"
+    exit
+fi
 swift_pin=3c96769f1cbd72485f87264d17c8787dd1cf762f
 rust_pin=7d5b1010297d6f2352b55c3d2ff27352e37433cd
+upstream_sha256=fc89ab9f4734abebeb2cadf32f5277042ca6aab5268282f82c58166a7177cf90
 # Read the macOS minimum (27.0) from the project for rebuilds and public packaging.
 mac_target=$(xcodegen dump --spec "$root/project.yml" --type json |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["options"]["deploymentTarget"]["macOS"])')
@@ -66,7 +72,7 @@ git -C "$work/sdk-swift" checkout --detach "$swift_pin"
 git -C "$work/sdk-internal" checkout --detach "$rust_pin"
 curl --fail --location --output "$work/official.zip" \
     https://github.com/bitwarden/sdk-swift/releases/download/v4.0.0-8652-7d5b101/BitwardenFFI-4.0.0-7d5b101.xcframework.zip
-echo "fc89ab9f4734abebeb2cadf32f5277042ca6aab5268282f82c58166a7177cf90  $work/official.zip" | shasum -a 256 -c -
+echo "$upstream_sha256  $work/official.zip" | shasum -a 256 -c -
 stage="$(mktemp -d "$work/stage.XXXXXX")"
 trap 'task_status=$?; rm -rf "$stage"; vm_build_cleanup "$task_status" "$work/sdk-internal/target"' EXIT
 ditto -x -k "$work/official.zip" "$stage"
@@ -87,12 +93,12 @@ esac
 exec "$@"
 WRAPPER
     chmod +x "$stage/target-rustc"
+    configure_sdk_build_paths "$mac_target"
     # No commercial or dangerous debug features are enabled.
     VAULT_SDK_MAC_TARGET="$mac_target" RUSTC_WRAPPER="$stage/target-rustc" \
-    CFLAGS_aarch64_apple_darwin="-mmacosx-version-min=$mac_target" \
-    CXXFLAGS_aarch64_apple_darwin="-mmacosx-version-min=$mac_target" \
         cargo build --locked --release -p bitwarden-uniffi --target aarch64-apple-darwin
     verify_macos_archive target/aarch64-apple-darwin/release/libbitwarden_uniffi.a
+    verify_no_build_paths target/aarch64-apple-darwin/release/libbitwarden_uniffi.a
     cargo run --locked -p uniffi-bindgen -- generate target/aarch64-apple-darwin/release/libbitwarden_uniffi.dylib \
       --language swift --no-format --out-dir "$stage/web-bindings"
 )

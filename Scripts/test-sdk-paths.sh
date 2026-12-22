@@ -1,0 +1,56 @@
+#!/bin/bash
+# Exercise Cargo's target flag merging and the archive scanner without the SDK or network.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+work="$(mktemp -d "$HOME/.vault-sdk-paths.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+source "$root/Scripts/sdk-build-paths.sh"
+cd "$work"
+mkdir .cargo src
+cat > Cargo.toml <<'TOML'
+[package]
+name = "sdk-paths"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+TOML
+cat > .cargo/config.toml <<'TOML'
+[target.'cfg(target_arch="aarch64")']
+rustflags = ["--cfg", "aes_armv8"]
+TOML
+# Cargo normally gives rustc a relative source path. Force an absolute file!().
+cat > src/lib.rs <<'RUST'
+#![allow(unexpected_cfgs)]
+#[cfg(not(aes_armv8))]
+compile_error!("Cargo lost sdk-internal's aes_armv8 flag");
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/path.rs"));
+RUST
+echo '#[no_mangle] pub static SOURCE: &str = file!();' > src/path.rs
+echo 'const char *source = __FILE__;' > path.c
+
+export RUSTFLAGS=--cfg=bogus
+for mode in remapped plain; do
+    (
+        if [[ $mode == remapped ]]; then
+            configure_sdk_build_paths 27.0
+        else
+            unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS
+            CFLAGS_aarch64_apple_darwin="-mmacosx-version-min=27.0"
+        fi
+        cargo build -v --offline --target aarch64-apple-darwin --target-dir "$mode"
+        xcrun clang -arch arm64 $CFLAGS_aarch64_apple_darwin -c "$work/path.c" -o "$mode/path.o"
+        for file in "$mode/aarch64-apple-darwin/debug/libsdk_paths.a" "$mode/path.o"; do
+            if [[ $mode == remapped ]]; then
+                verify_no_build_paths "$file"
+            elif verify_no_build_paths "$file" > scan.log 2>&1 || ! grep -Fq "$work/" scan.log; then
+                cat scan.log >&2
+                echo "Expected the scanner to find the original path in $file" >&2
+                exit 1
+            else
+                echo "Rejected $file as expected"
+            fi
+        done
+    )
+done
