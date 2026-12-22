@@ -218,6 +218,61 @@ import UIKit
         XCTAssertFalse(autoFill.items.contains { $0.database != nil })
     }
 
+    func testReadOnlySharedAttachmentCopy() async throws {
+        let sdk = try await client()
+        var root = try await fixture(client: sdk, login: true)
+        var rows = try XCTUnwrap(root["ciphers"] as? [[String: Any]])
+        let source = try XCTUnwrap(try cache(root).response().ciphers.first)
+        let text = "-----BEGIN PRIVATE KEY-----\nZml4dHVyZQ==\n-----END PRIVATE KEY-----\n"
+        let file = try AttachmentUpload.encrypt(bytes: Data(text.utf8), name: "AuthKey_Example.p8",
+                                                cipher: source.sdkValue(), client: sdk)
+        rows[0]["attachments"] = [["id": "fixture", "fileName": try XCTUnwrap(file.attachment.fileName),
+                                   "key": try XCTUnwrap(file.attachment.key), "size": String(file.contents.count)]]
+        root["ciphers"] = rows
+        let server = try SharedEditHarness(root: root, cache: cache)
+        defer { server.close() }
+        let vault = try XCTUnwrap(server.vault)
+        await vault.unlock(password: TEST_PASSWORD)
+        let item = try XCTUnwrap(vault.items.first { $0.id == itemID })
+        XCTAssertFalse(item.canManageAttachments)
+        XCTAssertEqual(item.attachments.first?.name, "AuthKey_Example.p8")
+
+        let original = try XCTUnwrap(SharedEditingProtocol.handler)
+        var lockDuringDownload = false
+        SharedEditingProtocol.handler = { [itemID] request in
+            switch request.url?.path {
+            case "/api/ciphers/\(itemID)/attachment/fixture":
+                return (200, Data(#"{"id":"fixture","url":"/download"}"#.utf8))
+            case "/download":
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                if lockDuringDownload { vault.lock() }
+                return (200, file.contents)
+            default: return try original(request)
+            }
+        }
+        var copied: [String] = []
+        try await AttachmentText.copy("fixture", from: item, vault: vault) { value in
+            vault.copyCredential(value, from: item, lifetime: 60) { value, lifetime in
+                XCTAssertEqual(lifetime, 60)
+                copied.append(value)
+            }
+        }
+        XCTAssertEqual(copied, [text])
+        lockDuringDownload = true
+        do {
+            try await AttachmentText.copy("fixture", from: item, vault: vault) { _ in XCTFail("Copied after lock") }
+            XCTFail("Lock must cancel the copy")
+        } catch is CancellationError {}
+        XCTAssertFalse(vault.isUnlocked)
+        XCTAssertEqual(server.writes, 0)
+
+        var collections = try XCTUnwrap(root["collections"] as? [[String: Any]])
+        collections[0]["hidePasswords"] = true
+        root["collections"] = collections
+        let restricted = try await read(root, client: sdk)
+        XCTAssertTrue(try XCTUnwrap(restricted.items.first { $0.id == itemID }).attachments.isEmpty)
+    }
+
     func testMembershipRemovalAndRestrictionsFailClosed() async throws {
         let client = try await client()
         var root = try await fixture(client: client)

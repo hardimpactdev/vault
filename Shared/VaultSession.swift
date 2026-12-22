@@ -2843,10 +2843,19 @@ final class VaultSession {
                 accessToken = tokens.access_token
             }
             guard let token = accessToken else { throw VaultError.message("Sign in again to download attachments.") }
-            guard let cipher = try cache.response().ciphers.first(where: { $0.id == itemID }),
-                  cipher.organizationId == nil else { throw VaultError.message("Sync to refresh this item.") }
+            let response = try cache.response()
+            let matches = response.ciphers.filter { $0.id == itemID }
+            guard matches.count == 1, let cipher = matches.first,
+                  cipher.organizationId == item.organizationID,
+                  cipher.deletedDate == nil, cipher.archivedDate == nil, cipher.viewPassword != false,
+                  cipher.organizationId == nil || OrganizationEditing.canView(cipher, response: response),
+                  item.attachments.contains(where: { $0.id == attachmentID }) else {
+                throw VaultError.message("Sync to refresh this attachment.")
+            }
+            let reader = try await EntryDuplicate.client(for: cipher, vault: cache, unlocked: client)
+            try Task.checkCancellation()
             let encryptedCipher = try cipher.sdkValue()
-            let view = try await client.vault().ciphers().decrypt(cipher: encryptedCipher)
+            let view = try await reader.vault().ciphers().decrypt(cipher: encryptedCipher)
             guard let attachment = view.attachments?.first(where: { $0.id == attachmentID }) else {
                 throw VaultError.message("Sync to refresh this attachment.")
             }
@@ -2855,7 +2864,7 @@ final class VaultSession {
             try Task.checkCancellation()
             guard operation == generation, canReveal(item) else { throw CancellationError() }
             let data = try await Task.detached(priority: .userInitiated) {
-                try client.vault().attachments().decryptBuffer(cipher: encryptedCipher, attachment: attachment, buffer: encrypted)
+                try reader.vault().attachments().decryptBuffer(cipher: encryptedCipher, attachment: attachment, buffer: encrypted)
             }.value
             try Task.checkCancellation()
             guard operation == generation, canReveal(item) else { throw CancellationError() }
