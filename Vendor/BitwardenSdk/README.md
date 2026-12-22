@@ -34,7 +34,11 @@ Host build scripts and procedural macros keep their normal deployment target.
 To check an archive without rebuilding, run
 `bash Scripts/build-bitwarden-sdk.sh --verify-macos-archive <path-to-libbitwarden_uniffi.a>`.
 The build also remaps source paths and rejects absolute build paths in the
-Mac library. Run `bash Scripts/build-bitwarden-sdk.sh --verify-no-build-paths <archive>`
+Mac library. Rust ships precompiled `compiler_builtins` objects, so the compiler
+flags cannot change their debug paths. `Scripts/remap-sdk-dwarf.py` remaps the
+Rust build prefix in their DWARF sections only when the objects match the
+toolchain copies byte for byte. The full archive is then scanned.
+Run `bash Scripts/build-bitwarden-sdk.sh --verify-no-build-paths <archive>`
 to repeat that check. The upstream iOS slices are verified by the ZIP digest.
 
 The pinned archive meets the macOS 27.0 minimum in `project.yml`. Public

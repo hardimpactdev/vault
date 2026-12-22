@@ -97,8 +97,10 @@ WRAPPER
     # No commercial or dangerous debug features are enabled.
     VAULT_SDK_MAC_TARGET="$mac_target" RUSTC_WRAPPER="$stage/target-rustc" \
         cargo build --locked --release -p bitwarden-uniffi --target aarch64-apple-darwin
-    verify_macos_archive target/aarch64-apple-darwin/release/libbitwarden_uniffi.a
-    verify_no_build_paths target/aarch64-apple-darwin/release/libbitwarden_uniffi.a
+    archive=target/aarch64-apple-darwin/release/libbitwarden_uniffi.a
+    python3 "$root/Scripts/remap-sdk-dwarf.py" "$archive" "$stage"
+    verify_macos_archive "$archive"
+    verify_no_build_paths "$archive"
     cargo run --locked -p uniffi-bindgen -- generate target/aarch64-apple-darwin/release/libbitwarden_uniffi.dylib \
       --language swift --no-format --out-dir "$stage/web-bindings"
 )

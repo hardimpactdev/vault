@@ -40,14 +40,19 @@ for mode in remapped plain; do
             unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS
             CFLAGS_aarch64_apple_darwin="-mmacosx-version-min=27.0"
             CXXFLAGS_aarch64_apple_darwin="$CFLAGS_aarch64_apple_darwin"
+            # The same prefix in a runtime string must survive DWARF remapping
+            # and still be rejected by the raw archive scanner.
+            echo '#[no_mangle] pub static LEAK: &str = "/Users/runner/work/rust/rust/fixture";' >> src/lib.rs
         fi
         cargo build -v --offline --target aarch64-apple-darwin --target-dir "$mode"
+        archive="$mode/aarch64-apple-darwin/debug/libsdk_paths.a"
+        python3 "$root/Scripts/remap-sdk-dwarf.py" "$archive" "$mode"
         # Match the cc crate's whitespace splitting without shell glob expansion.
         read -r -a cflags <<< "$CFLAGS_aarch64_apple_darwin"
         read -r -a cxxflags <<< "$CXXFLAGS_aarch64_apple_darwin"
         xcrun clang -arch arm64 "${cflags[@]}" -c "$work/path.c" -o "$mode/path.o"
         xcrun clang++ -arch arm64 "${cxxflags[@]}" -x c++ -c "$work/path.c" -o "$mode/path-cxx.o"
-        for file in "$mode/aarch64-apple-darwin/debug/libsdk_paths.a" "$mode/path.o" "$mode/path-cxx.o"; do
+        for file in "$archive" "$mode/path.o" "$mode/path-cxx.o"; do
             if [[ $mode == remapped ]]; then
                 verify_no_build_paths "$file"
             elif verify_no_build_paths "$file" > scan.log 2>&1 || ! grep -Fq "$work/" scan.log; then
@@ -55,6 +60,9 @@ for mode in remapped plain; do
                 echo "Expected the scanner to find the original path in $file" >&2
                 exit 1
             else
+                if [[ $file == "$archive" ]]; then
+                    grep -Fq '/Users/runner/work/rust/rust/fixture' scan.log
+                fi
                 echo "Rejected $file as expected"
             fi
         done
