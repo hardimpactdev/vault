@@ -26,7 +26,7 @@ method. A physical distribution requires its own GPL section 6 arrangement.
 ## Revisions and modifications
 
 - DesignKit at https://github.com/hardimpactdev/design-kit, commit
-  `74bd1a005da9718a6f100479e91149bcc96822c1` for this build.
+  `c2e3dcaa6cf89009e349b8576e4340761db3197a` for this build.
 - https://github.com/bitwarden/sdk-swift at
   `3c96769f1cbd72485f87264d17c8787dd1cf762f` supplies Swift bindings.
 - https://github.com/bitwarden/sdk-internal at

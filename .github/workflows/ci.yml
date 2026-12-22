@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  apple:
+    name: "Vault: Apple tests"
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: vault
+    steps:
+      - name: Check out Vault
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: vault
+          persist-credentials: false
+
+      - name: Check out DesignKit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: hardimpactdev/design-kit
+          path: design-kit
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Cache Bitwarden SDK
+        id: sdk
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vault/Vendor/BitwardenSdk/BitwardenFFI.xcframework
+          key: >-
+            bitwarden-sdk-${{ hashFiles(
+              'vault/Scripts/build-bitwarden-sdk.sh',
+              'vault/Scripts/sdk-patches/web-client-data.patch',
+              'vault/Scripts/install-web-bindings.py',
+              'vault/Vendor/BitwardenSdk/SHA256SUMS',
+              'vault/project.yml') }}
+
+      - name: Rebuild Bitwarden SDK and check tracked bindings
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          bash Scripts/build-bitwarden-sdk.sh
+          git diff --exit-code -- Vendor/BitwardenSdk
+
+      - name: Run Apple and SSH tests
+        env:
+          VAULT_CI_REBUILT_SDK: "1"
+        run: bash Scripts/test-ci.sh
+
+  extensions:
+    name: "Vault: extension tests"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Vault
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run Chrome and Safari tests
+        run: node --test Tests/Chrome/*.test.mjs Tests/Safari/*.test.mjs
