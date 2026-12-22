@@ -66,9 +66,15 @@ Scripts/build-release.sh chrome
 ```
 
 The fetch script uses authenticated GitHub release access or verifies the
-already supplied XCFramework. The pinned XCFramework release asset is not yet
-published in this repository; until it is, rebuild the combined SDK in a fresh
-source copy with `bash Scripts/build-bitwarden-sdk.sh` before XcodeGen.
+already supplied XCFramework. The manual workflow
+`.github/workflows/publish-bitwarden-sdk.yml` publishes the combined ZIP and
+its manifest from the pinned sdk-swift and sdk-internal revisions above.
+After the first successful run, maintainers update `SHA256` in the fetch
+script from the job summary and replace `Vendor/BitwardenSdk/SHA256SUMS`
+with the release manifest.
+
+To rebuild the combined SDK from source, run
+`bash Scripts/build-bitwarden-sdk.sh` before XcodeGen.
 To also compile the original iOS slices, run these commands from the
 unmodified sdk-internal revision above, before applying the Mac patch.
 

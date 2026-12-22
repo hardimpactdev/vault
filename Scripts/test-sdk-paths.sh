@@ -2,8 +2,9 @@
 # Exercise Cargo's target flag merging and the archive scanner without the SDK or network.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-work="$(mktemp -d "$HOME/.vault-sdk-paths.XXXXXX")"
+work="$(mktemp -d "$HOME/.vault sdk paths.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+export CARGO_HOME="${CARGO_HOME:-$work/cargo home}"
 source "$root/Scripts/sdk-build-paths.sh"
 cd "$work"
 mkdir .cargo src
@@ -38,10 +39,15 @@ for mode in remapped plain; do
         else
             unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS
             CFLAGS_aarch64_apple_darwin="-mmacosx-version-min=27.0"
+            CXXFLAGS_aarch64_apple_darwin="$CFLAGS_aarch64_apple_darwin"
         fi
         cargo build -v --offline --target aarch64-apple-darwin --target-dir "$mode"
-        xcrun clang -arch arm64 $CFLAGS_aarch64_apple_darwin -c "$work/path.c" -o "$mode/path.o"
-        for file in "$mode/aarch64-apple-darwin/debug/libsdk_paths.a" "$mode/path.o"; do
+        # Match the cc crate's whitespace splitting without shell glob expansion.
+        read -r -a cflags <<< "$CFLAGS_aarch64_apple_darwin"
+        read -r -a cxxflags <<< "$CXXFLAGS_aarch64_apple_darwin"
+        xcrun clang -arch arm64 "${cflags[@]}" -c "$work/path.c" -o "$mode/path.o"
+        xcrun clang++ -arch arm64 "${cxxflags[@]}" -x c++ -c "$work/path.c" -o "$mode/path-cxx.o"
+        for file in "$mode/aarch64-apple-darwin/debug/libsdk_paths.a" "$mode/path.o" "$mode/path-cxx.o"; do
             if [[ $mode == remapped ]]; then
                 verify_no_build_paths "$file"
             elif verify_no_build_paths "$file" > scan.log 2>&1 || ! grep -Fq "$work/" scan.log; then

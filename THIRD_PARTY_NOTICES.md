@@ -17,8 +17,13 @@ rely on the Bitwarden SDK License v2. No trademark rights are granted.
   `fc89ab9f4734abebeb2cadf32f5277042ca6aab5268282f82c58166a7177cf90`
 - Vault's combined BitwardenFFI.xcframework.zip, release bitwarden-sdk-7d5b101,
   SHA-256 `3b07bf303979ee7d1f060e14db73c5287773bc805c08909ad5d60f316a8d19fb`.
-  Vendor/BitwardenSdk/SHA256SUMS pins the unpacked files. This asset is not yet
-  published in this repository; Scripts/build-bitwarden-sdk.sh rebuilds it.
+  `Vendor/BitwardenSdk/SHA256SUMS` pins the unpacked files.
+
+The manual workflow `.github/workflows/publish-bitwarden-sdk.yml` publishes
+the combined ZIP and its manifest from the pinned sdk-swift and sdk-internal
+revisions above. After the first successful run, maintainers update the ZIP
+digest here and `SHA256` in `Scripts/fetch-bitwarden-sdk.sh` from the job
+summary and replace `Vendor/BitwardenSdk/SHA256SUMS` with the release manifest.
 
 Vault adds a Mac arm64 library, web passkey client data and conditional
 Swift bindings. Shared/SDKMemory.swift and Tests/SDKFixtures.swift adapt

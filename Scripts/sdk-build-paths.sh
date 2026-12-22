@@ -2,20 +2,34 @@
 # rustc uses the last matching prefix.
 sdk_build_paths=("$HOME" "$root" "$work" "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}")
 
+# Call in the build subshell so any response files live exactly as long as Cargo.
 configure_sdk_build_paths() {
     local replacements=('~' /vault /build /cargo /rustup)
-    local i mapping rustflags="" cflags="-mmacosx-version-min=$1"
+    local i mapping rustflags=() cflags=() needs_response=false
     for i in "${!sdk_build_paths[@]}"; do
         mapping="${sdk_build_paths[i]}=${replacements[i]}"
-        rustflags="${rustflags:+$rustflags }--remap-path-prefix=$mapping"
-        cflags+=" -ffile-prefix-map=$mapping"
+        if [[ $mapping =~ [[:space:]] ]]; then needs_response=true; fi
+        rustflags+=("--remap-path-prefix=$mapping")
+        cflags+=("-ffile-prefix-map=$mapping")
     done
+
+    # Cargo and cc split target flag variables on whitespace without unquoting.
+    # Use a space-free response file name even when HOME, TMPDIR or work has spaces.
+    # rustc takes one argument per line, whereas Clang expects shell escaping.
+    if [[ $needs_response == true ]]; then
+        sdk_flags_dir=$(mktemp -d /tmp/vault-sdk-flags.XXXXXX)
+        trap 'rm -rf "$sdk_flags_dir"' EXIT
+        printf '%s\n' "${rustflags[@]}" > "$sdk_flags_dir/rust"
+        printf '%q\n' "${cflags[@]}" > "$sdk_flags_dir/clang"
+        rustflags=("@$sdk_flags_dir/rust")
+        cflags=("@$sdk_flags_dir/clang")
+    fi
 
     # Global overrides suppress both target flags and sdk-internal's aes_armv8 cfg.
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-    export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="$rustflags"
-    export CFLAGS_aarch64_apple_darwin="$cflags"
-    export CXXFLAGS_aarch64_apple_darwin="$cflags"
+    export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="${rustflags[*]}"
+    export CFLAGS_aarch64_apple_darwin="-mmacosx-version-min=$1 ${cflags[*]}"
+    export CXXFLAGS_aarch64_apple_darwin="$CFLAGS_aarch64_apple_darwin"
 }
 
 verify_no_build_paths() {
