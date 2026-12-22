@@ -755,19 +755,22 @@ import UIKit
         let view = content.environment(\.scenePhase, .active).unredacted()
         #if os(macOS)
         let host = NSHostingController(rootView: view)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+        // Installing the controller can reset the window to an empty content size.
+        // Propose the detail viewport and let fixed-size sheets report their own size.
+        host.sizingOptions = []
+        let size = host.sizeThatFits(in: NSSize(width: 560, height: 640))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentViewController = host
-        // Detail pages take their height from the app shell, unlike editor sheets.
-        if name.contains("detail") || name.contains("read only") || name.contains("hidden contents") {
-            window.setContentSize(NSSize(width: 560, height: 640))
-        }
+        window.setContentSize(size)
         window.appearance = NSAppearance(named: name.hasSuffix("dark") ? .darkAqua : .aqua)
         window.makeKeyAndOrderFront(nil)
-        try await Task.sleep(for: .milliseconds(200)); host.view.layoutSubtreeIfNeeded()
-        let bitmap = try XCTUnwrap(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
-        host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
+        defer { window.orderOut(nil) }
+        window.layoutIfNeeded()
+        host.view.layoutSubtreeIfNeeded()
+        let bounds = host.view.bounds
+        let bitmap = try XCTUnwrap(host.view.bitmapImageRepForCachingDisplay(in: bounds), "\(name) at \(bounds)")
+        host.view.cacheDisplay(in: bounds, to: bitmap)
         let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
-        window.orderOut(nil)
         #else
         let host = UIHostingController(rootView: view)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
