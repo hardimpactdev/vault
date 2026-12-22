@@ -7,7 +7,13 @@ import UIKit
 #endif
 
 @MainActor
-final class LoginDetectionTests: XCTestCase {
+final class LoginDetectionTests: XCTestCase, WKNavigationDelegate {
+    private let pageLoaded = XCTestExpectation(description: "Login fixture page loaded")
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pageLoaded.fulfill()
+    }
+
     func testPublicDOMFixturesAndLoginFlow() async throws {
         let bundle = Bundle(for: Self.self)
         let directory = try XCTUnwrap(bundle.url(forResource: "Fixtures", withExtension: nil))
@@ -52,10 +58,16 @@ final class LoginDetectionTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; previousWindow?.makeKey() }
         #endif
+        // A cold simulator can take several seconds to launch WebContent. Wait
+        // for the navigation that injects the harness at document end.
+        webView.navigationDelegate = self
         webView.loadHTMLString("<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'></head><body></body></html>", baseURL: URL(string: "https://example.com/login"))
-        for _ in 0..<100 {
-            if !webView.isLoading, (try? await webView.evaluateJavaScript("typeof runDetectionFixtures === 'function'")) as? Bool == true { break }
-            try await Task.sleep(for: .milliseconds(50))
+        guard await XCTWaiter.fulfillment(of: [pageLoaded], timeout: 60) == .completed else {
+            return XCTFail("WebKit did not finish loading the login fixture page")
+        }
+        webView.navigationDelegate = nil
+        guard try await webView.evaluateJavaScript("typeof runDetectionFixtures === 'function'") as? Bool == true else {
+            return XCTFail("Login fixture script was missing after page load")
         }
         let result = try await webView.callAsyncJavaScript("return await runDetectionFixtures(fixtures, inlineSource).catch(error => ({failure: error.message, stack: error.stack}));",
             arguments: ["fixtures": fixtures, "inlineSource": try script("inline")], in: nil, contentWorld: .page)
