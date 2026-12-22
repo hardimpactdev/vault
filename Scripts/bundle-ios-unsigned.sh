@@ -115,10 +115,111 @@ fi
 
 cd "$ROOT"
 
-[[ -d "Vendor/BitwardenSdk/BitwardenFFI.xcframework" ]] \
-  || die "missing Vendor/BitwardenSdk/BitwardenFFI.xcframework (run Scripts/fetch-bitwarden-sdk.sh or Scripts/build-bitwarden-sdk.sh)"
+[[ -d "Vendor/BitwardenSdk/BitwardenFFI.xcframework" && ! -L "Vendor/BitwardenSdk/BitwardenFFI.xcframework" ]] \
+  || die "missing or linked Vendor/BitwardenSdk/BitwardenFFI.xcframework (run Scripts/fetch-bitwarden-sdk.sh or Scripts/build-bitwarden-sdk.sh)"
+[[ -f "Vendor/BitwardenSdk/SHA256SUMS" && ! -L "Vendor/BitwardenSdk/SHA256SUMS" ]] \
+  || die "missing Vendor/BitwardenSdk/SHA256SUMS"
 [[ -d "../design-kit/DesignKit" ]] \
   || die "missing sibling ../design-kit/DesignKit checkout"
+
+# Verify the iOS arm64 Bitwarden SDK slice against git-committed Vendor/BitwardenSdk/SHA256SUMS
+# before linking it into the unsigned release bundle (guards against mutable CI cache poisoning).
+python3 -I - "Vendor/BitwardenSdk" <<'PY'
+import hashlib
+import os
+import plistlib
+import re
+import stat
+import sys
+from pathlib import Path
+
+sdk_root = Path(sys.argv[1])
+manifest_path = sdk_root / "SHA256SUMS"
+xcframework = sdk_root / "BitwardenFFI.xcframework"
+slice_dir = xcframework / "ios-arm64"
+prefix = "BitwardenFFI.xcframework/ios-arm64/"
+
+def fail(msg: str) -> None:
+    raise SystemExit(f"bundle-ios-unsigned: Bitwarden SDK verification failed: {msg}")
+
+if xcframework.is_symlink() or not xcframework.is_dir():
+    fail("missing or symlinked BitwardenFFI.xcframework")
+if slice_dir.is_symlink() or not slice_dir.is_dir():
+    fail("missing or symlinked BitwardenFFI.xcframework/ios-arm64")
+
+expected: dict[str, str] = {}
+for lineno, raw_line in enumerate(manifest_path.read_text(encoding="utf-8").splitlines(), start=1):
+    if not raw_line:
+        continue
+    m = re.fullmatch(r"([0-9a-f]{64})  (.+)", raw_line)
+    if not m:
+        fail(f"malformed SHA256SUMS line {lineno}")
+    digest, rel = m.group(1), m.group(2)
+    if rel.startswith(prefix):
+        if rel in expected:
+            fail(f"duplicate SHA256SUMS entry: {rel}")
+        expected[rel] = digest
+
+if not expected:
+    fail(f"no {prefix} entries found in {manifest_path}")
+
+actual: dict[str, str] = {}
+for dirpath, dirnames, filenames in os.walk(slice_dir, followlinks=False):
+    dirnames.sort()
+    filenames.sort()
+    for name in dirnames:
+        p = Path(dirpath) / name
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            fail(f"unexpected non-directory or symlink in SDK slice: {p}")
+    for name in filenames:
+        p = Path(dirpath) / name
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            fail(f"symlink or non-regular file in SDK slice: {p}")
+        rel = p.relative_to(sdk_root).as_posix()
+        h = hashlib.sha256()
+        with p.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        actual[rel] = h.hexdigest()
+
+missing = sorted(set(expected) - set(actual))
+extra = sorted(set(actual) - set(expected))
+if missing or extra:
+    fail(f"ios-arm64 file set mismatch (missing={missing}, extra={extra})")
+
+mismatched = [rel for rel in sorted(expected) if actual[rel] != expected[rel]]
+if mismatched:
+    fail(f"ios-arm64 SHA-256 mismatch for: {mismatched}")
+
+# Verify Info.plist routes the iphoneos arm64 slice exclusively to the verified ios-arm64 directory.
+xc_info = xcframework / "Info.plist"
+if xc_info.is_symlink() or not xc_info.is_file():
+    fail("missing or symlinked BitwardenFFI.xcframework/Info.plist")
+info = plistlib.loads(xc_info.read_bytes())
+libs = info.get("AvailableLibraries") if isinstance(info, dict) else None
+if not isinstance(libs, list):
+    fail("BitwardenFFI.xcframework/Info.plist missing AvailableLibraries")
+ios_device_libs = [
+    lib for lib in libs
+    if isinstance(lib, dict)
+    and lib.get("SupportedPlatform") == "ios"
+    and not lib.get("SupportedPlatformVariant")
+]
+if len(ios_device_libs) != 1:
+    fail(f"expected exactly 1 iOS device library in XCFramework Info.plist, found {len(ios_device_libs)}")
+ios_lib = ios_device_libs[0]
+if (
+    ios_lib.get("LibraryIdentifier") != "ios-arm64"
+    or ios_lib.get("LibraryPath") != "libbitwarden_uniffi.a"
+    or ios_lib.get("HeadersPath") != "Headers"
+    or ios_lib.get("SupportedArchitectures") != ["arm64"]
+):
+    fail(f"unexpected iOS device library metadata in XCFramework Info.plist: {ios_lib}")
+
+print(f"bundle-ios-unsigned: verified BitwardenFFI.xcframework/ios-arm64 ({len(actual)} files against SHA256SUMS)")
+PY
 
 python3 Scripts/build-safari-resources.py --check
 
@@ -374,6 +475,16 @@ with zipfile.ZipFile(zip_path, "r") as zf:
         parts = norm.split("/")
         if parts[0] != "Vault.app" or any(p in ("", ".", "..") for p in parts):
             fail(f"entry outside Vault.app or invalid path component: {raw_name!r}")
+        if len(parts) == 1 and not is_dir:
+            fail(f"top-level Vault.app entry must be a directory: {raw_name!r}")
+        if len(parts) >= 2 and parts[1].lower() == "plugins":
+            if parts[1] != "PlugIns":
+                fail(f"disallowed PlugIns directory casing: {raw_name!r}")
+            if len(parts) == 2:
+                if not is_dir:
+                    fail(f"Vault.app/PlugIns must be a directory: {raw_name!r}")
+            elif "/".join(parts[:3]) not in ALLOWED_APPEX_DIRS:
+                fail(f"disallowed entry under Vault.app/PlugIns: {raw_name!r}")
 
         for idx, part in enumerate(parts):
             part_lower = part.lower()
@@ -381,8 +492,8 @@ with zipfile.ZipFile(zip_path, "r") as zf:
                 fail(f"disallowed metadata entry: {raw_name}")
             if part_lower == "_codesignature":
                 fail(f"unsigned bundle must not contain _CodeSignature: {raw_name}")
-            if part_lower == "embedded.mobileprovision":
-                fail(f"unsigned bundle must not contain embedded.mobileprovision: {raw_name}")
+            if part_lower in ("embedded.mobileprovision", "embedded.provisionprofile"):
+                fail(f"unsigned bundle must not contain provisioning profile: {raw_name}")
             if idx == 0:
                 continue
             prefix = "/".join(parts[: idx + 1])
@@ -461,6 +572,8 @@ with zipfile.ZipFile(zip_path, "r") as zf:
     if (
         host.get("CFBundleIdentifier") != "com.nckrtl.vault"
         or host.get("CFBundleExecutable") != "Vault"
+        or host.get("CFBundlePackageType") != "APPL"
+        or "NSExtension" in host
         or host.get("CFBundleDisplayName") != "Vault"
         or host.get("CFBundleName") != "Vault"
         or host.get("CFBundleShortVersionString") != want_version
