@@ -48,7 +48,7 @@ enum VaultReader {
         let fullVault: Bool
         if case .fullVault = scope { fullVault = true } else { fullVault = false }
         let candidates = response.ciphers.filter { (fullVault || $0.deletedDate == nil) && $0.archivedDate == nil && scope.includes($0) }
-        var result = try await readCiphers(client: client, candidates: candidates.filter { $0.organizationId == nil }, includeHistory: fullVault)
+        var result = try await readCiphers(client: client, candidates: candidates.filter { $0.organizationId == nil }, fullVault: fullVault)
         if fullVault {
             let folders = response.folders ?? []
             let counts = Dictionary(grouping: folders, by: \.id).mapValues(\.count)
@@ -96,7 +96,7 @@ enum VaultReader {
                     return true
                 }
                 let restricted = Set(ciphers.filter { !OrganizationEditing.canView($0, response: response) }.map(\.id))
-                let batch = try await readCiphers(client: isolated, candidates: visible, includeHistory: fullVault, restricted: restricted)
+                let batch = try await readCiphers(client: isolated, candidates: visible, fullVault: fullVault, restricted: restricted)
                 result.items += batch.items.map { original in
                     var item = original
                     if let cipher = ciphers.first(where: { $0.id == item.id }) {
@@ -157,14 +157,14 @@ enum VaultReader {
         do { cipher = try VaultPendingChanges.validatePayload(payload) }
         catch is DecodingError { throw PendingFailure.damaged }
         catch { throw PendingFailure.unsupported }
-        let result = try await readCiphers(client: client, candidates: [cipher], includeHistory: true)
+        let result = try await readCiphers(client: client, candidates: [cipher], fullVault: true)
         guard let item = result.items.first else { throw PendingFailure.unreadable }
         guard item.database == nil else { throw PendingFailure.database }
         return item
     }
 
     // A fixed worker count bounds extension memory and SDK concurrency.
-    private static func readCiphers(client: Client, candidates: [EncryptedCipher], includeHistory: Bool, restricted: Set<String> = []) async throws -> Result {
+    private static func readCiphers(client: Client, candidates: [EncryptedCipher], fullVault: Bool, restricted: Set<String> = []) async throws -> Result {
         let workers = min(4, candidates.count)
         guard workers > 0 else { return Result() }
         return try await withThrowingTaskGroup(of: Result.self) { group in
@@ -176,15 +176,15 @@ enum VaultReader {
                         let cipher = candidates[index]
                         do {
                             let allowed = cipher.organizationId == nil ? cipher.viewPassword != false : (cipher.viewPassword == true && !restricted.contains(cipher.id))
-                            let readsHistory = includeHistory && cipher.deletedDate == nil && allowed
+                            let readsDetails = fullVault && cipher.deletedDate == nil && allowed
                             let history = cipher.passwordHistory ?? []
-                            var historyUnavailable = readsHistory && history.contains { $0.sdkValue() == nil }
+                            var historyUnavailable = readsDetails && history.contains { $0.sdkValue() == nil }
                             let view: CipherView
                             do {
-                                view = try await client.vault().ciphers().decrypt(cipher: cipher.sdkValue(includeHistory: readsHistory))
+                                view = try await client.vault().ciphers().decrypt(cipher: cipher.sdkValue(includeHistory: readsDetails))
                             } catch is CancellationError { throw CancellationError() }
                             catch {
-                                guard readsHistory, !history.isEmpty else { throw error }
+                                guard readsDetails, !history.isEmpty else { throw error }
                                 // A damaged history record must not hide a usable login.
                                 view = try await client.vault().ciphers().decrypt(cipher: cipher.sdkValue())
                                 historyUnavailable = true
@@ -199,10 +199,10 @@ enum VaultReader {
                                 passkeyCreated: cipher.login?.fido2Credentials?.firstCreated,
                                 fields: fields, isLogin: view.type == .login,
                                 card: allowed ? view.card : nil, identity: allowed ? view.identity : nil,
-                                attachments: cipher.organizationId == nil ? (view.attachments ?? []).compactMap { attachment in
+                                attachments: readsDetails ? (view.attachments ?? []).compactMap { attachment in
                                     guard let id = attachment.id else { return nil }
                                     return VaultAttachment(id: id, name: attachment.fileName ?? "Attachment", size: attachment.sizeName)
-                                } : [], unreadableAttachmentCount: cipher.organizationId == nil ? (view.attachmentDecryptionFailures?.count ?? 0) : 0,
+                                } : [], unreadableAttachmentCount: readsDetails ? (view.attachmentDecryptionFailures?.count ?? 0) : 0,
                                 type: view.type, organizationID: cipher.organizationId, collectionIDs: cipher.collectionIds ?? [],
                                 canViewSecrets: allowed, serverAllowsEdit: cipher.edit ?? (cipher.organizationId == nil),
                                 database: allowed ? DatabaseConnection.parse(type: view.type, fields: fields) : nil,

@@ -903,6 +903,10 @@ API, never on the signed download request, and redirects are rejected. Sessions 
 invalidated after use. Decrypted content exists only in memory and is discarded on
 close/lock/background. No Quick Look, export, sharing, or download-to-file API is used.
 
+Use the copy button beside an attachment to copy its text for 60 seconds.
+Vault accepts UTF-8 files up to 1 MiB without NUL bytes, regardless of extension.
+This also works for read-only shared entries when you can view their secrets.
+
 Preview supports PDFs rendered from an in-memory Core Graphics data provider,
 images downsampled to 1600 pixels, and UTF-8 text up to 1 MiB. PDFs with encryption
 are not opened; images show their first frame. Unsupported types show an explanation.

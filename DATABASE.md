@@ -91,8 +91,9 @@ existing item's collections. Other shared item types remain read-only. Browser
 and AutoFill password saves only update personal logins.
 
 Shared passwords and OTPs can fill when permitted. Database entries cannot fill
-website login fields. Shared attachment downloads and passkeys are not supported
-yet. Lock clears decrypted items and organization/collection metadata. No decrypted
+website login fields. Members who can view secrets can preview and copy shared
+attachments, even in read-only collections. Shared attachment writes and shared
+passkeys remain unsupported. Lock clears decrypted items and organization/collection metadata. No decrypted
 Database model or connection is written to disk.
 
 API source checks: Vaultwarden `src/db/models/cipher.rs` (`edit`, `viewPassword`,

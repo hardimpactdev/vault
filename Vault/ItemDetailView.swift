@@ -361,7 +361,7 @@ private struct ItemFields: View {
             }
         }
         PasswordHistoryGroup(vault: vault, itemID: item.id, copy: copy60)
-        AttachmentsGroup(vault: vault, item: item)
+        AttachmentsGroup(vault: vault, item: item, copy: copy60)
     }
 
     /// The passkey itself stays private: the row only says that one is saved, and since when.
@@ -587,10 +587,34 @@ private struct AttachmentTransferRow: View {
     }
 }
 
-/// Files on the item: open one to preview it, add one, or remove one.
+enum AttachmentText {
+    static func decode(_ data: Data) throws -> String {
+        guard data.count <= 1_024 * 1_024, !data.contains(0),
+              let text = String(data: data, encoding: .utf8) else {
+            throw VaultError.message("Only UTF-8 text files up to 1 MB can be copied.")
+        }
+        return text
+    }
+
+    @MainActor static func copy(_ attachmentID: String, from item: VaultItem, vault: VaultSession,
+                                copy: (String) -> Void) async throws {
+        try Task.checkCancellation()
+        let data = try await vault.readAttachment(itemID: item.id, attachmentID: attachmentID)
+        let text = try decode(data)
+        try Task.checkCancellation()
+        guard vault.canReveal(item) else { throw CancellationError() }
+        copy(text)
+    }
+}
+
+/// Files on the item: preview or copy readable files, and manage personal attachments.
 private struct AttachmentsGroup: View {
     let vault: VaultSession
     let item: VaultItem
+    let copy: (String) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var copyingID: String?
+    @State private var copiedID: String?
     #if os(macOS)
     @State private var filePanel: NSOpenPanel?
     #endif
@@ -619,6 +643,7 @@ private struct AttachmentsGroup: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(vault.busy)
+                        copyButton(for: file)
                         if manageable {
                             KitIconButton(.trash, help: "Remove \(file.name)") { removing = file }.disabled(vault.busy)
                         }
@@ -670,8 +695,28 @@ private struct AttachmentsGroup: View {
                     if (error as NSError).code != NSUserCancelledError { message = "Could not open the selected file." }
                 }
             }
+            .task(id: copyingID) { [id = copyingID] in
+                guard let id else { return }
+                do {
+                    try await AttachmentText.copy(id, from: current, vault: vault, copy: copy)
+                    copiedID = id
+                } catch {
+                    if !Task.isCancelled, !(error is CancellationError), vault.canReveal(current) {
+                        message = (error as? VaultError)?.localizedDescription ?? "The attachment could not be copied."
+                    }
+                }
+                if !Task.isCancelled { copyingID = nil }
+            }
+            .task(id: copiedID) {
+                guard copiedID != nil else { return }
+                try? await Task.sleep(for: .seconds(1.6))
+                if !Task.isCancelled { copiedID = nil }
+            }
+            .onDisappear { clearCopy() }
+            .onChange(of: scenePhase) { _, phase in if phase != .active { clearCopy() } }
             .onChange(of: vault.canReveal(current)) { _, allowed in
                 if !allowed {
+                    clearCopy()
                     #if os(macOS)
                     filePanel?.cancel(nil); filePanel = nil
                     #endif
@@ -679,6 +724,25 @@ private struct AttachmentsGroup: View {
                 }
             }
         }
+    }
+
+    private func copyButton(for file: VaultAttachment) -> some View {
+        let copying = copyingID == file.id
+        let copied = copiedID == file.id
+        let label = copying ? "Copying \(file.name)" : copied ? "Copied \(file.name)" : "Copy contents of \(file.name)"
+        return KitIconButton(copying ? .sync : copied ? .check : .copy, help: label, spinning: copying) {
+            guard copyingID == nil, !vault.busy else { return }
+            message = nil
+            copiedID = nil
+            copyingID = file.id
+        }
+        .accessibilityLabel(label)
+        .disabled(vault.busy || copyingID != nil || scenePhase != .active)
+    }
+
+    private func clearCopy() {
+        copyingID = nil
+        copiedID = nil
     }
 
     private var footer: String? {
