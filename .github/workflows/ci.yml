@@ -78,3 +78,82 @@ jobs:
 
       - name: Run Chrome and Safari tests
         run: node --test Tests/Chrome/*.test.mjs Tests/Safari/*.test.mjs
+
+  checks-verdict:
+    name: Checks verdict
+    if: always()
+    needs: [apple, extensions]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_attempt: ${{ steps.verdict.outputs.run_attempt }}
+    steps:
+      - name: Verify checks
+        id: verdict
+        env:
+          APPLE_RESULT: ${{ needs.apple.result }}
+          EXTENSIONS_RESULT: ${{ needs.extensions.result }}
+        run: |
+          set -euo pipefail
+          echo "apple: ${APPLE_RESULT:-missing}"
+          echo "extensions: ${EXTENSIONS_RESULT:-missing}"
+          if [[ "$APPLE_RESULT" != "success" || "$EXTENSIONS_RESULT" != "success" ]]; then
+            echo "::error::Checks verdict failed (apple=${APPLE_RESULT:-missing}, extensions=${EXTENSIONS_RESULT:-missing})"
+            exit 1
+          fi
+          echo "run_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  apple-signing-inputs:
+    name: Apple signing inputs
+    needs: [checks-verdict]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && github.repository == 'hardimpactdev/vault'
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      actions: read
+    uses: ./.github/workflows/apple-signing-inputs.yml
+
+  required-checks:
+    name: Required checks
+    if: always()
+    needs: [checks-verdict, apple-signing-inputs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required checks
+        env:
+          VERDICT_RESULT: ${{ needs.checks-verdict.result }}
+          VERDICT_ATTEMPT: ${{ needs.checks-verdict.outputs.run_attempt }}
+          SIGNING_RESULT: ${{ needs.apple-signing-inputs.result }}
+          IOS_ATTEMPT: ${{ needs.apple-signing-inputs.outputs.ios_attempt }}
+        run: |
+          set -euo pipefail
+          echo "checks-verdict: ${VERDICT_RESULT:-missing} (attempt=${VERDICT_ATTEMPT:-missing})"
+          echo "apple-signing-inputs: ${SIGNING_RESULT:-missing} (ios_attempt=${IOS_ATTEMPT:-missing})"
+          if [[ "$VERDICT_RESULT" != "success" ]]; then
+            echo "::error::Required checks failed: checks-verdict is ${VERDICT_RESULT:-missing}"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_REPOSITORY" == "hardimpactdev/vault" ]]; then
+            if [[ "$SIGNING_RESULT" != "success" ]]; then
+              echo "::error::Required checks failed: apple-signing-inputs must succeed on canonical main push (got ${SIGNING_RESULT:-missing})"
+              exit 1
+            fi
+            if [[ "$VERDICT_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" || "$IOS_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+              msg="Partial workflow rerun refused in Required checks (checks-verdict attempt '${VERDICT_ATTEMPT:-missing}', ios_attempt '${IOS_ATTEMPT:-missing}', current attempt '$GITHUB_RUN_ATTEMPT'). Same-attempt provenance fails closed so no prior attempt can be promoted or redispatched. Run a full workflow rerun ('Re-run all jobs')."
+              echo "::error::$msg"
+              {
+                echo "### Partial Workflow Rerun Refused"
+                echo "$msg"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          else
+            if [[ "$SIGNING_RESULT" != "skipped" ]]; then
+              echo "::error::Required checks failed: apple-signing-inputs must be skipped outside canonical main push (got ${SIGNING_RESULT:-missing})"
+              exit 1
+            fi
+          fi
