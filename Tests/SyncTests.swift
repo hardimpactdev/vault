@@ -1555,13 +1555,22 @@ import UIKit
             else { vault.busy = false; XCTAssertTrue(vault.isUnlocked) }
         }
     }
+    private func waitForSync(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for automatic sync", file: file, line: line)
+    }
+
     func testAutomaticLoopRepeatsAndStopsOnCancellation() async throws {
         let loop = Task { await vault.automaticSyncLoop(interval: .milliseconds(20)) }
-        try await Task.sleep(for: .milliseconds(120))
+        defer { loop.cancel() }
+        try await waitForSync { persisted > 0 }
         XCTAssertEqual(reads, 1)
         server = try changedServer(); revision = 2
-        try await Task.sleep(for: .milliseconds(120))
-        XCTAssertEqual(reads, 2); XCTAssertTrue(vault.items.first?.favorite == true)
+        try await waitForSync { vault.items.first?.favorite == true }
+        XCTAssertEqual(reads, 2)
         loop.cancel(); await loop.value
         let count = reads
         try await Task.sleep(for: .milliseconds(70))
@@ -1570,34 +1579,40 @@ import UIKit
     func testPushForcesSyncDespiteSameRevisionAndCoalescesBurst() async throws {
         let loop = Task { await vault.automaticSyncLoop(interval: .seconds(30)) }
         defer { loop.cancel() }
-        try await Task.sleep(for: .milliseconds(350))
+        // The listener retries until the initial sync has obtained a token.
+        try await waitForSync { persisted > 0 && notifications.receive != nil }
+        let receive = try XCTUnwrap(notifications.receive)
         XCTAssertEqual(reads, 1); XCTAssertEqual(notifications.starts, 1)
         server = try changedServer() // Same revision endpoint value, but a real item change.
-        for _ in 0..<20 { await notifications.receive?(.refresh) }
-        try await Task.sleep(for: .milliseconds(550))
-        XCTAssertEqual(reads, 2); XCTAssertTrue(vault.items.first?.favorite == true)
+        for _ in 0..<20 { await receive(.refresh) }
+        try await waitForSync { vault.items.first?.favorite == true }
+        // Observe another coalescing interval to catch a duplicate download.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(reads, 2)
         XCTAssertTrue(vault.liveSyncConnected)
         loop.cancel(); await loop.value
         XCTAssertTrue(notifications.closed); XCTAssertFalse(vault.liveSyncConnected)
-        await notifications.receive?(.refresh)
+        await receive(.refresh)
         try await Task.sleep(for: .milliseconds(300)); XCTAssertEqual(reads, 2)
     }
     func testPushWaitsForWriteAndLogoutLocksImmediately() async throws {
         let loop = Task { await vault.automaticSyncLoop(interval: .seconds(30)) }
         defer { loop.cancel() }
-        try await Task.sleep(for: .milliseconds(350))
+        try await waitForSync { persisted > 0 && notifications.receive != nil }
+        let receive = try XCTUnwrap(notifications.receive)
         vault.busy = true; server = try changedServer()
-        await notifications.receive?(.refresh)
+        await receive(.refresh)
         try await Task.sleep(for: .milliseconds(350)); XCTAssertEqual(reads, 1)
         vault.busy = false
-        try await Task.sleep(for: .milliseconds(350)); XCTAssertEqual(reads, 2)
+        try await waitForSync { vault.items.first?.favorite == true }
+        XCTAssertEqual(reads, 2)
         let previous = try XCTUnwrap(disk)
         let cleared = expectation(description: "Push logout removed suggestions")
         indexCleared = cleared
         let sites = ["example.com"]
         WebsiteLoginPreference.remember(Self.itemID, services: sites, in: preferences)
         seedAccountMetadata(previous)
-        await notifications.receive?(.logout)
+        await receive(.logout)
         XCTAssertTrue(markers.blocked(previous)); XCTAssertNil(disk); XCTAssertTrue(keychain.isEmpty)
         XCTAssertFalse(vault.isUnlocked); XCTAssertTrue(vault.items.isEmpty)
         XCTAssertTrue(notifications.closed); XCTAssertEqual(vault.syncIssue, .signInRequired)
@@ -1611,19 +1626,16 @@ import UIKit
         notifications.connected = true
         let loop = Task { await vault.automaticSyncLoop(interval: .milliseconds(50)) }
         defer { loop.cancel() }
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertTrue(vault.liveSyncConnected)
+        try await waitForSync { vault.liveSyncConnected && persisted >= 2 }
         notifications.fail = true
-        try await Task.sleep(for: .milliseconds(100)); XCTAssertFalse(vault.liveSyncConnected)
+        try await waitForSync { !vault.liveSyncConnected }
         let before = reads
         server = try changedServer(); revision = 2
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertGreaterThan(reads, before); XCTAssertTrue(vault.items.first?.favorite == true)
+        try await waitForSync { vault.items.first?.favorite == true }
+        XCTAssertGreaterThan(reads, before)
         notifications.fail = false
         let afterPoll = reads
-        try await Task.sleep(for: .milliseconds(1_200))
-        XCTAssertGreaterThanOrEqual(notifications.starts, 2)
-        XCTAssertTrue(vault.liveSyncConnected); XCTAssertGreaterThan(reads, afterPoll)
+        try await waitForSync { notifications.starts >= 2 && vault.liveSyncConnected && reads > afterPoll }
         loop.cancel(); await loop.value
         XCTAssertTrue(notifications.closed)
     }
