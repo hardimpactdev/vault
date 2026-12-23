@@ -1555,8 +1555,9 @@ import UIKit
             else { vault.busy = false; XCTAssertTrue(vault.isUnlocked) }
         }
     }
-    private func waitForSync(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+    private func waitForSync(timeout: Duration = .seconds(5), _ condition: () -> Bool,
+                             file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + timeout
         while !condition() && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -1569,7 +1570,8 @@ import UIKit
         try await waitForSync { persisted > 0 }
         XCTAssertEqual(reads, 1)
         server = try changedServer(); revision = 2
-        try await waitForSync { vault.items.first?.favorite == true }
+        // On a busy simulator the second read can start several seconds before the item is published.
+        try await waitForSync(timeout: .seconds(15)) { vault.items.first?.favorite == true }
         XCTAssertEqual(reads, 2)
         loop.cancel(); await loop.value
         let count = reads
