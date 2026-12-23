@@ -95,7 +95,8 @@ jobs:
         with:
           path: vault/Vendor/BitwardenSdk/BitwardenFFI.xcframework
           key: >-
-            bitwarden-sdk-${{ hashFiles(
+            bitwarden-sdk-v2-${{ hashFiles(
+              'vault/Scripts/fetch-bitwarden-sdk.sh',
               'vault/Scripts/build-bitwarden-sdk.sh',
               'vault/Scripts/sdk-build-paths.sh',
               'vault/Scripts/remap-sdk-dwarf.py',
@@ -105,18 +106,23 @@ jobs:
               'vault/project.yml') }}
 
       - name: Ensure Bitwarden SDK
-        if: steps.sdk.outputs.cache-hit != 'true'
         working-directory: vault
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ ! -d Vendor/BitwardenSdk/BitwardenFFI.xcframework ]]; then
+          if [[ ! -d Vendor/BitwardenSdk/BitwardenFFI.xcframework || -L Vendor/BitwardenSdk/BitwardenFFI.xcframework ]] \
+            || ! (cd Vendor/BitwardenSdk && shasum -a 256 --check SHA256SUMS >/dev/null 2>&1) \
+            || ! bash Scripts/fetch-bitwarden-sdk.sh --verify >/dev/null 2>&1; then
+            echo "Bitwarden SDK missing or failed SHA256SUMS verification; refreshing..."
+            rm -rf Vendor/BitwardenSdk/BitwardenFFI.xcframework
             if ! bash Scripts/fetch-bitwarden-sdk.sh; then
               bash Scripts/build-bitwarden-sdk.sh
               git diff --exit-code -- Vendor/BitwardenSdk
             fi
           fi
+          (cd Vendor/BitwardenSdk && shasum -a 256 --check SHA256SUMS >/dev/null)
+          bash Scripts/fetch-bitwarden-sdk.sh --verify
 
       - name: Resolve Vault version
         id: version
@@ -896,7 +902,8 @@ jobs:
         with:
           path: vault/Vendor/BitwardenSdk/BitwardenFFI.xcframework
           key: >-
-            bitwarden-sdk-${{ hashFiles(
+            bitwarden-sdk-v2-${{ hashFiles(
+              'vault/Scripts/fetch-bitwarden-sdk.sh',
               'vault/Scripts/build-bitwarden-sdk.sh',
               'vault/Scripts/sdk-build-paths.sh',
               'vault/Scripts/remap-sdk-dwarf.py',
@@ -906,18 +913,23 @@ jobs:
               'vault/project.yml') }}
 
       - name: Ensure Bitwarden SDK
-        if: steps.sdk.outputs.cache-hit != 'true'
         working-directory: vault
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ ! -d Vendor/BitwardenSdk/BitwardenFFI.xcframework ]]; then
+          if [[ ! -d Vendor/BitwardenSdk/BitwardenFFI.xcframework || -L Vendor/BitwardenSdk/BitwardenFFI.xcframework ]] \
+            || ! (cd Vendor/BitwardenSdk && shasum -a 256 --check SHA256SUMS >/dev/null 2>&1) \
+            || ! bash Scripts/fetch-bitwarden-sdk.sh --verify >/dev/null 2>&1; then
+            echo "Bitwarden SDK missing or failed SHA256SUMS verification; refreshing..."
+            rm -rf Vendor/BitwardenSdk/BitwardenFFI.xcframework
             if ! bash Scripts/fetch-bitwarden-sdk.sh; then
               bash Scripts/build-bitwarden-sdk.sh
               git diff --exit-code -- Vendor/BitwardenSdk
             fi
           fi
+          (cd Vendor/BitwardenSdk && shasum -a 256 --check SHA256SUMS >/dev/null)
+          bash Scripts/fetch-bitwarden-sdk.sh --verify
 
       - name: Resolve Vault version
         id: version
