@@ -21,9 +21,12 @@ rely on the Bitwarden SDK License v2. No trademark rights are granted.
 
 The manual workflow `.github/workflows/publish-bitwarden-sdk.yml` publishes
 the combined ZIP and its manifest from the pinned sdk-swift and sdk-internal
-revisions above. After the first successful run, maintainers update the ZIP
+revisions above. For each new SDK release, maintainers update the ZIP
 digest here and `SHA256` in `Scripts/fetch-bitwarden-sdk.sh` from the job
 summary and replace `Vendor/BitwardenSdk/SHA256SUMS` with the release manifest.
+The Apple CI job downloads and verifies the published ZIP and its contents
+before testing. It rebuilds from source after tests only when SDK build
+inputs change or the comparison is unavailable.
 
 Vault adds a Mac arm64 library, web passkey client data and conditional
 Swift bindings. Shared/SDKMemory.swift and Tests/SDKFixtures.swift adapt

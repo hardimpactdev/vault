@@ -1,31 +1,15 @@
 #!/bin/bash
-# Public fixtures only. The caller supplies the Bitwarden XCFramework.
+# Public fixtures only. CI tests the published SDK and rebuilds it after tests
+# only when SDK build inputs change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash Scripts/fetch-bitwarden-sdk.sh --verify
 export VAULT_UI_DEMO=1
 
 mkdir -p .build-ci
 evidence=$(mktemp -d .build-ci/run.XXXXXX)
-if [[ ${VAULT_CI_REBUILT_SDK:-0} == 1 ]]; then
-    # The release preflight fixture checks SHA256SUMS before inspecting the archive.
-    # Give it the rebuilt Mac library and generated plist hashes in an isolated copy.
-    # Keep the upstream iOS and header pins, and never edit the release manifest.
-    fixture="$evidence/hardening"
-    mkdir "$fixture"
-    git archive HEAD | tar -x -C "$fixture"
-    cp -cR Vendor/BitwardenSdk/BitwardenFFI.xcframework "$fixture/Vendor/BitwardenSdk/"
-    (
-        cd "$fixture/Vendor/BitwardenSdk"
-        {
-            grep -vE '  BitwardenFFI\.xcframework/(Info\.plist|macos-arm64/libbitwarden_uniffi\.a)$' SHA256SUMS
-            shasum -a 256 BitwardenFFI.xcframework/{Info.plist,macos-arm64/libbitwarden_uniffi.a}
-        } | LC_ALL=C sort -k2 > SHA256SUMS.ci
-        mv SHA256SUMS.ci SHA256SUMS
-    )
-    (cd "$fixture" && python3 Scripts/test-hardening.py)
-else
-    python3 Scripts/test-hardening.py
-fi
+python3 Scripts/test-hardening.py
+bash Scripts/test-sdk-fetch.sh
 python3 Scripts/test-app-groups.py
 xcodegen generate
 Scripts/build-chrome-focus-fixture.sh

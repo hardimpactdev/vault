@@ -17,7 +17,7 @@ jobs:
   apple:
     name: "Vault: Apple tests"
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     defaults:
@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: vault
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check out DesignKit
@@ -43,31 +44,36 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
-      - name: Cache Bitwarden SDK
+      - name: Download published Bitwarden SDK and verify ZIP checksum and file manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash Scripts/fetch-bitwarden-sdk.sh --force
+
+      - name: Run Apple and SSH tests
+        run: bash Scripts/test-ci.sh
+
+      - name: Check for Bitwarden SDK build input changes
         id: sdk
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: vault/Vendor/BitwardenSdk/BitwardenFFI.xcframework
-          key: >-
-            bitwarden-sdk-${{ hashFiles(
-              'vault/Scripts/build-bitwarden-sdk.sh',
-              'vault/Scripts/sdk-build-paths.sh',
-              'vault/Scripts/remap-sdk-dwarf.py',
-              'vault/Scripts/sdk-patches/web-client-data.patch',
-              'vault/Scripts/install-web-bindings.py',
-              'vault/Vendor/BitwardenSdk/SHA256SUMS',
-              'vault/project.yml') }}
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BASE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$PR_BASE" ;;
+            merge_group) base="$QUEUE_BASE" ;;
+            push) base="$PUSH_BASE" ;;
+            *) base="" ;;
+          esac
+          changed=$(bash Scripts/sdk-inputs-changed.sh "$base" "$HEAD_SHA")
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
       - name: Rebuild Bitwarden SDK and check tracked bindings
-        if: steps.sdk.outputs.cache-hit != 'true'
+        if: steps.sdk.outputs.changed == 'true'
         run: |
           bash Scripts/build-bitwarden-sdk.sh
           git diff --exit-code -- Vendor/BitwardenSdk
-
-      - name: Run Apple and SSH tests
-        env:
-          VAULT_CI_REBUILT_SDK: "1"
-        run: bash Scripts/test-ci.sh
 
   extensions:
     name: "Vault: extension tests"
