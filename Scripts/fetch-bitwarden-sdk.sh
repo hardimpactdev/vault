@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
 # Downloads the Bitwarden SDK XCFramework that Git does not hold (its libraries are 240–475 MB).
-# The zip is a release asset on hardimpactdev/vault; the SHA-256 below pins the exact build described in
-# Vendor/BitwardenSdk/README.md.
-# NOTE: this asset is not yet published in this repository. Until it is, build the SDK yourself with
-#   bash Scripts/build-bitwarden-sdk.sh
-# To publish a rebuilt SDK, build it with path remapping (for example
-#   RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." ) so no local build paths
-# are embedded, zip it with
-#   ditto -c -k --keepParent Vendor/BitwardenSdk/BitwardenFFI.xcframework BitwardenFFI.xcframework.zip
-# upload it to a new release, and update TAG, SHA256 and Vendor/BitwardenSdk/SHA256SUMS from the pinned zip.
+# .github/workflows/publish-bitwarden-sdk.yml publishes the zip and SHA256SUMS
+# from the pinned sdk-swift and sdk-internal revisions in Scripts/build-bitwarden-sdk.sh.
+# After its first run, update SHA256 below from the job summary and replace
+# Vendor/BitwardenSdk/SHA256SUMS with the release manifest.
 set -euo pipefail
 
 TAG="bitwarden-sdk-7d5b101"
@@ -18,11 +13,11 @@ SHA256="3b07bf303979ee7d1f060e14db73c5287773bc805c08909ad5d60f316a8d19fb"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 target="$root/Vendor/BitwardenSdk"
 
-verify() {
-    python3 - "$1" "$target/SHA256SUMS" <<'PYTHON'
+manifest() {
+    python3 - "$@" <<'PYTHON'
 import hashlib, os, sys
 from pathlib import Path
-base, manifest = map(Path, sys.argv[1:])
+base = Path(sys.argv[1])
 framework = base / "BitwardenFFI.xcframework"
 if framework.is_symlink() or not framework.is_dir():
     sys.exit("Missing or linked BitwardenFFI.xcframework")
@@ -42,19 +37,29 @@ for root, dirs, files in os.walk(framework, onerror=failure):
                 digest.update(chunk)
         entries.append((str(path.relative_to(base)), digest.hexdigest()))
 actual = "".join(f"{digest}  {path}\n" for path, digest in sorted(entries))
-if not entries or actual != manifest.read_text():
+if not entries:
+    sys.exit("Empty BitwardenFFI.xcframework")
+if len(sys.argv) == 2:
+    sys.stdout.write(actual)
+    sys.exit(0)
+if actual != Path(sys.argv[2]).read_text():
     sys.exit("SDK manifest mismatch. Use --force to restore the pinned XCFramework.")
 print(f"Verified BitwardenFFI.xcframework ({len(entries)} files).")
 PYTHON
 }
 
+verify() {
+    manifest "$1" "$target/SHA256SUMS"
+}
+
 case "${1:-}" in
+    --manifest) manifest "${2:?Expected a directory containing BitwardenFFI.xcframework}"; exit ;;
     --verify) verify "$target"; exit ;;
     --force) ;;
     "") if [[ -e "$target/BitwardenFFI.xcframework" || -L "$target/BitwardenFFI.xcframework" ]]; then
             verify "$target"; exit
         fi ;;
-    *) echo "Usage: $0 [--verify|--force]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--verify|--force|--manifest <dir>]" >&2; exit 2 ;;
 esac
 
 work="$(mktemp -d)"

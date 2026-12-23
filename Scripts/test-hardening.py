@@ -330,7 +330,8 @@ print('stapled' if (app / 'ticket').is_file() else 'original')
             root = Path(work)
             scripts = root / "Scripts"
             scripts.mkdir()
-            for name in ("build-release.sh", "build-bitwarden-sdk.sh", "fetch-bitwarden-sdk.sh"):
+            for name in ("build-release.sh", "build-bitwarden-sdk.sh", "sdk-build-paths.sh",
+                         "fetch-bitwarden-sdk.sh"):
                 (scripts / name).symlink_to(ROOT / "Scripts" / name)
             (root / "Vendor").symlink_to(ROOT / "Vendor")
             (scripts / "vm-build-cleanup.sh").write_text("")

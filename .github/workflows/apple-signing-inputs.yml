@@ -81,6 +81,8 @@ jobs:
           key: >-
             bitwarden-sdk-${{ hashFiles(
               'vault/Scripts/build-bitwarden-sdk.sh',
+              'vault/Scripts/sdk-build-paths.sh',
+              'vault/Scripts/remap-sdk-dwarf.py',
               'vault/Scripts/sdk-patches/web-client-data.patch',
               'vault/Scripts/install-web-bindings.py',
               'vault/Vendor/BitwardenSdk/SHA256SUMS',

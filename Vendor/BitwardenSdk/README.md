@@ -18,6 +18,12 @@ The official generated FFI headers are reused. No custom cryptography is added.
 `Package.swift` is a local packaging change: it declares macOS support and points
 to this combined XCFramework. Intel Macs are not included.
 
+The manual workflow `.github/workflows/publish-bitwarden-sdk.yml` publishes
+`BitwardenFFI.xcframework.zip` and `SHA256SUMS` from the pinned sdk-swift and
+sdk-internal revisions above. After its first successful run, maintainers set
+`SHA256` in `Scripts/fetch-bitwarden-sdk.sh` to the ZIP digest in the job
+summary and replace `Vendor/BitwardenSdk/SHA256SUMS` with the release manifest.
+
 Rebuild from the project root with `bash Scripts/build-bitwarden-sdk.sh`.
 This needs Xcode, Git, Rust/rustup, network access and several GB of disk space.
 The script verifies the official release ZIP's SHA-256 before combining binaries.
@@ -27,6 +33,13 @@ C and C++ objects and checks every member of the macOS static archive.
 Host build scripts and procedural macros keep their normal deployment target.
 To check an archive without rebuilding, run
 `bash Scripts/build-bitwarden-sdk.sh --verify-macos-archive <path-to-libbitwarden_uniffi.a>`.
+The build also remaps source paths and rejects absolute build paths in the
+Mac library. Rust ships precompiled `compiler_builtins` objects, so the compiler
+flags cannot change their debug paths. `Scripts/remap-sdk-dwarf.py` remaps the
+Rust build prefix in their DWARF sections only when the objects match the
+toolchain copies byte for byte. The full archive is then scanned.
+Run `bash Scripts/build-bitwarden-sdk.sh --verify-no-build-paths <archive>`
+to repeat that check. The upstream iOS slices are verified by the ZIP digest.
 
 The pinned archive meets the macOS 27.0 minimum in `project.yml`. Public
 packaging checks both the pin and every object's deployment target.

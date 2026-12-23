@@ -1,0 +1,97 @@
+name: Publish Bitwarden SDK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-bitwarden-sdk
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'hardimpactdev/vault'
+    runs-on: xcode-27
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: vault
+    steps:
+      - name: Check out Vault
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: vault
+          persist-credentials: false
+
+      - name: Check pins and refuse an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(sed -n 's/^TAG="\(.*\)"$/\1/p' Scripts/fetch-bitwarden-sdk.sh)
+          rust_pin=$(sed -n 's/^rust_pin=//p' Scripts/build-bitwarden-sdk.sh)
+          swift_pin=$(sed -n 's/^swift_pin=//p' Scripts/build-bitwarden-sdk.sh)
+          upstream_sha256=$(sed -n 's/^upstream_sha256=//p' Scripts/build-bitwarden-sdk.sh)
+          if [[ ! $rust_pin =~ ^[0-9a-f]{40}$ || $tag != "bitwarden-sdk-${rust_pin:0:7}" ]]; then
+            echo "TAG must match the pinned sdk-internal revision" >&2
+            exit 1
+          fi
+          [[ $swift_pin =~ ^[0-9a-f]{40}$ && $upstream_sha256 =~ ^[0-9a-f]{64}$ ]]
+
+          # Include drafts and fail closed on API errors.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$releases"; then
+            echo "Release $tag already exists" >&2
+            exit 1
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          cat > release-notes.md <<NOTES
+          Vault commit $GITHUB_SHA
+          - bitwarden/sdk-swift $swift_pin
+          - bitwarden/sdk-internal $rust_pin
+          - Upstream iOS XCFramework ZIP SHA-256 $upstream_sha256
+          NOTES
+
+      - name: Check out DesignKit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: hardimpactdev/design-kit
+          path: design-kit
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build and verify the SDK
+        run: |
+          bash Scripts/build-bitwarden-sdk.sh
+          git diff --exit-code -- Vendor/BitwardenSdk
+
+      - name: Package the XCFramework and verify the extracted files
+        run: |
+          set -euo pipefail
+          extracted=$(mktemp -d)
+          trap 'rm -rf "$extracted"' EXIT
+          ditto -c -k --keepParent Vendor/BitwardenSdk/BitwardenFFI.xcframework BitwardenFFI.xcframework.zip
+          bash Scripts/fetch-bitwarden-sdk.sh --manifest Vendor/BitwardenSdk > SHA256SUMS
+          ditto -x -k BitwardenFFI.xcframework.zip "$extracted"
+          bash Scripts/fetch-bitwarden-sdk.sh --manifest "$extracted" > "$extracted/SHA256SUMS"
+          diff -u SHA256SUMS "$extracted/SHA256SUMS"
+
+      - name: Publish the SDK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" BitwardenFFI.xcframework.zip SHA256SUMS \
+            --target "$GITHUB_SHA" --notes-file release-notes.md --latest=false
+
+      - name: Report the ZIP SHA-256
+        run: |
+          set -eo pipefail
+          shasum -a 256 BitwardenFFI.xcframework.zip | tee -a "$GITHUB_STEP_SUMMARY"
