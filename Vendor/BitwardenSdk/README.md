@@ -20,12 +20,21 @@ to this combined XCFramework. Intel Macs are not included.
 
 The manual workflow `.github/workflows/publish-bitwarden-sdk.yml` publishes
 `BitwardenFFI.xcframework.zip` and `SHA256SUMS` from the pinned sdk-swift and
-sdk-internal revisions above. After its first successful run, maintainers set
+sdk-internal revisions above. For each new SDK release, maintainers set
 `SHA256` in `Scripts/fetch-bitwarden-sdk.sh` to the ZIP digest in the job
 summary and replace `Vendor/BitwardenSdk/SHA256SUMS` with the release manifest.
 
+Run `bash Scripts/fetch-bitwarden-sdk.sh` to install the published XCFramework
+or verify an existing copy. The Apple CI job always downloads the release from
+`hardimpactdev/vault`, checks the ZIP digest and verifies every file against
+the tracked manifest. A failed download or check stops the job. After tests,
+CI rebuilds from source and checks the tracked bindings only when
+`Scripts/sdk-inputs-changed.sh` detects a build input change or cannot
+confirm that the inputs are unchanged.
+
 Rebuild from the project root with `bash Scripts/build-bitwarden-sdk.sh`.
-This needs Xcode, Git, Rust/rustup, network access and several GB of disk space.
+This needs Xcode, XcodeGen, Git, Python 3, Rust/rustup, network access and
+several GB of disk space.
 The script verifies the official release ZIP's SHA-256 before combining binaries.
 Build sources and staging output are kept in `.sdk-build` (or `VAULT_SDK_BUILD_DIR`).
 Vault requires macOS 27.0 or later. The build sets that minimum for target Rust,

@@ -2,7 +2,7 @@
 # Downloads the Bitwarden SDK XCFramework that Git does not hold (its libraries are 240–475 MB).
 # .github/workflows/publish-bitwarden-sdk.yml publishes the zip and SHA256SUMS
 # from the pinned sdk-swift and sdk-internal revisions in Scripts/build-bitwarden-sdk.sh.
-# After its first run, update SHA256 below from the job summary and replace
+# For each new SDK release, update SHA256 below from the job summary and replace
 # Vendor/BitwardenSdk/SHA256SUMS with the release manifest.
 set -euo pipefail
 

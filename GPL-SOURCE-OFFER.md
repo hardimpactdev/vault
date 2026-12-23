@@ -69,12 +69,13 @@ The fetch script uses authenticated GitHub release access or verifies the
 already supplied XCFramework. The manual workflow
 `.github/workflows/publish-bitwarden-sdk.yml` publishes the combined ZIP and
 its manifest from the pinned sdk-swift and sdk-internal revisions above.
-After the first successful run, maintainers update `SHA256` in the fetch
-script from the job summary and replace `Vendor/BitwardenSdk/SHA256SUMS`
-with the release manifest.
+The Apple CI job downloads the published ZIP and verifies its SHA-256 and
+the unpacked files against the pins in the fetch script and
+`Vendor/BitwardenSdk/SHA256SUMS`. After tests, it rebuilds the SDK only
+when build inputs change or the comparison is unavailable.
 
 To rebuild the combined SDK from source, run
-`bash Scripts/build-bitwarden-sdk.sh` before XcodeGen.
+`bash Scripts/build-bitwarden-sdk.sh` in place of the fetch command above.
 To also compile the original iOS slices, run these commands from the
 unmodified sdk-internal revision above, before applying the Mac patch.
 
