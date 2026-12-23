@@ -8,7 +8,7 @@ set -euo pipefail
 
 TAG="bitwarden-sdk-7d5b101"
 ASSET="BitwardenFFI.xcframework.zip"
-SHA256="3b07bf303979ee7d1f060e14db73c5287773bc805c08909ad5d60f316a8d19fb"
+SHA256="89f0f59e50581c6c9a080b68cb75d2f42686ecfcbf6e96a6a26b89e9939cdd53"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 target="$root/Vendor/BitwardenSdk"
