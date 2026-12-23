@@ -106,6 +106,55 @@ final class UpdateWatcherTests: XCTestCase {
         XCTAssertNil(watcher.availableUpdate)
     }
 
+    @MainActor func testStartPollsInBackgroundWithoutMainActorIsolationTrap() async throws {
+        let dir = try makeTempDirectory()
+        let appURL = dir.appendingPathComponent("Vault.app", isDirectory: true)
+        try writeBundle(at: appURL, commit: commitB, bundleIdentifier: bundleID, version: "0.37.0", build: "140")
+        let canonicalApp = try canonicalURL(appURL)
+
+        let running = UpdateWatcher.RunningBundle(
+            installURL: canonicalApp,
+            commit: commitA,
+            bundleIdentifier: bundleID,
+            version: "0.36.6"
+        )
+        let watcher = UpdateWatcher(pollInterval: 1, runningBundleProvider: { running })
+        defer { watcher.stop() }
+
+        watcher.start()
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while watcher.availableUpdate == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let detected = try XCTUnwrap(
+            watcher.availableUpdate,
+            "start() background poll loop must populate availableUpdate without trapping on Swift 6 actor isolation"
+        )
+        XCTAssertEqual(detected.installURL, canonicalApp)
+        XCTAssertEqual(detected.commit, commitB)
+        XCTAssertEqual(detected.version, "0.37.0")
+        XCTAssertEqual(detected.build, "140")
+
+        // Verify checkNow() works off-main while polling is active.
+        try writeBundle(at: appURL, commit: commitA, bundleIdentifier: bundleID, version: "0.36.6", build: "139")
+        await watcher.checkNow()
+        XCTAssertNil(watcher.availableUpdate)
+
+        // Verify a subsequent background poll tick detects a new update after sleeping.
+        try writeBundle(at: appURL, commit: commitB, bundleIdentifier: bundleID, version: "0.37.1", build: "141")
+        let secondTickDeadline = ContinuousClock.now + .seconds(5)
+        while watcher.availableUpdate?.build != "141" && ContinuousClock.now < secondTickDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(watcher.availableUpdate?.commit, commitB)
+        XCTAssertEqual(watcher.availableUpdate?.version, "0.37.1")
+        XCTAssertEqual(watcher.availableUpdate?.build, "141")
+
+        watcher.stop()
+    }
+
     @MainActor func testRejectsMismatchedBundleIdentifierAndInvalidOnDiskCommit() async throws {
         let dir = try makeTempDirectory()
         let appURL = dir.appendingPathComponent("Vault.app", isDirectory: true)

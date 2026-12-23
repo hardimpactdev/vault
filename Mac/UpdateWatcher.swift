@@ -59,8 +59,7 @@ final class UpdateWatcher {
     @ObservationIgnored private let runningBundleProvider: @Sendable () -> RunningBundle?
     @ObservationIgnored private let openApplication: @MainActor (URL, NSWorkspace.OpenConfiguration) async throws -> Void
     @ObservationIgnored private let terminateApplication: @MainActor () -> Void
-    @ObservationIgnored private let queue = DispatchQueue(label: "com.nckrtl.vault.update-watcher", qos: .utility)
-    @ObservationIgnored private var timer: DispatchSourceTimer?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var runningBundle: RunningBundle?
     @ObservationIgnored private var active = false
 
@@ -79,42 +78,53 @@ final class UpdateWatcher {
     }
 
     deinit {
-        timer?.cancel()
+        pollTask?.cancel()
     }
 
-    /// Starts periodic polling on a background queue. No-op when the running app has no valid
+    /// Starts periodic polling on a background task. No-op when the running app has no valid
     /// 40-character lowercase hex `VaultCommit` (dev, Xcode, Studio, or unversioned builds).
     func start() {
         guard !active else { return }
         guard let running = runningBundleProvider() else { return }
         active = true
         runningBundle = running
+        let interval = pollInterval
 
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        let interval = DispatchTimeInterval.milliseconds(Int((pollInterval * 1000).rounded()))
-        timer.schedule(deadline: .now(), repeating: interval, leeway: .seconds(2))
-        timer.setEventHandler { [weak self] in
-            let update = Self.checkForUpdate(running: running)
-            Task { @MainActor [weak self] in
-                guard let self, self.active, self.runningBundle == running else { return }
-                if self.availableUpdate != update {
-                    self.availableUpdate = update
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let isCurrent = self.map { $0.active && $0.runningBundle == running } ?? false
+                guard isCurrent else { return }
+
+                let update = await Self.performCheck(running: running)
+                guard !Task.isCancelled else { return }
+
+                if let self, self.active, self.runningBundle == running {
+                    if self.availableUpdate != update {
+                        self.availableUpdate = update
+                    }
+                } else {
+                    return
+                }
+
+                do {
+                    try await Task.sleep(for: .seconds(interval))
+                } catch {
+                    return
                 }
             }
         }
-        self.timer = timer
-        timer.resume()
     }
 
     /// Stops polling cleanly.
     func stop() {
         active = false
         runningBundle = nil
-        timer?.cancel()
-        timer = nil
+        pollTask?.cancel()
+        pollTask = nil
     }
 
-    /// Performs a single on-disk check on the background queue and updates `availableUpdate`.
+    /// Performs a single on-disk check off the main actor and updates `availableUpdate`.
     /// Intended for immediate refresh and deterministic unit tests.
     func checkNow() async {
         let running = runningBundle ?? runningBundleProvider()
@@ -122,11 +132,7 @@ final class UpdateWatcher {
             availableUpdate = nil
             return
         }
-        let update: AvailableUpdate? = await withCheckedContinuation { continuation in
-            queue.async {
-                continuation.resume(returning: Self.checkForUpdate(running: running))
-            }
-        }
+        let update = await Self.performCheck(running: running)
         if availableUpdate != update {
             availableUpdate = update
         }
@@ -146,25 +152,7 @@ final class UpdateWatcher {
         relaunchError = nil
 
         let running = runningBundle ?? runningBundleProvider()
-        let verified: AvailableUpdate? = await withCheckedContinuation { continuation in
-            queue.async {
-                if let running {
-                    continuation.resume(returning: Self.checkForUpdate(running: running))
-                } else {
-                    guard let info = Self.readVerifiedBundleInfo(at: update.installURL),
-                          info.commit == update.commit else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    continuation.resume(returning: AvailableUpdate(
-                        installURL: update.installURL,
-                        commit: info.commit,
-                        version: info.version,
-                        build: info.build
-                    ))
-                }
-            }
-        }
+        let verified = await Self.verifyForRelaunch(running: running, update: update)
 
         guard let target = verified else {
             availableUpdate = nil
@@ -187,6 +175,38 @@ final class UpdateWatcher {
             relaunchError = "Could not restart Vault. Quit and reopen Vault from Applications."
             onFailure?()
         }
+    }
+
+    // MARK: - Off-Main Verification Dispatch
+
+    /// Runs `checkForUpdate(running:)` on a detached `.utility` task so no `@MainActor`-isolated
+    /// closure is ever invoked off the main actor under Swift 6 strict concurrency.
+    nonisolated private static func performCheck(running: RunningBundle) async -> AvailableUpdate? {
+        await Task.detached(priority: .utility) {
+            checkForUpdate(running: running)
+        }.value
+    }
+
+    /// Re-verifies the on-disk bundle off the main actor immediately before relaunch.
+    nonisolated private static func verifyForRelaunch(
+        running: RunningBundle?,
+        update: AvailableUpdate
+    ) async -> AvailableUpdate? {
+        await Task.detached(priority: .utility) {
+            if let running {
+                return checkForUpdate(running: running)
+            }
+            guard let info = readVerifiedBundleInfo(at: update.installURL),
+                  info.commit == update.commit else {
+                return nil
+            }
+            return AvailableUpdate(
+                installURL: update.installURL,
+                commit: info.commit,
+                version: info.version,
+                build: info.build
+            )
+        }.value
     }
 
     // MARK: - Pure Verification Helpers
