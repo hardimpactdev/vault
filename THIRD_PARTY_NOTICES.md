@@ -16,7 +16,7 @@ rely on the Bitwarden SDK License v2. No trademark rights are granted.
 - Upstream iOS XCFramework 4.0.0-8652-7d5b101, ZIP SHA-256
   `fc89ab9f4734abebeb2cadf32f5277042ca6aab5268282f82c58166a7177cf90`
 - Vault's combined BitwardenFFI.xcframework.zip, release bitwarden-sdk-7d5b101,
-  SHA-256 `3b07bf303979ee7d1f060e14db73c5287773bc805c08909ad5d60f316a8d19fb`.
+  SHA-256 `89f0f59e50581c6c9a080b68cb75d2f42686ecfcbf6e96a6a26b89e9939cdd53`.
   `Vendor/BitwardenSdk/SHA256SUMS` pins the unpacked files.
 
 The manual workflow `.github/workflows/publish-bitwarden-sdk.yml` publishes
