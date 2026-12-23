@@ -1273,9 +1273,43 @@ import UIKit
             .init(id: "trashed", name: "Older public note", source: preview.entries[0].source, alreadyTrashed: true, issue: nil)])
         let blocked = FolderDeletionPreview(session: preview.session, folder: folder, entries: [
             .init(id: itemID, name: "Restricted entry", source: preview.entries[0].source, alreadyTrashed: false, issue: "Sync or resolve this entry's pending edit first.")])
+        #if os(iOS)
+        // Keep one window for the whole sequence. Each preview needs a fresh
+        // SwiftUI identity so its destination and result don't carry over.
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        #endif
+
+        func snapshot<V: View>(_ content: V, name: String) async throws {
+            #if os(iOS)
+            host.rootView = AnyView(content.environment(\.scenePhase, .active).unredacted().id(name))
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(200))
+            let png = renderer.pngData { _ in
+                XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: false), name)
+            }
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            #else
+            try await captureMoreTypes(content, name: name)
+            #endif
+        }
+
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
             func capture<V: View>(_ view: V, _ title: String) async throws {
-                try await captureMoreTypes(view.environment(\.colorScheme, scheme), name: "Folder deletion \(title) \(name)")
+                try await snapshot(view.environment(\.colorScheme, scheme), name: "Folder deletion \(title) \(name)")
             }
             try await capture(FoldersView(vault: vault), "folders")
             try await capture(FolderEditorView(vault: vault, folder: folder), "editor")
@@ -1290,7 +1324,7 @@ import UIKit
         }
         _ = await vault.deleteFolder(preview, destination: .noFolder)
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
-            try await captureMoreTypes(PendingChangesView(vault: vault).environment(\.colorScheme, scheme), name: "Folder deletion pending \(name)")
+            try await snapshot(PendingChangesView(vault: vault).environment(\.colorScheme, scheme), name: "Folder deletion pending \(name)")
         }
         var queue = try XCTUnwrap(try store.load())
         for state in [VaultPendingChanges.Change.State.conflict, .uncertain] {
@@ -1298,7 +1332,7 @@ import UIKit
             if state == .uncertain { try queue.folderDeletions[0].submit(0) }
             try seed(queue); await vault.refreshPendingChanges()
             for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
-                try await captureMoreTypes(PendingChangesView(vault: vault).environment(\.colorScheme, scheme), name: "Folder deletion pending \(state.rawValue) \(name)")
+                try await snapshot(PendingChangesView(vault: vault).environment(\.colorScheme, scheme), name: "Folder deletion pending \(state.rawValue) \(name)")
             }
         }
     }

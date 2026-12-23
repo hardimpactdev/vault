@@ -1,10 +1,29 @@
 async function runDetectionFixtures(fixtures, inlineSource) {
   const credential = {mode: "login", username: "public@example.com", password: "public-password"};
-  const code = {mode: "code", code: "123456", expiresAt: Date.now() + 30000};
+  const code = {mode: "code", code: "123456"};
   const results = [];
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const assert = (value, message) => { if (!value) throw new Error(message); };
-  const fill = (mode = "login", options = {}) => __vaultPageFields(mode, location.href, mode === "code" ? code : credential, options);
+  // Each selection gets a current code, even when earlier fixtures ran slowly.
+  const fill = (mode = "login", options = {}) => __vaultPageFields(mode, location.href,
+    mode === "code" ? {...code, expiresAt: Date.now() + 30000} : credential, options);
+  async function waitFor(condition, message) {
+    const deadline = performance.now() + 10000;
+    while (!condition()) {
+      assert(performance.now() < deadline, message);
+      await wait(25);
+    }
+  }
+  async function mountFrame(sandboxed = false) {
+    const frame = document.createElement("iframe");
+    if (sandboxed) frame.setAttribute("sandbox", "allow-scripts");
+    let loaded = false;
+    frame.addEventListener("load", () => { loaded = true; }, {once: true});
+    frame.srcdoc = fixtures.classic;
+    document.body.replaceChildren(frame);
+    await waitFor(() => loaded, "Login fixture iframe did not load");
+    return frame;
+  }
   function mount(name) {
     globalThis.__vaultInline?.dispose();
     delete globalThis.__vaultLoginSubmission;
@@ -71,12 +90,9 @@ async function runDetectionFixtures(fixtures, inlineSource) {
   assert(__vaultDetectFields().codeTargets.length === 0, "Postal code is not an OTP");
   results.push("safety-and-replacement");
   mount("no-form");
-  const frame = document.createElement("iframe");
-  frame.srcdoc = fixtures.classic; document.body.replaceChildren(frame);
-  await new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
+  await mountFrame();
   assert(__vaultDetectFields().passwords.length === 1 && fill().filled, "Same-origin iframe fill");
-  frame.setAttribute("sandbox", "allow-scripts"); frame.srcdoc = fixtures.classic;
-  await new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
+  await mountFrame(true);
   assert(__vaultDetectFields().inputs.length === 0, "Opaque-origin iframe excluded");
   results.push("iframe-boundaries");
   // Synthetic transport keeps the selected public credential in the mock worker,
@@ -93,20 +109,23 @@ async function runDetectionFixtures(fixtures, inlineSource) {
   mount("two-step");
   assert(fill().filled, "Identifier choice"); chosen = true;
   (0, eval)(inlineSource);
+  // WebKit can deliver mutations late. Advance only after the inline script
+  // has handled each field, including the rejected attempt before replacement.
+  const passwordFilled = () => document.querySelector("input[type=password]").value === credential.password;
   document.body.innerHTML = fixtures["cloudflare-password"];
-  await wait(300);
-  assert(document.querySelector("input[type=password]").value === credential.password, "Identifier choice continues to password");
+  await waitFor(passwordFilled, "Identifier choice continues to password");
+  requests.length = 0;
   document.body.innerHTML = fixtures["cloudflare-otp"];
-  await wait(300);
-  assert(requests.includes("automatic-code") && requests.includes("open-inline"), "OTP is offered inline");
+  await waitFor(() => requests.includes("automatic-code") && requests.includes("open-inline"), "OTP is offered inline");
   assert(fill("code").filled, "OTP selection fills current code");
   mount("two-step"); requests.length = 0; rejectPassword = true;
   (0, eval)(inlineSource);
   document.body.innerHTML = fixtures["cloudflare-password"];
-  await wait(300); rejectPassword = false;
+  await waitFor(() => requests.includes("automatic-login"), "Password continuation attempted before replacement");
+  assert(!document.querySelector("input[type=password]").value, "Rejected password stays empty");
+  rejectPassword = false;
   document.querySelector("input[type=password]").replaceWith(document.querySelector("input[type=password]").cloneNode());
-  await wait(300);
-  assert(document.querySelector("input[type=password]").value === credential.password, "Rejected continuation retries replaced field");
+  await waitFor(passwordFilled, "Rejected continuation retries replaced field");
   document.body.innerHTML = fixtures["magic-link"];
   await wait(300); const requestsAfterLink = requests.length;
   await wait(1100);
@@ -132,10 +151,7 @@ async function runDetectionFixtures(fixtures, inlineSource) {
   for (const kind of ["outside-click", "role-button", "shadow", "iframe"]) {
     mount(kind === "shadow" ? "shadow" : "outside-button");
     let root = document;
-    if (kind === "iframe") {
-      const frame = document.createElement("iframe"); frame.srcdoc = fixtures.classic; document.body.replaceChildren(frame);
-      await new Promise(resolve => frame.addEventListener("load", resolve, {once: true})); root = frame.contentDocument;
-    }
+    if (kind === "iframe") root = (await mountFrame()).contentDocument;
     if (kind === "shadow") root = document.querySelector("#shadow-host").shadowRoot;
     const form = root.querySelector("form");
     let button = root.querySelector("button"), submitted = 0;

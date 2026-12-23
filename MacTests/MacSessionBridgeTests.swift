@@ -213,27 +213,32 @@ final class MacSessionBridgeTests: XCTestCase {
                 input: input.fileHandleForReading, output: output.fileHandleForWriting,
                 vault: vault, noteActivity: {}) { finished = true }
             controller.authenticationPanel = panel
-            controller.authenticationLifetime = ending == "timeout" ? .milliseconds(80) : .seconds(5)
+            // The deadline starts before AppKit builds the panel. Allow time for the
+            // password attempt to reach the suspended authenticator on busy runners.
+            controller.authenticationLifetime = ending == "timeout" ? .seconds(2) : .seconds(5)
             controller.request = ChromeFillRequest(version: 1, id: UUID().uuidString, url: "https://example.com/login",
                 mode: "passkey-create", recentItemID: nil, choose: false, allowUnlock: true)
             controller.authenticateRequest = { _, _, owner in
                 let allowed = await withCheckedContinuation { completion = $0 }
                 // Models SDK's independent commit gate, not LA invalidation alone.
                 if allowed && owner.isValid { vault.isUnlocked = true }
+                completion = nil
                 return allowed
             }
             let pending = Task { await controller.unlock() }
             try await browserWait { panel.approval != nil }
             let approval = try XCTUnwrap(panel.approval)
             approval.password = "public-fixture"; approval.submitPassword()
-            try await browserWait { completion != nil }
+            try await browserWait { completion != nil || finished }
+            let lateUnlock = try XCTUnwrap(completion, "Authentication must start before \(ending)")
             if ending == "close" { panel.cancel() }
             if ending == "fallback" { try XCTUnwrap(panel.useAnotherProvider)() }
             if ending == "lock" { vault.lock() }
             try await browserWait { finished }
             await pending.value
-            completion?.resume(returning: true)
-            await Task.yield()
+            XCTAssertEqual(approval.timedOut, ending == "timeout", ending)
+            lateUnlock.resume(returning: true)
+            try await browserWait { completion == nil }
             XCTAssertFalse(vault.isUnlocked, ending); XCTAssertFalse(approval.request.isValid, ending)
             XCTAssertNil(panel.request)
             let response = try JSONDecoder().decode(ChromeFillResponse.self, from: ChromeFraming.read(from: output.fileHandleForReading))
