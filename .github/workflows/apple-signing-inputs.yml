@@ -307,6 +307,7 @@ jobs:
           import stat
           import struct
           import sys
+          import xml.etree.ElementTree as ET
           import zipfile
           from pathlib import Path
 
@@ -975,7 +976,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read
       id-token: write
       attestations: write
     outputs:
@@ -1038,7 +1038,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read
       attestations: read
       actions: read
     outputs:
@@ -1112,6 +1111,7 @@ jobs:
           import stat
           import struct
           import sys
+          import xml.etree.ElementTree as ET
           import zipfile
           from pathlib import Path
 
@@ -1328,7 +1328,9 @@ jobs:
 
               seen_exact = set()
               seen_lower = set()
+              seen_dirs: dict[str, str] = {}
               regular_files = set()
+              regular_files_lower: dict[str, str] = {}
               bundle_dirs = set()
 
               with zipfile.ZipFile(zip_path, "r") as zf:
@@ -1355,6 +1357,37 @@ jobs:
                           raise SystemExit(f"{zip_path.name}: entry outside Vault.app or invalid path component: {raw_name!r}")
                       if len(parts) == 1 and not is_dir:
                           raise SystemExit(f"{zip_path.name}: top-level Vault.app entry must be a directory: {raw_name!r}")
+
+                      for depth in range(1, len(parts)):
+                          anc = "/".join(parts[:depth])
+                          anc_lower = anc.lower()
+                          if anc_lower in regular_files_lower:
+                              raise SystemExit(
+                                  f"{zip_path.name}: path collides with regular file {regular_files_lower[anc_lower]!r}: {raw_name!r}"
+                              )
+                          prev_anc = seen_dirs.get(anc_lower)
+                          if prev_anc is not None and prev_anc != anc:
+                              raise SystemExit(
+                                  f"{zip_path.name}: case-colliding ancestor directory: {anc!r} vs {prev_anc!r}"
+                              )
+                          seen_dirs[anc_lower] = anc
+                      if is_dir:
+                          if lower in regular_files_lower:
+                              raise SystemExit(
+                                  f"{zip_path.name}: directory collides with regular file {regular_files_lower[lower]!r}: {raw_name!r}"
+                              )
+                          prev_dir = seen_dirs.get(lower)
+                          if prev_dir is not None and prev_dir != norm:
+                              raise SystemExit(
+                                  f"{zip_path.name}: case-colliding directory: {norm!r} vs {prev_dir!r}"
+                              )
+                          seen_dirs[lower] = norm
+                      else:
+                          if lower in seen_dirs:
+                              raise SystemExit(
+                                  f"{zip_path.name}: file collides with directory {seen_dirs[lower]!r}: {raw_name!r}"
+                              )
+                          regular_files_lower[lower] = norm
 
                       rel_after_app = "/".join(parts[1:])
                       rel_lower = rel_after_app.lower()
@@ -1459,6 +1492,52 @@ jobs:
                   if ICON_PATH not in regular_files or len(zf.read(ICON_PATH)) == 0:
                       raise SystemExit(f"{zip_path.name}: missing or empty required app icon: {ICON_PATH}")
 
+                  def verify_xml_plist_structure(path: str, text: str) -> None:
+                      if re.search(r"<!\s*ENTITY\b", text, re.IGNORECASE):
+                          raise SystemExit(f"{zip_path.name}: {path}: XML ENTITY declarations are not permitted")
+                      if re.search(r"\bxmlns(?::[A-Za-z_][\w.-]*)?\s*=", text):
+                          raise SystemExit(f"{zip_path.name}: {path}: XML namespaces are not permitted")
+                      try:
+                          root = ET.fromstring(text)
+                      except ET.ParseError as err:
+                          raise SystemExit(f"{zip_path.name}: {path}: invalid XML property list: {err}") from err
+                      if root.tag != "plist":
+                          raise SystemExit(f"{zip_path.name}: {path}: XML plist root tag must be 'plist', got {root.tag!r}")
+
+                      def walk_xml(elem: ET.Element) -> None:
+                          if "{" in elem.tag or ":" in elem.tag:
+                              raise SystemExit(f"{zip_path.name}: {path}: XML namespaces are not permitted in tag {elem.tag!r}")
+                          for attr_name in elem.attrib:
+                              if "{" in attr_name or ":" in attr_name:
+                                  raise SystemExit(f"{zip_path.name}: {path}: XML namespaces are not permitted in attribute {attr_name!r}")
+                          children = list(elem)
+                          if elem.tag == "dict":
+                              if len(children) % 2 != 0:
+                                  raise SystemExit(f"{zip_path.name}: {path}: malformed <dict> with odd number of child elements")
+                              seen_keys: set[str] = set()
+                              for idx in range(0, len(children), 2):
+                                  key_elem = children[idx]
+                                  val_elem = children[idx + 1]
+                                  if key_elem.tag != "key":
+                                      raise SystemExit(f"{zip_path.name}: {path}: expected <key> inside <dict>, got <{key_elem.tag}>")
+                                  if len(key_elem) != 0:
+                                      raise SystemExit(f"{zip_path.name}: {path}: <key> element must not contain child elements")
+                                  if val_elem.tag == "key":
+                                      raise SystemExit(f"{zip_path.name}: {path}: consecutive <key> elements inside <dict>")
+                                  key_name = key_elem.text or ""
+                                  if key_name in seen_keys:
+                                      raise SystemExit(f"{zip_path.name}: {path}: duplicate <key> {key_name!r} inside <dict>")
+                                  seen_keys.add(key_name)
+                                  walk_xml(key_elem)
+                                  walk_xml(val_elem)
+                          else:
+                              for child in children:
+                                  if child.tag == "key":
+                                      raise SystemExit(f"{zip_path.name}: {path}: <key> element is not permitted outside <dict>")
+                                  walk_xml(child)
+
+                      walk_xml(root)
+
                   def load_xml_plist(path: str) -> tuple[str, dict]:
                       if path not in regular_files:
                           raise SystemExit(f"{zip_path.name}: missing required plist: {path}")
@@ -1469,6 +1548,7 @@ jobs:
                           raise SystemExit(f"{zip_path.name}: {path}: must be UTF-8 XML1 plist: {err}") from err
                       if "<plist" not in text or "</plist>" not in text:
                           raise SystemExit(f"{zip_path.name}: {path}: must be an XML property list")
+                      verify_xml_plist_structure(path, text)
                       obj = plistlib.loads(raw)
                       if not isinstance(obj, dict):
                           raise SystemExit(f"{zip_path.name}: {path}: expected plist dict")

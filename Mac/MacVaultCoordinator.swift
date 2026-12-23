@@ -189,7 +189,7 @@ final class MacVaultCoordinator {
             || MacPopupWindow.ownsActivation
             || ConnectedAppRegistry.shared.pairingWindow != nil
             || ConnectedAppRegistry.shared.pairingController != nil
-            || NSApp.windows.contains { $0.attachedSheet != nil }
+            || (NSApp?.windows.contains { $0.attachedSheet != nil } ?? false)
     }
 
     func restartForUpdate() {

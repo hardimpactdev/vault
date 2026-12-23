@@ -335,6 +335,7 @@ import re
 import stat
 import struct
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -497,7 +498,9 @@ with zip_path.open("rb") as fh:
 
 seen_exact = set()
 seen_lower = set()
+seen_dirs: dict[str, str] = {}
 regular_files = set()
+regular_files_lower: dict[str, str] = {}
 bundle_dirs = set()
 
 with zipfile.ZipFile(zip_path, "r") as zf:
@@ -524,6 +527,29 @@ with zipfile.ZipFile(zip_path, "r") as zf:
             fail(f"entry outside Vault.app or invalid path component: {raw_name!r}")
         if len(parts) == 1 and not is_dir:
             fail(f"top-level Vault.app entry must be a directory: {raw_name!r}")
+
+        # Enforce canonical casing for every implicit ancestor directory (prevents APFS
+        # case-colliding directory trees when ZIP omits explicit directory entries).
+        for depth in range(1, len(parts)):
+            anc = "/".join(parts[:depth])
+            anc_lower = anc.lower()
+            if anc_lower in regular_files_lower:
+                fail(f"path collides with regular file {regular_files_lower[anc_lower]!r}: {raw_name!r}")
+            prev_anc = seen_dirs.get(anc_lower)
+            if prev_anc is not None and prev_anc != anc:
+                fail(f"case-colliding ancestor directory: {anc!r} vs {prev_anc!r}")
+            seen_dirs[anc_lower] = anc
+        if is_dir:
+            if lower in regular_files_lower:
+                fail(f"directory collides with regular file {regular_files_lower[lower]!r}: {raw_name!r}")
+            prev_dir = seen_dirs.get(lower)
+            if prev_dir is not None and prev_dir != norm:
+                fail(f"case-colliding directory: {norm!r} vs {prev_dir!r}")
+            seen_dirs[lower] = norm
+        else:
+            if lower in seen_dirs:
+                fail(f"file collides with directory {seen_dirs[lower]!r}: {raw_name!r}")
+            regular_files_lower[lower] = norm
 
         # Enforce strict containment for Contents/{MacOS,Frameworks,Helpers,PlugIns,Library/LaunchAgents}.
         rel_after_app = "/".join(parts[1:])
@@ -627,6 +653,52 @@ with zipfile.ZipFile(zip_path, "r") as zf:
     if ICON_PATH not in regular_files or len(zf.read(ICON_PATH)) == 0:
         fail(f"missing or empty required app icon: {ICON_PATH}")
 
+    def verify_xml_plist_structure(path: str, text: str) -> None:
+        if re.search(r"<!\s*ENTITY\b", text, re.IGNORECASE):
+            fail(f"{path}: XML ENTITY declarations are not permitted")
+        if re.search(r"\bxmlns(?::[A-Za-z_][\w.-]*)?\s*=", text):
+            fail(f"{path}: XML namespaces are not permitted")
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError as err:
+            fail(f"{path}: invalid XML property list: {err}")
+        if root.tag != "plist":
+            fail(f"{path}: XML plist root tag must be 'plist', got {root.tag!r}")
+
+        def walk_xml(elem: ET.Element) -> None:
+            if "{" in elem.tag or ":" in elem.tag:
+                fail(f"{path}: XML namespaces are not permitted in tag {elem.tag!r}")
+            for attr_name in elem.attrib:
+                if "{" in attr_name or ":" in attr_name:
+                    fail(f"{path}: XML namespaces are not permitted in attribute {attr_name!r}")
+            children = list(elem)
+            if elem.tag == "dict":
+                if len(children) % 2 != 0:
+                    fail(f"{path}: malformed <dict> with odd number of child elements")
+                seen_keys: set[str] = set()
+                for idx in range(0, len(children), 2):
+                    key_elem = children[idx]
+                    val_elem = children[idx + 1]
+                    if key_elem.tag != "key":
+                        fail(f"{path}: expected <key> inside <dict>, got <{key_elem.tag}>")
+                    if len(key_elem) != 0:
+                        fail(f"{path}: <key> element must not contain child elements")
+                    if val_elem.tag == "key":
+                        fail(f"{path}: consecutive <key> elements inside <dict>")
+                    key_name = key_elem.text or ""
+                    if key_name in seen_keys:
+                        fail(f"{path}: duplicate <key> {key_name!r} inside <dict>")
+                    seen_keys.add(key_name)
+                    walk_xml(key_elem)
+                    walk_xml(val_elem)
+            else:
+                for child in children:
+                    if child.tag == "key":
+                        fail(f"{path}: <key> element is not permitted outside <dict>")
+                    walk_xml(child)
+
+        walk_xml(root)
+
     def load_xml_plist(path: str) -> tuple[str, dict]:
         if path not in regular_files:
             fail(f"missing required plist: {path}")
@@ -637,6 +709,7 @@ with zipfile.ZipFile(zip_path, "r") as zf:
             fail(f"{path}: must be UTF-8 XML1 plist: {err}")
         if "<plist" not in text or "</plist>" not in text:
             fail(f"{path}: must be an XML property list")
+        verify_xml_plist_structure(path, text)
         obj = plistlib.loads(raw)
         if not isinstance(obj, dict):
             fail(f"{path}: expected plist dict")

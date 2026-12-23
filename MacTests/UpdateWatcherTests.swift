@@ -317,4 +317,61 @@ final class UpdateWatcherTests: XCTestCase {
         coordinator.activeSheetCount = 0
         XCTAssertFalse(coordinator.isBusyForUpdate)
     }
+
+    @MainActor func testSSHAgentRestartsCleanlyAfterStopDuringFailedRelaunchRecovery() async throws {
+        // Keep the socket path short for sun_path limits (~104 bytes on macOS).
+        let shortDir = URL(fileURLWithPath: "/tmp/vault-ssh-restart-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: shortDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: shortDir) }
+        let sockPath = shortDir.appendingPathComponent("a.sock").path
+
+        let session = isolatedVaultSession()
+        let agent = MacSSHAgent()
+        agent.session = session
+        agent.socketPathProvider = { sockPath }
+        addTeardownBlock { Task { @MainActor in agent.stop() } }
+
+        // Start enabled agent via startDemo() (does not touch UserDefaults).
+        agent.startDemo()
+        XCTAssertTrue(agent.isRunning)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+
+        // Simulate prepareForRelaunch stopping the SSH agent, followed by failed launch recovery calling start().
+        let dir = try makeTempDirectory()
+        let appURL = dir.appendingPathComponent("Vault.app", isDirectory: true)
+        try writeBundle(at: appURL, commit: commitB, bundleIdentifier: bundleID, version: "0.37.0", build: "140")
+        let canonicalApp = try canonicalURL(appURL)
+
+        let running = UpdateWatcher.RunningBundle(
+            installURL: canonicalApp,
+            commit: commitA,
+            bundleIdentifier: bundleID,
+            version: "0.36.6"
+        )
+        struct LaunchFailed: Error {}
+        var terminated = false
+        let watcher = UpdateWatcher(
+            runningBundleProvider: { running },
+            openApplication: { _, _ in throw LaunchFailed() },
+            terminateApplication: { terminated = true }
+        )
+
+        await watcher.checkNow()
+        await watcher.relaunch(
+            beforeTerminate: {
+                agent.stop()
+                XCTAssertFalse(agent.isRunning)
+            },
+            onFailure: {
+                agent.start()
+            }
+        )
+
+        XCTAssertFalse(terminated)
+        XCTAssertTrue(agent.isRunning, "Enabled MacSSHAgent must re-launch when start() is called after stop()")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+
+        agent.stop()
+        XCTAssertFalse(agent.isRunning)
+    }
 }
