@@ -2976,6 +2976,17 @@ import UIKit
         try await captureMoreTypes(SSHKeyEditor(vault: vault, item: vault.items.first), name: "SSH editor")
     }
 
+    #if os(iOS)
+    private final class SnapshotHost<Content: View>: UIHostingController<Content> {
+        private(set) var hasAppeared = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            hasAppeared = true
+        }
+    }
+    #endif
+
     private func captureMoreTypes<V: View>(_ content: V, name: String) async throws {
         let view = content.environment(\.scenePhase, .active).unredacted()
         #if os(macOS)
@@ -2992,7 +3003,7 @@ import UIKit
         host.view.layoutSubtreeIfNeeded()
         window.orderOut(nil)
         #else
-        let host = UIHostingController(rootView: view)
+        let host = SnapshotHost(rootView: view)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = host
@@ -3005,17 +3016,18 @@ import UIKit
         }
         host.view.frame = window.bounds
         window.layoutIfNeeded()
-        // Let SwiftUI commit onAppear changes (including the expanded draft)
-        // without blocking the main actor waiting for a simulator screen update.
+        // The first commit can precede viewDidAppear. Tearing down the window
+        // then interrupts UIKit's appearance transition and can miss the expanded draft.
         let frame = XCTestExpectation(description: "Layout for \(name)")
-        updates.addAction(to: .afterCATransactionCommit) { link, _ in
+        updates.addAction(to: .afterCATransactionCommit) { [weak host] link, _ in
+            guard host?.hasAppeared == true else { return }
             link.isEnabled = false
             frame.fulfill()
         }
         updates.requiresContinuousUpdates = true
         updates.isEnabled = true
         guard await XCTWaiter.fulfillment(of: [frame], timeout: 10) == .completed else {
-            return XCTFail("No frame committed for \(name)")
+            return XCTFail("No frame committed after appearance for \(name)")
         }
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: false), name)
