@@ -2994,10 +2994,33 @@ import UIKit
         #else
         let host = UIHostingController(rootView: view)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let window = UIWindow(windowScene: scene); window.rootViewController = host; window.makeKeyAndVisible()
-        host.view.frame = window.bounds; try await Task.sleep(for: .milliseconds(200)); host.view.layoutIfNeeded()
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
-        let attachment = XCTAttachment(image: image); window.isHidden = true
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let updates = UIUpdateLink(view: host.view)
+        defer {
+            updates.isEnabled = false
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.frame = window.bounds
+        window.layoutIfNeeded()
+        // Let SwiftUI commit onAppear changes (including the expanded draft)
+        // without blocking the main actor waiting for a simulator screen update.
+        let frame = XCTestExpectation(description: "Layout for \(name)")
+        updates.addAction(to: .afterCATransactionCommit) { link, _ in
+            link.isEnabled = false
+            frame.fulfill()
+        }
+        updates.requiresContinuousUpdates = true
+        updates.isEnabled = true
+        guard await XCTWaiter.fulfillment(of: [frame], timeout: 10) == .completed else {
+            return XCTFail("No frame committed for \(name)")
+        }
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: false), name)
+        }
+        let attachment = XCTAttachment(image: image)
         #endif
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
