@@ -38,7 +38,11 @@ final class MacVaultCoordinator {
     static var isBackgroundLaunch: Bool { CommandLine.arguments.contains("--browser-session") || MacLaunchAtLogin.isLoginLaunch() }
     static var isTestHost: Bool { VaultSession.isTestHost }
     @ObservationIgnored var connectedAppsDidLock: (() -> Void)?
+    @ObservationIgnored var prepareForRelaunch: (@MainActor () async -> Void)?
+    @ObservationIgnored var recoverAfterFailedRelaunch: (@MainActor () -> Void)?
     let vault: VaultSession
+    let updateWatcher: UpdateWatcher
+    var activeSheetCount = 0
     @ObservationIgnored private(set) lazy var desktopUnlock = DesktopUnlock(vault: vault, didUnlock: { [weak self] in self?.activity() })
     var showPassword = false {
         didSet { if showPassword && !oldValue { desktopUnlock.requirePassword() } }
@@ -93,8 +97,10 @@ final class MacVaultCoordinator {
     }
 
     init(vault: VaultSession? = nil, defaults: UserDefaults? = MacVaultCoordinator.isTestHost ? nil : .standard, browserLaunch: Bool = MacVaultCoordinator.isBackgroundLaunch,
-         automaticSyncEnabled: Bool? = nil, desktopActivationEnabled: Bool? = nil, automaticSyncInterval: Duration = .seconds(30)) {
+         automaticSyncEnabled: Bool? = nil, desktopActivationEnabled: Bool? = nil, automaticSyncInterval: Duration = .seconds(30),
+         updateWatcher: UpdateWatcher = UpdateWatcher()) {
         self.vault = vault ?? VaultSession(updatesAutoFillIndex: Self.publishesCodeSuggestions())
+        self.updateWatcher = updateWatcher
         var enableDesktop = desktopActivationEnabled ?? !Self.isTestHost
         #if DEBUG
         if MacDemo.enabled, desktopActivationEnabled == nil { enableDesktop = false }
@@ -171,6 +177,40 @@ final class MacVaultCoordinator {
     }
 
     func lock() { vault.lock() }
+
+    /// True while an unlock, sync, editor sheet, or external access/pairing request is active,
+    /// so user-initiated update restarts wait until work settles.
+    var isBusyForUpdate: Bool {
+        vault.isUnlocking
+            || vault.busy
+            || vault.isSyncing
+            || activeSheetCount > 0
+            || AccessRequestPanel.shared.request != nil
+            || MacPopupWindow.ownsActivation
+            || ConnectedAppRegistry.shared.pairingWindow != nil
+            || ConnectedAppRegistry.shared.pairingController != nil
+            || (NSApp?.windows.contains { $0.attachedSheet != nil } ?? false)
+    }
+
+    func restartForUpdate() {
+        guard !isBusyForUpdate, !updateWatcher.isRelaunching, updateWatcher.availableUpdate != nil else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.updateWatcher.relaunch(
+                beforeTerminate: { [weak self] in
+                    guard let self else { return }
+                    if let prepare = self.prepareForRelaunch {
+                        await prepare()
+                    } else {
+                        self.lock()
+                    }
+                },
+                onFailure: { [weak self] in
+                    self?.recoverAfterFailedRelaunch?()
+                }
+            )
+        }
+    }
 
     private func sessionLocked() {
         MacClipboard.clearOwned()

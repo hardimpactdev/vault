@@ -61,6 +61,24 @@ struct MacSettingsPage: View {
             KitGroup { KitNotice(error, tone: .error) }
         }
 
+        if let update = coordinator.updateWatcher.availableUpdate {
+            let disabled = coordinator.isBusyForUpdate || coordinator.updateWatcher.isRelaunching
+            KitGroup("Update", footer: "A new version of Vault is installed on this Mac. Restart when you’re ready to switch to it.") {
+                KitRow("Update ready", detail: update.detailLabel) {
+                    Button(coordinator.updateWatcher.isRelaunching ? "Restarting…" : "Restart Vault") {
+                        coordinator.restartForUpdate()
+                    }
+                    .buttonStyle(.kitPrimary)
+                    .disabled(disabled)
+                }
+                if let error = coordinator.updateWatcher.relaunchError {
+                    KitNotice(error, tone: .error)
+                }
+            }
+        } else if let error = coordinator.updateWatcher.relaunchError {
+            KitGroup("Update") { KitNotice(error, tone: .error) }
+        }
+
         KitGroup("Unlock", footer: "The timer counts inactivity in Vault and explicit browser filling actions. Closing the window locks Vault; the SSH agent stays available until you quit. Vault also locks when you lock your Mac or put it to sleep.") {
             KitRow("Unlock with Touch ID") {
                 KitSwitch("Unlock with Touch ID", isOn: Binding(

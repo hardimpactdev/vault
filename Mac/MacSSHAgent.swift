@@ -80,15 +80,20 @@ import LocalAuthentication
     }
     @ObservationIgnored var deadline: Duration = .seconds(55)
 
+    @ObservationIgnored var socketPathProvider: @MainActor () throws -> String = MacSSHAgent.socketPath
+    var isRunning: Bool { native != nil }
+
     static func socketPath() throws -> String {
         try VaultStorage.cacheURL().deletingLastPathComponent().appendingPathComponent("ssh-agent.sock").path
     }
-    var configuration: String { "Host *\n  IdentityAgent \"\((try? Self.socketPath()) ?? "")\"\n" }
+    var configuration: String { "Host *\n  IdentityAgent \"\((try? socketPathProvider()) ?? "")\"\n" }
 
     func start() {
-        guard !started else { return }; started = true
-        vault.sshStateChanged = { [weak self] in self?.refresh() }
-        vault.sshKeysLoaded = { [weak self] keys in self?.loadTask?.cancel(); self?.loadTask = nil; self?.load(keys) }
+        if !started {
+            started = true
+            vault.sshStateChanged = { [weak self] in self?.refresh() }
+            vault.sshKeysLoaded = { [weak self] keys in self?.loadTask?.cancel(); self?.loadTask = nil; self?.load(keys) }
+        }
         if enabled { launch() }
     }
     #if DEBUG
@@ -106,7 +111,7 @@ import LocalAuthentication
     private func launch() {
         guard native == nil else { return }
         do {
-            native = try NativeSSHAgent(path: Self.socketPath())
+            native = try NativeSSHAgent(path: socketPathProvider())
             refresh()
             pollTask = Task { [weak self] in
                 while !Task.isCancelled {

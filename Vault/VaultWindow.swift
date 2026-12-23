@@ -119,6 +119,19 @@ struct VaultSidebar: View {
             .scrollIndicators(.never)
 
             VStack(spacing: 1) {
+                #if os(macOS)
+                if let update = MacVaultCoordinator.shared.updateWatcher.availableUpdate {
+                    let watcher = MacVaultCoordinator.shared.updateWatcher
+                    let disabled = MacVaultCoordinator.shared.isBusyForUpdate || watcher.isRelaunching
+                    KitSidebarRow(watcher.isRelaunching ? "Restarting…" : "Restart to Update", icon: .download, selected: false) {
+                        MacVaultCoordinator.shared.restartForUpdate()
+                    }
+                    .disabled(disabled)
+                    .opacity(disabled ? 0.5 : 1)
+                    .help(disabled ? "Finish the current operation before restarting Vault." : update.tooltipLabel)
+                    .accessibilityLabel("Update ready — Restart Vault")
+                }
+                #endif
                 if vault.hasPendingChanges {
                     KitSidebarRow(vault.pendingIssue == nil ? "Pending changes" : "Review changes", icon: .pending,
                                   count: vault.pendingOperationCount > 0 ? vault.pendingOperationCount : nil,

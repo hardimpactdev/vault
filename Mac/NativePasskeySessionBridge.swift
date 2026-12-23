@@ -21,6 +21,10 @@ import Foundation
         } catch { /* The provider handles an unavailable desktop session. */ }
     }
 
+    func stop() async {
+        await listener.stop()
+    }
+
     private func recordOnce(_ id: UUID, _ record: AccessHistory.Recorder, _ operation: AccessOperation, _ outcome: AccessOutcome) {
         guard !reported.contains(id) else { return }
         reported.append(id)

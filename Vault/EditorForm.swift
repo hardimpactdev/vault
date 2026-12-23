@@ -53,6 +53,8 @@ struct VaultSheet<Content: View>: View {
                     .disabled(!primary.enabled).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             }
         }
+        .onAppear { MacVaultCoordinator.shared.activeSheetCount += 1 }
+        .onDisappear { MacVaultCoordinator.shared.activeSheetCount = max(0, MacVaultCoordinator.shared.activeSheetCount - 1) }
         #else
         NavigationStack {
             ScrollView {

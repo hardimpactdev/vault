@@ -137,10 +137,11 @@ jobs:
           VERDICT_ATTEMPT: ${{ needs.checks-verdict.outputs.run_attempt }}
           SIGNING_RESULT: ${{ needs.apple-signing-inputs.result }}
           IOS_ATTEMPT: ${{ needs.apple-signing-inputs.outputs.ios_attempt }}
+          MACOS_ATTEMPT: ${{ needs.apple-signing-inputs.outputs.macos_attempt }}
         run: |
           set -euo pipefail
           echo "checks-verdict: ${VERDICT_RESULT:-missing} (attempt=${VERDICT_ATTEMPT:-missing})"
-          echo "apple-signing-inputs: ${SIGNING_RESULT:-missing} (ios_attempt=${IOS_ATTEMPT:-missing})"
+          echo "apple-signing-inputs: ${SIGNING_RESULT:-missing} (ios_attempt=${IOS_ATTEMPT:-missing}, macos_attempt=${MACOS_ATTEMPT:-missing})"
           if [[ "$VERDICT_RESULT" != "success" ]]; then
             echo "::error::Required checks failed: checks-verdict is ${VERDICT_RESULT:-missing}"
             exit 1
@@ -150,8 +151,8 @@ jobs:
               echo "::error::Required checks failed: apple-signing-inputs must succeed on canonical main push (got ${SIGNING_RESULT:-missing})"
               exit 1
             fi
-            if [[ "$VERDICT_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" || "$IOS_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
-              msg="Partial workflow rerun refused in Required checks (checks-verdict attempt '${VERDICT_ATTEMPT:-missing}', ios_attempt '${IOS_ATTEMPT:-missing}', current attempt '$GITHUB_RUN_ATTEMPT'). Same-attempt provenance fails closed so no prior attempt can be promoted or redispatched. Run a full workflow rerun ('Re-run all jobs')."
+            if [[ "$VERDICT_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" || "$IOS_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" || "$MACOS_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+              msg="Partial workflow rerun refused in Required checks (checks-verdict attempt '${VERDICT_ATTEMPT:-missing}', ios_attempt '${IOS_ATTEMPT:-missing}', macos_attempt '${MACOS_ATTEMPT:-missing}', current attempt '$GITHUB_RUN_ATTEMPT'). Same-attempt provenance fails closed so no prior attempt can be promoted or redispatched. Run a full workflow rerun ('Re-run all jobs')."
               echo "::error::$msg"
               {
                 echo "### Partial Workflow Rerun Refused"

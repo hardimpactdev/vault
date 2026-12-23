@@ -18,6 +18,10 @@ import Foundation
         } catch { /* The extension reports connection failures without logging vault data. */ }
     }
 
+    func stop() async {
+        await listener.stop()
+    }
+
     private func handle(_ request: SafariFillRequest) async -> LocalSocketListener.Reply<SafariFillResponse> {
         let record = AccessHistory.shared.recorder(for: .safari)
         let desktop = MacVaultCoordinator.shared
