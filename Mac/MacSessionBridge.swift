@@ -64,8 +64,15 @@ import Darwin
         session = vault
         try listen(at: path)
     }
-    func stop() async { await listener.stop() }
     #endif
+
+    func stop() async {
+        for controller in Array(clients.values) {
+            controller.finish(outcome: .cancelled)
+        }
+        clients.removeAll()
+        await listener.stop()
+    }
 
     private func accept(_ input: FileHandle, context: AuthenticatedConnection, activity: MacActivityAssertion, close: @escaping () -> Void) {
         let id = context.id

@@ -84,6 +84,15 @@ extension Notification.Name {
         return MacVaultCoordinator.isTestHost
     }
 
+    private func startServices() {
+        MacSessionBridge.shared.start()
+        connectedApps = ConnectedAppsXPC(coordinator: .shared)
+        connectedApps?.start()
+        SafariSessionBridge.shared.start()
+        NativePasskeySessionBridge.shared.start()
+        MacSSHAgent.shared.start()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
         MacDemo.showChromeFillIfRequested()
@@ -91,12 +100,20 @@ extension Notification.Name {
         guard !standalone else { return }
         if MacLaunchAtLogin.isLoginLaunch() { MacVaultCoordinator.shared.browserLaunchSuppressed = true }
         MacVaultCoordinator.shared.start()
-        MacSessionBridge.shared.start()
-        connectedApps = ConnectedAppsXPC(coordinator: .shared)
-        connectedApps?.start()
-        SafariSessionBridge.shared.start()
-        NativePasskeySessionBridge.shared.start()
-        MacSSHAgent.shared.start()
+        startServices()
+        MacVaultCoordinator.shared.prepareForRelaunch = { [weak self] in
+            self?.connectedApps?.stop()
+            self?.connectedApps = nil
+            MacSSHAgent.shared.stop()
+            await MacSessionBridge.shared.stop()
+            await SafariSessionBridge.shared.stop()
+            await NativePasskeySessionBridge.shared.stop()
+            MacVaultCoordinator.shared.lock()
+        }
+        MacVaultCoordinator.shared.recoverAfterFailedRelaunch = { [weak self] in
+            self?.startServices()
+        }
+        MacVaultCoordinator.shared.updateWatcher.start()
         finishedLaunching = true
     }
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -111,6 +128,7 @@ extension Notification.Name {
         return false
     }
     func applicationWillTerminate(_ notification: Notification) {
+        MacVaultCoordinator.shared.updateWatcher.stop()
         connectedApps?.stop()
         if !standalone { MacSSHAgent.shared.stop(); MacVaultCoordinator.shared.lock() }
     }

@@ -1,8 +1,8 @@
 name: Apple signing inputs
 
-# Builds, attests, and verifies the unsigned Vault iOS (ios-arm64) signing-input artifact ONLY when
-# called by `.github/workflows/ci.yml` on a green `push` to protected `refs/heads/main` on
-# `hardimpactdev/vault`.
+# Builds, attests, and verifies the unsigned Vault iOS (ios-arm64) and Vault macOS (darwin-arm64)
+# signing-input artifacts ONLY when called by `.github/workflows/ci.yml` on a green `push` to
+# protected `refs/heads/main` on `hardimpactdev/vault`.
 #
 # Trust and isolation boundaries:
 # - `workflow_call` only (no `push`, `pull_request`, `workflow_dispatch`, `schedule`, or tags).
@@ -10,12 +10,13 @@ name: Apple signing inputs
 #   && github.repository == 'hardimpactdev/vault'`.
 # - Zero repository secrets; all jobs run on GitHub-hosted runners (`xcode-27` for build,
 #   `ubuntu-24.04` for attestation and verification).
-# - Attestation (`attest-vault-ios`) and verification (`verify-vault-ios`) jobs run with NO
-#   repository checkout.
-# - The final verified artifact (`apple-signing-verified-vault-ios-arm64-<run_id>-<run_attempt>`)
-#   is uploaded ONLY by `verify-vault-ios` AFTER `gh attestation verify` and strict ZIP/Mach-O/plist
-#   validation succeed (`overwrite: false`). Staging artifacts (`apple-signing-stage-*`) are internal
-#   handoff only and never consumed downstream.
+# - Attestation (`attest-vault-ios`, `attest-vault-macos`) and verification (`verify-vault-ios`,
+#   `verify-vault-macos`) jobs run with NO repository checkout.
+# - The final verified artifacts (`apple-signing-verified-vault-ios-arm64-<run_id>-<run_attempt>`
+#   and `apple-signing-verified-vault-darwin-arm64-<run_id>-<run_attempt>`) are uploaded ONLY by
+#   their verification jobs AFTER `gh attestation verify` and strict ZIP/Mach-O/plist validation
+#   succeed (`overwrite: false`). Staging artifacts (`apple-signing-stage-*`) are internal handoff
+#   only and never consumed downstream.
 
 on:
   workflow_call:
@@ -35,6 +36,21 @@ on:
       zip_sha256:
         description: Verified Vault iOS unsigned ZIP SHA-256 digest
         value: ${{ jobs.verify-vault-ios.outputs.zip_sha256 }}
+      macos_attempt:
+        description: Run attempt in which Verify Vault unsigned provenance succeeded
+        value: ${{ jobs.verify-vault-macos.outputs.run_attempt }}
+      macos_artifact_name:
+        description: Verified Vault macOS signing-input artifact name
+        value: ${{ jobs.verify-vault-macos.outputs.artifact_name }}
+      macos_artifact_id:
+        description: Verified Vault macOS signing-input artifact ID
+        value: ${{ jobs.verify-vault-macos.outputs.artifact_id }}
+      macos_artifact_digest:
+        description: Verified Vault macOS signing-input artifact SHA-256 digest
+        value: ${{ jobs.verify-vault-macos.outputs.artifact_digest }}
+      macos_zip_sha256:
+        description: Verified Vault macOS unsigned ZIP SHA-256 digest
+        value: ${{ jobs.verify-vault-macos.outputs.zip_sha256 }}
 
 permissions: {}
 
@@ -822,6 +838,888 @@ jobs:
           {
             echo "### Verified Vault iOS Signing Input"
             echo "- Target: \`vault-ios-arm64\`"
+            echo "- Artifact: \`$ARTIFACT_NAME\` (id \`$ARTIFACT_ID\`, digest \`$ARTIFACT_DIGEST\`)"
+            echo "- ZIP: \`$ZIP_NAME\` ($ZIP_BYTES bytes, sha256 \`$ZIP_SHA256\`)"
+            echo "- Checksum: \`$SHA256_NAME\` ($SHA256_BYTES bytes, sha256 \`$SHA256_FILE_SHA256\`)"
+            echo "- Run: \`$GITHUB_RUN_ID\` attempt \`$GITHUB_RUN_ATTEMPT\`, commit \`$GITHUB_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-vault-macos:
+    name: Build Vault unsigned (macos-arm64)
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && github.repository == 'hardimpactdev/vault'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      run_attempt: ${{ steps.version.outputs.run_attempt }}
+    steps:
+      - name: Check out Vault
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: vault
+          persist-credentials: false
+
+      - name: Check out DesignKit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: hardimpactdev/design-kit
+          path: design-kit
+          persist-credentials: false
+
+      - name: Install XcodeGen and ensure Metal toolchain
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust SSH agent dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: vault/Native/SSHAgent
+
+      - name: Cache Bitwarden SDK
+        id: sdk
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vault/Vendor/BitwardenSdk/BitwardenFFI.xcframework
+          key: >-
+            bitwarden-sdk-${{ hashFiles(
+              'vault/Scripts/build-bitwarden-sdk.sh',
+              'vault/Scripts/sdk-build-paths.sh',
+              'vault/Scripts/remap-sdk-dwarf.py',
+              'vault/Scripts/sdk-patches/web-client-data.patch',
+              'vault/Scripts/install-web-bindings.py',
+              'vault/Vendor/BitwardenSdk/SHA256SUMS',
+              'vault/project.yml') }}
+
+      - name: Ensure Bitwarden SDK
+        if: steps.sdk.outputs.cache-hit != 'true'
+        working-directory: vault
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! -d Vendor/BitwardenSdk/BitwardenFFI.xcframework ]]; then
+            if ! bash Scripts/fetch-bitwarden-sdk.sh; then
+              bash Scripts/build-bitwarden-sdk.sh
+              git diff --exit-code -- Vendor/BitwardenSdk
+            fi
+          fi
+
+      - name: Resolve Vault version
+        id: version
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = arm64 ] || { echo "::error::not an arm64 runner"; exit 1; }
+          sw_vers
+          xcodebuild -version
+          rustc --version
+          cargo --version
+          version="$(xcodegen dump --spec vault/project.yml --type json | python3 -I -c 'import json, sys; spec = json.load(sys.stdin); print(spec["targets"]["VaultMac"]["settings"]["base"].get("MARKETING_VERSION") or spec["settings"]["base"]["MARKETING_VERSION"])')"
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] \
+            || { echo "::error::invalid Vault MARKETING_VERSION: $version"; exit 1; }
+          echo "Vault macOS version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "run_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Build and stage unsigned Vault macOS bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          zip_name="vault-${VERSION}-macos-arm64-unsigned.zip"
+          sha_name="${zip_name}.sha256"
+          stage_dir="$GITHUB_WORKSPACE/vault/dist/unsigned-macos"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+          vault/Scripts/bundle-macos-unsigned.sh \
+            --version "$VERSION" \
+            --commit "$GITHUB_SHA" \
+            --zip "$stage_dir/$zip_name"
+          want="$(printf '%s\n' "$sha_name" "$zip_name" | sort)"
+          actual="$(find "$stage_dir" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | sort)"
+          [ "$actual" = "$want" ] || { echo "::error::unexpected staged Vault macOS files: $actual"; exit 1; }
+          if find "$stage_dir" -mindepth 1 \! -type f | grep -q .; then
+            echo "::error::non-regular entries in $stage_dir"
+            exit 1
+          fi
+          (cd "$stage_dir" && shasum -a 256 --check "$sha_name")
+
+      - name: Upload staged Vault unsigned app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-signing-stage-vault-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: vault/dist/unsigned-macos/
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 1
+
+  attest-vault-macos:
+    name: Attest Vault unsigned provenance
+    needs: build-vault-macos
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && github.repository == 'hardimpactdev/vault'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      run_attempt: ${{ steps.same_attempt.outputs.run_attempt }}
+    steps:
+      - name: Require same run attempt
+        id: same_attempt
+        env:
+          BUILD_ATTEMPT: ${{ needs.build-vault-macos.outputs.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            msg="Partial workflow rerun refused in Attest Vault unsigned provenance (build attempt '${BUILD_ATTEMPT:-missing}', current attempt '$GITHUB_RUN_ATTEMPT'). Same-attempt provenance fails closed so no prior attempt can be promoted or redispatched. Run a full workflow rerun ('Re-run all jobs') to rebuild, re-attest, and re-verify in one attempt."
+            echo "::error::$msg"
+            {
+              echo "### Partial Workflow Rerun Refused"
+              echo "$msg"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "run_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Download staged Vault unsigned app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apple-signing-stage-vault-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: unsigned
+
+      - name: Assert exact Vault macOS unsigned files
+        env:
+          VERSION: ${{ needs.build-vault-macos.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] \
+            || { echo "::error::invalid Vault version: $VERSION"; exit 1; }
+          zip_name="vault-${VERSION}-macos-arm64-unsigned.zip"
+          sha_name="${zip_name}.sha256"
+          want="$(printf '%s\n' "$sha_name" "$zip_name" | sort)"
+          actual="$(find unsigned -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+          [ "$actual" = "$want" ] || { echo "::error::unexpected Vault macOS files: $actual"; exit 1; }
+          if find unsigned -mindepth 1 \! -type f | grep -q .; then
+            echo "::error::non-regular entries in unsigned/"
+            exit 1
+          fi
+          (cd unsigned && sha256sum --check --strict "$sha_name")
+
+      - name: Attest Vault macOS unsigned files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            unsigned/vault-${{ needs.build-vault-macos.outputs.version }}-macos-arm64-unsigned.zip
+            unsigned/vault-${{ needs.build-vault-macos.outputs.version }}-macos-arm64-unsigned.zip.sha256
+
+  verify-vault-macos:
+    name: Verify Vault unsigned provenance
+    needs: [build-vault-macos, attest-vault-macos]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && github.repository == 'hardimpactdev/vault'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+      actions: read
+    outputs:
+      run_attempt: ${{ steps.same_attempt.outputs.run_attempt }}
+      artifact_name: ${{ steps.confirm_artifact.outputs.artifact_name }}
+      artifact_id: ${{ steps.confirm_artifact.outputs.artifact_id }}
+      artifact_digest: ${{ steps.confirm_artifact.outputs.artifact_digest }}
+      zip_sha256: ${{ steps.verify.outputs.zip_sha256 }}
+      sha256_file_sha256: ${{ steps.verify.outputs.sha256_file_sha256 }}
+    steps:
+      - name: Require same run attempt
+        id: same_attempt
+        env:
+          BUILD_ATTEMPT: ${{ needs.build-vault-macos.outputs.run_attempt }}
+          ATTEST_ATTEMPT: ${{ needs.attest-vault-macos.outputs.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" || "$ATTEST_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            msg="Partial workflow rerun refused in Verify Vault unsigned provenance (build attempt '${BUILD_ATTEMPT:-missing}', attest attempt '${ATTEST_ATTEMPT:-missing}', current attempt '$GITHUB_RUN_ATTEMPT'). Same-attempt provenance fails closed so no prior attempt can be promoted or redispatched. Run a full workflow rerun ('Re-run all jobs') to rebuild, re-attest, and re-verify in one attempt."
+            echo "::error::$msg"
+            {
+              echo "### Partial Workflow Rerun Refused"
+              echo "$msg"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "run_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Download staged Vault unsigned app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apple-signing-stage-vault-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified
+
+      - name: Verify Vault provenance and bundle
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-vault-macos.outputs.version }}
+          TARGET: vault-darwin-arm64
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] \
+            || { echo "::error::invalid Vault version: $VERSION"; exit 1; }
+          zip_name="vault-${VERSION}-macos-arm64-unsigned.zip"
+          sha_name="${zip_name}.sha256"
+          want="$(printf '%s\n' "$sha_name" "$zip_name" | sort)"
+          actual="$(find verified -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+          [ "$actual" = "$want" ] || { echo "::error::unexpected files in verified/: $actual"; exit 1; }
+          if find verified -mindepth 1 \! -type f | grep -q .; then
+            echo "::error::non-regular entries in verified/"
+            exit 1
+          fi
+          (cd verified && sha256sum --check --strict "$sha_name")
+          mkdir -p "$RUNNER_TEMP/attestations"
+          for file in "$zip_name" "$sha_name"; do
+            gh attestation verify "verified/$file" \
+              --repo hardimpactdev/vault \
+              --signer-workflow hardimpactdev/vault/.github/workflows/apple-signing-inputs.yml \
+              --source-ref refs/heads/main \
+              --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners \
+              --format json > "$RUNNER_TEMP/attestations/$file.json"
+          done
+          python3 -I - "$zip_name" "$sha_name" <<'PY'
+          import hashlib
+          import json
+          import os
+          import plistlib
+          import re
+          import stat
+          import struct
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          zip_name, sha_name = sys.argv[1], sys.argv[2]
+          repo = "hardimpactdev/vault"
+          sha = os.environ["GITHUB_SHA"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          run_attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          version = os.environ["VERSION"]
+          expected_invocation = f"https://github.com/{repo}/actions/runs/{run_id}/attempts/{run_attempt}"
+          expected_signer = f"https://github.com/{repo}/.github/workflows/apple-signing-inputs.yml@refs/heads/main"
+          expected_config = f"https://github.com/{repo}/.github/workflows/ci.yml@refs/heads/main"
+          att_dir = Path(os.environ["RUNNER_TEMP"]) / "attestations"
+
+          EXPECTED_APP_GROUP = "group.com.nckrtl.vault"
+          EXPECTED_KEYCHAIN_GROUP = "9SVJ4SYB9B.com.nckrtl.vault.shared"
+          EXPECTED_LEGACY_KEYCHAIN_GROUP = "9SVJ4SYB9B.com.nckrtl.vault.mac"
+          EXPECTED_CONNECTED_SERVICE = "group.com.nckrtl.vault.connected-apps"
+          LAUNCH_AGENT_PATH = f"Vault.app/Contents/Library/LaunchAgents/{EXPECTED_CONNECTED_SERVICE}.plist"
+          ICON_PATH = "Vault.app/Contents/Resources/Vault.icns"
+
+          APPROVED_EXECUTABLES = {
+              "Vault.app/Contents/MacOS/Vault",
+              "Vault.app/Contents/Helpers/VaultChromeBridge",
+              "Vault.app/Contents/PlugIns/VaultMacAutoFill.appex/Contents/MacOS/VaultMacAutoFill",
+              "Vault.app/Contents/PlugIns/VaultSafariMac.appex/Contents/MacOS/VaultSafariMac",
+          }
+          APPROVED_DYLIBS = {
+              "Vault.app/Contents/Frameworks/libvault_ssh_bridge.dylib",
+          }
+          APPROVED_MACHO = APPROVED_EXECUTABLES | APPROVED_DYLIBS
+          ALLOWED_APPEX_DIRS = {
+              "Vault.app/Contents/PlugIns/VaultMacAutoFill.appex",
+              "Vault.app/Contents/PlugIns/VaultSafariMac.appex",
+          }
+          ALLOWED_BUNDLE_DIRS = {
+              "Vault.app/Contents/Resources/DesignKit_DesignKit.bundle",
+              "Vault.app/Contents/PlugIns/VaultMacAutoFill.appex/Contents/Resources/DesignKit_DesignKit.bundle",
+              "Vault.app/Contents/PlugIns/VaultSafariMac.appex/Contents/Resources/DesignKit_DesignKit.bundle",
+          }
+          FORBIDDEN_BUNDLE_SUFFIXES = (
+              ".app",
+              ".xpc",
+              ".framework",
+              ".plugin",
+              ".kext",
+              ".qlgenerator",
+              ".mdimporter",
+              ".xcframework",
+              ".dsym",
+          )
+          FORBIDDEN_NATIVE_SUFFIXES = (".dylib", ".so", ".a", ".o", ".node", ".exe", ".dll")
+          ALLOWED_SAFARI_JS = {
+              "Vault.app/Contents/PlugIns/VaultSafariMac.appex/Contents/Resources/background.js",
+              "Vault.app/Contents/PlugIns/VaultSafariMac.appex/Contents/Resources/content.js",
+              "Vault.app/Contents/PlugIns/VaultSafariMac.appex/Contents/Resources/inline.js",
+              "Vault.app/Contents/PlugIns/VaultSafariMac.appex/Contents/Resources/picker.js",
+              "Vault.app/Contents/PlugIns/VaultSafariMac.appex/Contents/Resources/setup.js",
+          }
+          FORBIDDEN_SCRIPT_SUFFIXES = (
+              ".js",
+              ".mjs",
+              ".cjs",
+              ".sh",
+              ".bash",
+              ".zsh",
+              ".csh",
+              ".ksh",
+              ".command",
+              ".tool",
+              ".py",
+              ".rb",
+              ".pl",
+              ".bat",
+              ".cmd",
+              ".ps1",
+              ".applescript",
+              ".scpt",
+          )
+          ALLOWED_VAULT_INFO_KEYS = {
+              "VaultCommit",
+              "VaultAppGroup",
+              "VaultKeychainGroup",
+              "VaultLegacyKeychainGroup",
+              "VaultSharedStorage",
+              "VaultLegacyCacheMigration",
+          }
+
+          MH_MAGIC_64 = 0xFEEDFACF
+          CPU_TYPE_ARM64 = 0x0100000C
+          CPU_SUBTYPE_ARM64_ALL = 0
+          MH_EXECUTE = 2
+          MH_DYLIB = 6
+          LC_VERSION_MIN_MACOSX = 0x24
+          LC_VERSION_MIN_IPHONEOS = 0x25
+          LC_VERSION_MIN_TVOS = 0x2F
+          LC_VERSION_MIN_WATCHOS = 0x30
+          LC_BUILD_VERSION = 0x32
+          PLATFORM_MACOS = 1
+
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def verify_attestation(filename: str, digest: str) -> None:
+              results = json.loads((att_dir / f"{filename}.json").read_text(encoding="utf-8"))
+              if not isinstance(results, list) or not results:
+                  raise SystemExit(f"{filename}: empty attestation verification output")
+              for entry in results:
+                  vr = entry.get("verificationResult") or {}
+                  cert = (vr.get("signature") or {}).get("certificate") or {}
+                  stmt = vr.get("statement") or {}
+                  wf = (((stmt.get("predicate") or {}).get("buildDefinition") or {}).get("externalParameters") or {}).get("workflow") or {}
+                  subjects = stmt.get("subject") or []
+                  cert_ok = (
+                      cert.get("sourceRepositoryURI") == f"https://github.com/{repo}"
+                      and cert.get("sourceRepositoryRef") == "refs/heads/main"
+                      and cert.get("sourceRepositoryDigest") == sha
+                      and cert.get("runnerEnvironment") == "github-hosted"
+                      and cert.get("buildSignerURI") == expected_signer
+                      and cert.get("buildConfigURI") == expected_config
+                      and cert.get("runInvocationURI") == expected_invocation
+                  )
+                  wf_ok = (
+                      wf.get("repository") == f"https://github.com/{repo}"
+                      and wf.get("path") == ".github/workflows/ci.yml"
+                      and wf.get("ref") == "refs/heads/main"
+                  )
+                  subj_ok = any(
+                      isinstance(s, dict)
+                      and s.get("name") == filename
+                      and (s.get("digest") or {}).get("sha256") == digest
+                      for s in subjects
+                  )
+                  if cert_ok and wf_ok and subj_ok:
+                      return
+              raise SystemExit(
+                  f"{filename}: no verified attestation matched exact repo/workflow/main/sha/run/attempt/subject "
+                  f"(expected {expected_invocation}; partial reruns fail closed—run a full workflow rerun 'Re-run all jobs')"
+              )
+
+          def is_macho_header(hdr: bytes) -> bool:
+              if len(hdr) < 4:
+                  return False
+              magic = struct.unpack_from(">I", hdr, 0)[0]
+              if magic in (0xFEEDFACE, 0xCEFAEDFE, 0xFEEDFACF, 0xCFFAEDFE, 0xCAFEBABF, 0xBFBAFECA):
+                  return True
+              if magic == 0xCAFEBABE and len(hdr) >= 8:
+                  return 1 <= struct.unpack_from(">I", hdr, 4)[0] <= 32
+              if magic == 0xBEBAFECA and len(hdr) >= 8:
+                  return 1 <= struct.unpack_from("<I", hdr, 4)[0] <= 32
+              return False
+
+          def is_pe_header(data: bytes) -> bool:
+              if len(data) < 64 or data[:2] != b"MZ":
+                  return False
+              pe_offset = struct.unpack_from("<I", data, 60)[0]
+              return pe_offset + 4 <= len(data) and data[pe_offset : pe_offset + 4] == b"PE\x00\x00"
+
+          def verify_macos_arm64_macho(name: str, data: bytes, expected_filetype: int) -> None:
+              if len(data) < 32:
+                  raise SystemExit(f"{zip_name}: {name}: truncated Mach-O binary ({len(data)} bytes)")
+              magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, _flags, _reserved = struct.unpack_from("<IIIIIIII", data, 0)
+              if magic != MH_MAGIC_64:
+                  raise SystemExit(f"{zip_name}: {name}: must be a thin 64-bit little-endian Mach-O (magic=0x{magic:08x})")
+              if cputype != CPU_TYPE_ARM64:
+                  raise SystemExit(f"{zip_name}: {name}: must target arm64 (cputype=0x{cputype:08x})")
+              if (cpusubtype & 0x00FFFFFF) != CPU_SUBTYPE_ARM64_ALL:
+                  raise SystemExit(f"{zip_name}: {name}: unexpected arm64 subtype 0x{cpusubtype:08x}")
+              if filetype != expected_filetype:
+                  raise SystemExit(f"{zip_name}: {name}: unexpected Mach-O filetype {filetype} (expected {expected_filetype})")
+              if ncmds == 0 or sizeofcmds > len(data) - 32:
+                  raise SystemExit(f"{zip_name}: {name}: Mach-O load commands exceed file bounds")
+              pos = 32
+              end_cmds = 32 + sizeofcmds
+              has_macos_platform = False
+              for _ in range(ncmds):
+                  if pos + 8 > end_cmds:
+                      raise SystemExit(f"{zip_name}: {name}: truncated Mach-O load command")
+                  cmd, cmdsize = struct.unpack_from("<II", data, pos)
+                  if cmdsize < 8 or pos + cmdsize > end_cmds:
+                      raise SystemExit(f"{zip_name}: {name}: invalid Mach-O load command size {cmdsize}")
+                  if cmd == LC_BUILD_VERSION:
+                      if cmdsize < 24:
+                          raise SystemExit(f"{zip_name}: {name}: truncated LC_BUILD_VERSION command")
+                      platform = struct.unpack_from("<I", data, pos + 8)[0]
+                      if platform != PLATFORM_MACOS:
+                          raise SystemExit(
+                              f"{zip_name}: {name}: LC_BUILD_VERSION platform={platform} (expected PLATFORM_MACOS={PLATFORM_MACOS})"
+                          )
+                      has_macos_platform = True
+                  elif cmd == LC_VERSION_MIN_MACOSX:
+                      if cmdsize < 16:
+                          raise SystemExit(f"{zip_name}: {name}: truncated LC_VERSION_MIN_MACOSX command")
+                      has_macos_platform = True
+                  elif cmd in (LC_VERSION_MIN_IPHONEOS, LC_VERSION_MIN_TVOS, LC_VERSION_MIN_WATCHOS):
+                      raise SystemExit(f"{zip_name}: {name}: disallowed non-macOS LC_VERSION_MIN command 0x{cmd:x}")
+                  pos += cmdsize
+              if pos != end_cmds:
+                  raise SystemExit(f"{zip_name}: {name}: Mach-O sizeofcmds mismatch")
+              if not has_macos_platform:
+                  raise SystemExit(
+                      f"{zip_name}: {name}: missing macOS platform load command "
+                      "(LC_BUILD_VERSION PLATFORM_MACOS or LC_VERSION_MIN_MACOSX)"
+                  )
+
+          def validate_vault_macos_zip(zip_path: Path, want_version: str, want_sha: str) -> None:
+              with zip_path.open("rb") as fh:
+                  if fh.read(4) != b"PK\x03\x04":
+                      raise SystemExit(f"{zip_path.name}: missing ZIP local header magic")
+
+              seen_exact = set()
+              seen_lower = set()
+              regular_files = set()
+              bundle_dirs = set()
+
+              with zipfile.ZipFile(zip_path, "r") as zf:
+                  for info in zf.infolist():
+                      raw_name = info.filename
+                      if not raw_name or raw_name.startswith("/") or "\\" in raw_name:
+                          raise SystemExit(f"{zip_path.name}: unsafe ZIP entry path: {raw_name!r}")
+                      if any(ord(ch) <= 0x1F or ord(ch) == 0x7F for ch in raw_name):
+                          raise SystemExit(f"{zip_path.name}: control character in ZIP entry path: {raw_name!r}")
+                      is_dir = raw_name.endswith("/")
+                      norm = raw_name.rstrip("/")
+                      if not norm:
+                          raise SystemExit(f"{zip_path.name}: empty normalized ZIP entry path: {raw_name!r}")
+                      if norm in seen_exact:
+                          raise SystemExit(f"{zip_path.name}: duplicate ZIP entry: {norm}")
+                      seen_exact.add(norm)
+                      lower = norm.lower()
+                      if lower in seen_lower:
+                          raise SystemExit(f"{zip_path.name}: case-colliding ZIP entry: {norm}")
+                      seen_lower.add(lower)
+
+                      parts = norm.split("/")
+                      if parts[0] != "Vault.app" or any(p in ("", ".", "..") for p in parts):
+                          raise SystemExit(f"{zip_path.name}: entry outside Vault.app or invalid path component: {raw_name!r}")
+                      if len(parts) == 1 and not is_dir:
+                          raise SystemExit(f"{zip_path.name}: top-level Vault.app entry must be a directory: {raw_name!r}")
+
+                      rel_after_app = "/".join(parts[1:])
+                      rel_lower = rel_after_app.lower()
+                      if rel_lower == "contents/plugins" or rel_lower.startswith("contents/plugins/"):
+                          if parts[1:3] != ["Contents", "PlugIns"]:
+                              raise SystemExit(f"{zip_path.name}: disallowed Contents/PlugIns casing: {raw_name!r}")
+                          if len(parts) == 3:
+                              if not is_dir:
+                                  raise SystemExit(f"{zip_path.name}: Vault.app/Contents/PlugIns must be a directory: {raw_name!r}")
+                          elif "/".join(parts[:4]) not in ALLOWED_APPEX_DIRS:
+                              raise SystemExit(f"{zip_path.name}: disallowed entry under Vault.app/Contents/PlugIns: {raw_name!r}")
+                      if rel_lower == "contents/frameworks" or rel_lower.startswith("contents/frameworks/"):
+                          if norm != "Vault.app/Contents/Frameworks" and norm != "Vault.app/Contents/Frameworks/libvault_ssh_bridge.dylib":
+                              raise SystemExit(f"{zip_path.name}: disallowed entry under Vault.app/Contents/Frameworks: {raw_name!r}")
+                      if rel_lower == "contents/helpers" or rel_lower.startswith("contents/helpers/"):
+                          if norm != "Vault.app/Contents/Helpers" and norm != "Vault.app/Contents/Helpers/VaultChromeBridge":
+                              raise SystemExit(f"{zip_path.name}: disallowed entry under Vault.app/Contents/Helpers: {raw_name!r}")
+                      if rel_lower == "contents/macos" or rel_lower.startswith("contents/macos/"):
+                          if norm != "Vault.app/Contents/MacOS" and norm != "Vault.app/Contents/MacOS/Vault":
+                              raise SystemExit(f"{zip_path.name}: disallowed entry under Vault.app/Contents/MacOS: {raw_name!r}")
+                      if rel_lower == "contents/library/launchagents" or rel_lower.startswith("contents/library/launchagents/"):
+                          if norm != "Vault.app/Contents/Library/LaunchAgents" and norm != LAUNCH_AGENT_PATH:
+                              raise SystemExit(f"{zip_path.name}: disallowed entry under Vault.app/Contents/Library/LaunchAgents: {raw_name!r}")
+
+                      for idx, part in enumerate(parts):
+                          part_lower = part.lower()
+                          if part in ("__MACOSX", ".DS_Store") or part.startswith("._"):
+                              raise SystemExit(f"{zip_path.name}: disallowed metadata entry: {raw_name}")
+                          if part_lower == "_codesignature":
+                              raise SystemExit(f"{zip_path.name}: unsigned bundle contains _CodeSignature: {raw_name}")
+                          if part_lower.endswith(".mobileprovision") or part_lower.endswith(".provisionprofile"):
+                              raise SystemExit(f"{zip_path.name}: unsigned bundle contains provisioning profile: {raw_name}")
+                          if idx == 0:
+                              continue
+                          prefix = "/".join(parts[: idx + 1])
+                          is_leaf_file = (idx == len(parts) - 1) and not is_dir
+                          if part_lower.endswith(".appex"):
+                              if prefix not in ALLOWED_APPEX_DIRS or is_leaf_file:
+                                  raise SystemExit(f"{zip_path.name}: disallowed .appex bundle entry: {raw_name}")
+                          elif part_lower.endswith(".bundle"):
+                              if prefix not in ALLOWED_BUNDLE_DIRS or is_leaf_file:
+                                  raise SystemExit(f"{zip_path.name}: disallowed .bundle entry: {raw_name}")
+                              bundle_dirs.add(prefix)
+                          elif any(part_lower.endswith(sfx) for sfx in FORBIDDEN_BUNDLE_SUFFIXES):
+                              raise SystemExit(f"{zip_path.name}: disallowed nested bundle entry: {raw_name}")
+
+                      unix_mode = (info.external_attr >> 16) & 0xFFFF
+                      ifmt = stat.S_IFMT(unix_mode)
+                      perm = stat.S_IMODE(unix_mode)
+                      if stat.S_ISLNK(unix_mode):
+                          raise SystemExit(f"{zip_path.name}: symlink not permitted: {raw_name}")
+                      if is_dir:
+                          if ifmt != stat.S_IFDIR:
+                              raise SystemExit(f"{zip_path.name}: directory entry has non-S_IFDIR mode 0o{unix_mode:o}: {raw_name}")
+                          if (perm & 0o7022) != 0:
+                              raise SystemExit(f"{zip_path.name}: unsafe directory permissions 0o{perm:o}: {raw_name}")
+                          continue
+
+                      if ifmt != stat.S_IFREG:
+                          raise SystemExit(f"{zip_path.name}: file entry has non-S_IFREG mode 0o{unix_mode:o}: {raw_name}")
+                      regular_files.add(norm)
+
+                      if norm in APPROVED_MACHO:
+                          if perm != 0o755:
+                              raise SystemExit(f"{zip_path.name}: approved Mach-O {norm} must have mode 0o755, got 0o{perm:o}")
+                          expected_type = MH_DYLIB if norm in APPROVED_DYLIBS else MH_EXECUTE
+                          verify_macos_arm64_macho(norm, zf.read(info), expected_type)
+                      else:
+                          if (perm & 0o7133) != 0:
+                              raise SystemExit(f"{zip_path.name}: non-executable {norm} has unsafe permissions 0o{perm:o}")
+                          leaf_lower = parts[-1].lower()
+                          if leaf_lower.endswith(".js"):
+                              if norm not in ALLOWED_SAFARI_JS:
+                                  raise SystemExit(f"{zip_path.name}: disallowed .js file: {norm}")
+                          elif any(leaf_lower.endswith(sfx) for sfx in FORBIDDEN_SCRIPT_SUFFIXES):
+                              raise SystemExit(f"{zip_path.name}: disallowed script file: {norm}")
+                          if any(leaf_lower.endswith(sfx) for sfx in FORBIDDEN_NATIVE_SUFFIXES):
+                              raise SystemExit(f"{zip_path.name}: disallowed native binary suffix: {norm}")
+                          data = zf.read(info)
+                          if (
+                              is_macho_header(data)
+                              or data.startswith(b"\x7fELF")
+                              or data.startswith(b"!<arch>\n")
+                              or data.startswith(b"#!")
+                              or is_pe_header(data)
+                          ):
+                              raise SystemExit(f"{zip_path.name}: disallowed binary or script content in non-executable file: {norm}")
+
+                  missing_macho = sorted(APPROVED_MACHO - regular_files)
+                  if missing_macho:
+                      raise SystemExit(f"{zip_path.name}: missing required Mach-O binaries: {missing_macho}")
+
+                  if bundle_dirs != ALLOWED_BUNDLE_DIRS:
+                      raise SystemExit(
+                          f"{zip_path.name}: DesignKit bundle directory mismatch: got {sorted(bundle_dirs)}, expected {sorted(ALLOWED_BUNDLE_DIRS)}"
+                      )
+
+                  missing_js = sorted(ALLOWED_SAFARI_JS - regular_files)
+                  if missing_js:
+                      raise SystemExit(f"{zip_path.name}: missing required Safari JS files: {missing_js}")
+
+                  if ICON_PATH not in regular_files or len(zf.read(ICON_PATH)) == 0:
+                      raise SystemExit(f"{zip_path.name}: missing or empty required app icon: {ICON_PATH}")
+
+                  def load_xml_plist(path: str) -> tuple[str, dict]:
+                      if path not in regular_files:
+                          raise SystemExit(f"{zip_path.name}: missing required plist: {path}")
+                      raw = zf.read(path)
+                      try:
+                          text = raw.decode("utf-8")
+                      except UnicodeDecodeError as err:
+                          raise SystemExit(f"{zip_path.name}: {path}: must be UTF-8 XML1 plist: {err}") from err
+                      if "<plist" not in text or "</plist>" not in text:
+                          raise SystemExit(f"{zip_path.name}: {path}: must be an XML property list")
+                      obj = plistlib.loads(raw)
+                      if not isinstance(obj, dict):
+                          raise SystemExit(f"{zip_path.name}: {path}: expected plist dict")
+                      return text, obj
+
+                  _, host = load_xml_plist("Vault.app/Contents/Info.plist")
+                  host_bundle_version = host.get("CFBundleVersion")
+                  if not isinstance(host_bundle_version, str) or not re.fullmatch(r"[0-9]+", host_bundle_version):
+                      raise SystemExit(
+                          f"{zip_path.name}: Vault.app/Contents/Info.plist: CFBundleVersion must be numeric string, got {host_bundle_version!r}"
+                      )
+                  if (
+                      host.get("CFBundleIdentifier") != "com.nckrtl.vault.mac"
+                      or host.get("CFBundleExecutable") != "Vault"
+                      or host.get("CFBundlePackageType") != "APPL"
+                      or "NSExtension" in host
+                      or host.get("CFBundleDisplayName") != "Vault"
+                      or host.get("CFBundleName") != "Vault"
+                      or host.get("CFBundleIconFile") not in ("Vault", "Vault.icns")
+                      or host.get("CFBundleShortVersionString") != want_version
+                      or host.get("VaultCommit") != want_sha
+                      or host.get("VaultAppGroup") != EXPECTED_APP_GROUP
+                      or host.get("VaultKeychainGroup") != EXPECTED_KEYCHAIN_GROUP
+                      or host.get("VaultLegacyKeychainGroup") != EXPECTED_LEGACY_KEYCHAIN_GROUP
+                  ):
+                      raise SystemExit(f"{zip_path.name}: Vault.app/Contents/Info.plist metadata mismatch")
+                  for key in host:
+                      if key in ALLOWED_VAULT_INFO_KEYS:
+                          continue
+                      kl = key.lower()
+                      if (
+                          kl.startswith(("orbit", "annotator", "operator", "vault"))
+                          or any(tok in kl for tok in ("cef", "chromium", "bootstrap"))
+                      ):
+                          raise SystemExit(f"{zip_path.name}: Vault.app/Contents/Info.plist contains disallowed key {key!r}")
+
+                  _, autofill = load_xml_plist("Vault.app/Contents/PlugIns/VaultMacAutoFill.appex/Contents/Info.plist")
+                  autofill_ext = autofill.get("NSExtension") if isinstance(autofill.get("NSExtension"), dict) else {}
+                  if (
+                      autofill.get("CFBundleIdentifier") != "com.nckrtl.vault.mac.autofill"
+                      or autofill.get("CFBundleExecutable") != "VaultMacAutoFill"
+                      or autofill.get("CFBundlePackageType") != "XPC!"
+                      or autofill_ext.get("NSExtensionPointIdentifier") != "com.apple.authentication-services-credential-provider-ui"
+                      or autofill.get("CFBundleShortVersionString") != want_version
+                      or autofill.get("CFBundleVersion") != host_bundle_version
+                      or autofill.get("VaultKeychainGroup") != EXPECTED_KEYCHAIN_GROUP
+                  ):
+                      raise SystemExit(f"{zip_path.name}: PlugIns/VaultMacAutoFill.appex/Contents/Info.plist metadata mismatch")
+
+                  _, safari = load_xml_plist("Vault.app/Contents/PlugIns/VaultSafariMac.appex/Contents/Info.plist")
+                  safari_ext = safari.get("NSExtension") if isinstance(safari.get("NSExtension"), dict) else {}
+                  if (
+                      safari.get("CFBundleIdentifier") != "com.nckrtl.vault.mac.safari"
+                      or safari.get("CFBundleExecutable") != "VaultSafariMac"
+                      or safari.get("CFBundlePackageType") != "XPC!"
+                      or safari_ext.get("NSExtensionPointIdentifier") != "com.apple.Safari.web-extension"
+                      or safari.get("CFBundleShortVersionString") != want_version
+                      or safari.get("CFBundleVersion") != host_bundle_version
+                      or safari.get("VaultKeychainGroup") != EXPECTED_KEYCHAIN_GROUP
+                  ):
+                      raise SystemExit(f"{zip_path.name}: PlugIns/VaultSafariMac.appex/Contents/Info.plist metadata mismatch")
+
+                  launch_agent_text, launch_agent = load_xml_plist(LAUNCH_AGENT_PATH)
+                  if "<!--" in launch_agent_text:
+                      raise SystemExit(f"{zip_path.name}: {LAUNCH_AGENT_PATH}: XML comments are not permitted")
+                  if len(re.findall(r"<key>", launch_agent_text)) != 5 or re.search(r"<key[\s/]", launch_agent_text):
+                      raise SystemExit(f"{zip_path.name}: {LAUNCH_AGENT_PATH}: must declare strictly 5 <key> elements")
+                  expected_launch_agent = {
+                      "Label": EXPECTED_CONNECTED_SERVICE,
+                      "BundleProgram": "Contents/MacOS/Vault",
+                      "ProgramArguments": ["Vault", "--connected-apps-agent"],
+                      "MachServices": {EXPECTED_CONNECTED_SERVICE: True},
+                  }
+                  if launch_agent != expected_launch_agent or launch_agent["MachServices"][EXPECTED_CONNECTED_SERVICE] is not True:
+                      raise SystemExit(f"{zip_path.name}: {LAUNCH_AGENT_PATH}: unexpected Connected Apps LaunchAgent plist")
+
+          zip_path = Path("verified") / zip_name
+          sha_path = Path("verified") / sha_name
+          zip_digest = sha256_file(zip_path)
+          sha_file_digest = sha256_file(sha_path)
+
+          expected_sha_text = f"{zip_digest}  {zip_name}\n"
+          if sha_path.read_text(encoding="utf-8") != expected_sha_text:
+              raise SystemExit(f"{sha_name}: contents did not match exact '{expected_sha_text.strip()}'")
+
+          verify_attestation(zip_name, zip_digest)
+          verify_attestation(sha_name, sha_file_digest)
+          validate_vault_macos_zip(zip_path, version, sha)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"zip_name={zip_name}\n")
+              out.write(f"zip_sha256={zip_digest}\n")
+              out.write(f"zip_bytes={zip_path.stat().st_size}\n")
+              out.write(f"sha256_name={sha_name}\n")
+              out.write(f"sha256_file_sha256={sha_file_digest}\n")
+              out.write(f"sha256_bytes={sha_path.stat().st_size}\n")
+          PY
+
+      - name: Upload verified Vault signing input
+        id: upload_verified
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-signing-verified-vault-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified/
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
+
+      - name: Confirm verified Vault artifact record
+        id: confirm_artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: apple-signing-verified-vault-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.upload_verified.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_verified.outputs.artifact-digest }}
+          ZIP_NAME: ${{ steps.verify.outputs.zip_name }}
+          ZIP_SHA256: ${{ steps.verify.outputs.zip_sha256 }}
+          ZIP_BYTES: ${{ steps.verify.outputs.zip_bytes }}
+          SHA256_NAME: ${{ steps.verify.outputs.sha256_name }}
+          SHA256_FILE_SHA256: ${{ steps.verify.outputs.sha256_file_sha256 }}
+          SHA256_BYTES: ${{ steps.verify.outputs.sha256_bytes }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]] || { echo "::error::missing numeric artifact-id"; exit 1; }
+          [[ "$ARTIFACT_DIGEST" =~ ^(sha256:)?[0-9a-f]{64}$ ]] || { echo "::error::missing sha256 artifact-digest: $ARTIFACT_DIGEST"; exit 1; }
+          ARTIFACT_DIGEST="sha256:${ARTIFACT_DIGEST#sha256:}"
+          python3 -I - <<'PY'
+          import json, os, re, subprocess
+
+          artifact_id = int(os.environ["ARTIFACT_ID"])
+          artifact_name = os.environ["ARTIFACT_NAME"]
+          artifact_digest = os.environ["ARTIFACT_DIGEST"]
+          run_id = int(os.environ["GITHUB_RUN_ID"])
+          sha = os.environ["GITHUB_SHA"]
+
+          backoff_seconds = ("0.5", "1", "2", "4", "8")
+          max_attempts = len(backoff_seconds) + 1
+          retry_idx = 0
+
+          def pause_for_visibility(reason: str) -> None:
+              global retry_idx
+              if retry_idx >= len(backoff_seconds):
+                  raise SystemExit(f"{reason} after {max_attempts} attempts")
+              delay = backoff_seconds[retry_idx]
+              retry_idx += 1
+              print(f"::notice::{reason} (attempt {retry_idx}/{max_attempts}); retrying in {delay}s")
+              subprocess.run(["sleep", delay], check=True)
+
+          # Confirm artifact metadata by ID; retry ONLY transient read-after-upload HTTP 404.
+          while True:
+              proc = subprocess.run(
+                  ["gh", "api", "-i", f"repos/hardimpactdev/vault/actions/artifacts/{artifact_id}"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              first_line = (proc.stdout.splitlines() or [""])[0]
+              status_match = re.match(r"^HTTP/[0-9.]+ ([0-9]{3})\b", first_line)
+              status = int(status_match.group(1)) if status_match else None
+              if proc.returncode != 0 and status == 404:
+                  pause_for_visibility(
+                      f"Artifact {artifact_id} ({artifact_name}) metadata transiently returned HTTP 404"
+                  )
+                  continue
+              if proc.returncode != 0 or status != 200:
+                  raise SystemExit(
+                      f"Failed to read artifact {artifact_id} metadata (exit={proc.returncode}, http={status}): "
+                      f"{proc.stderr.strip() or first_line}"
+                  )
+              sep = "\r\n\r\n" if "\r\n\r\n" in proc.stdout else "\n\n"
+              if sep not in proc.stdout:
+                  raise SystemExit(f"Malformed gh api response for artifact {artifact_id}: missing header/body separator")
+              body = proc.stdout.split(sep, 1)[1]
+              try:
+                  item = json.loads(body)
+              except json.JSONDecodeError as err:
+                  raise SystemExit(f"Malformed artifact {artifact_id} metadata JSON: {err}") from err
+              if not isinstance(item, dict):
+                  raise SystemExit(f"Malformed artifact {artifact_id} metadata JSON: expected object")
+              wr = item.get("workflow_run")
+              if (
+                  not isinstance(wr, dict)
+                  or item.get("id") != artifact_id
+                  or item.get("name") != artifact_name
+                  or item.get("expired") is not False
+                  or item.get("digest") != artifact_digest
+                  or wr.get("id") != run_id
+                  or wr.get("head_sha") != sha
+                  or wr.get("head_branch") != "main"
+              ):
+                  raise SystemExit(f"Verified artifact record mismatch: {item}")
+              break
+
+          # Confirm unique artifact visibility in the run's artifact list; retry ONLY transient
+          # read-after-upload absence or HTTP 404 (mismatches/duplicates fail immediately).
+          while True:
+              proc = subprocess.run(
+                  [
+                      "gh",
+                      "api",
+                      "--paginate",
+                      f"repos/hardimpactdev/vault/actions/runs/{run_id}/artifacts?per_page=100",
+                      "--slurp",
+                  ],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  if "(HTTP 404)" in proc.stderr:
+                      pause_for_visibility(
+                          f"Run {run_id} artifacts list transiently returned HTTP 404 for {artifact_name}"
+                      )
+                      continue
+                  raise SystemExit(
+                      f"Failed to list run {run_id} artifacts (exit={proc.returncode}): {proc.stderr.strip()}"
+                  )
+              try:
+                  pages = json.loads(proc.stdout)
+              except json.JSONDecodeError as err:
+                  raise SystemExit(f"Malformed run {run_id} artifacts JSON: {err}") from err
+              if not isinstance(pages, list) or not all(
+                  isinstance(page, dict) and isinstance(page.get("artifacts"), list) for page in pages
+              ):
+                  raise SystemExit(f"Malformed run {run_id} artifacts JSON: expected list of artifact pages")
+              matches = [
+                  a for page in pages for a in page["artifacts"]
+                  if isinstance(a, dict) and a.get("name") == artifact_name
+              ]
+              if not matches:
+                  pause_for_visibility(
+                      f"Verified artifact {artifact_name} (id={artifact_id}) not yet visible in run {run_id} artifacts list"
+                  )
+                  continue
+              if (
+                  len(matches) != 1
+                  or matches[0].get("expired") is not False
+                  or matches[0].get("id") != artifact_id
+                  or matches[0].get("digest") != artifact_digest
+              ):
+                  raise SystemExit(f"Expected unique verified artifact {artifact_name} id={artifact_id}, got {matches}")
+              break
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"artifact_name={artifact_name}\n")
+              out.write(f"artifact_id={artifact_id}\n")
+              out.write(f"artifact_digest={artifact_digest}\n")
+          PY
+          {
+            echo "### Verified Vault macOS Signing Input"
+            echo "- Target: \`vault-darwin-arm64\`"
             echo "- Artifact: \`$ARTIFACT_NAME\` (id \`$ARTIFACT_ID\`, digest \`$ARTIFACT_DIGEST\`)"
             echo "- ZIP: \`$ZIP_NAME\` ($ZIP_BYTES bytes, sha256 \`$ZIP_SHA256\`)"
             echo "- Checksum: \`$SHA256_NAME\` ($SHA256_BYTES bytes, sha256 \`$SHA256_FILE_SHA256\`)"
