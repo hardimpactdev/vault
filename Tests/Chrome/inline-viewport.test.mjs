@@ -365,6 +365,16 @@ function step1Page({safari = false, button = {}, form: formValues = {}, extra = 
   const form = {style, action: "https://example.com/session", method: "post", parentElement: root, ...formValues,
     getAttribute(name) { return this[name] ?? null; }, querySelectorAll: selector => find(selector).filter(el => el.form === form), contains: el => el.form === form, getRootNode: () => shadow ? shadowRoot : document, addEventListener: abortable(new Map(), "form"),
     get elements() { return [...inputs, ...buttons].filter(el => el.form === form); }};
+  // A script's change of the method is recorded, whatever it sets it to after that.
+  const observers = new Set(); let method = form.method;
+  Object.defineProperty(form, "method", {get: () => method, set(value) {
+    for (const seen of observers) seen.records.push({oldValue: method ?? null}); method = value; }});
+  class Observer {
+    records = [];
+    observe(target, options) { if (target === form && options.attributeFilter?.join() === "method" && options.attributeOldValue) observers.add(this); }
+    takeRecords() { return this.records.splice(0); }
+    disconnect() { observers.delete(this); }
+  }
   const input = field({type: "email", autocomplete: "username", name: "email"});
   const next = node({tag: "button", type: "submit", textContent: "Next", form: outside ? null : form, ...button});
   const inputs = [input, ...extra.map(field)], buttons = [next];
@@ -385,7 +395,7 @@ function step1Page({safari = false, button = {}, form: formValues = {}, extra = 
     ...(safari ? {__vaultSafariDocument: "public-document"} : {}),
     chrome: {runtime: {id: "test", getManifest: () => ({version: "fixture"}), getURL: p => `chrome-extension://test/${p}`,
       async sendMessage(message) { requests.push(message); return {}; }, onMessage: {addListener() {}, removeListener() {}}}},
-    MutationObserver: class {observe() {} disconnect() {}}, addEventListener: abortable(windowEvents, "window"), removeEventListener: name => windowEvents.delete(name),
+    MutationObserver: Observer, addEventListener: abortable(windowEvents, "window"), removeEventListener: name => windowEvents.delete(name),
     AbortController, navigation: {currentEntry: {}, addEventListener: abortable(windowEvents, "window")},
     setTimeout(fn, ms) { if (ms === 50) ms = 1; if (ms === 10000) { timers.push(fn); return -timers.length; } return setTimeout(fn, ms); },
     clearTimeout(id) { if (id < 0) timers[-id - 1] = null; else clearTimeout(id); }, setInterval: () => 0, clearInterval() {}};
@@ -881,15 +891,52 @@ test("the last handler decides how a form is sent, and only a proven POST counts
     assert.deepEqual(await linger(p), sent, `silent, ${target}`); p.scope.__vaultInline.dispose();
   }
 });
-test("the address of a blank frame that has loaded shows how a script sent the form there", async () => {
-  const cases = [["https://example.com/session", "post", ["ann@example.com"]], ["https://example.com/session", undefined, ["ann@example.com"]], ["https://example.com/session?email=ann%40example.com", "post", []],
-    ["https://example.com/session?email=ann%40example.com", undefined, []], ["https://example.com/session?login=x", "post", null], ["about:blank", "post", null], ["about:blank", undefined, []]];
-  await Promise.all(cases.map(async ([address, method, sent]) => {
-    const p = step1Page({form: {method, target: "sink"}, frames: [{name: "sink", blank: true}]}); p.type("ann@example.com"); p.children.sink.location.href = "about:blank";
-    p.on.submit = event => { event.preventDefault(); showStep2(p); p.children.sink.location.href = address; }; p.enter();
+test("how a script sent a form to a blank frame shows in the form's own history, and in the address only where that helps", async () => {
+  const site = "https://example.com", query = "/session?email=ann%40example.com", blank = "about:blank", ann = ["ann@example.com"];
+  // [address after loading, method, what the script does to it, recorded; null: only when the user goes on]
+  const cases = [
+    // POST all the time: whatever a redirect makes of the address, and before anything has loaded.
+    [site + "/session", "post", [], ann], [site + "/done", "post", [], ann], [site + "/done?ok=1", "post", [], ann], [blank, "post", [], ann], ["https://other.example/", "post", [], ann],
+    // Never a POST. A redirect takes the query away, also back to the action itself.
+    [site + query, undefined, [], []], [site + "/session", undefined, [], []], [site + "/done", undefined, [], []], [blank, undefined, [], []], [site + "/session", "bogus", [], []],
+    // GET for a moment, then POST again.
+    [site + query, "post", ["get", "post"], []], [site + "/session", "post", ["get", "post"], []], [site + "/done", "post", ["get", "post"], []], [blank, "post", ["get", "post"], []], [site + "/done", undefined, ["post", undefined, "post"], []],
+    // Made a POST, before or after it was sent.
+    [site + query, undefined, ["post"], []], [site + "/session", undefined, ["post"], ann], [site + "/done", undefined, ["post"], ann], [site + "/done?ok=1", undefined, ["post"], null], [blank, undefined, ["post"], null],
+    // The action's own query is no sign of a GET.
+    [site + "/session?step=1", undefined, ["post"], ann, site + "/session?step=1"], [site + "/session?step=1", undefined, [], [], site + "/session?step=1"],
+  ];
+  await Promise.all(cases.map(async ([address, method, changes, sent, action = site + "/session"]) => {
+    const p = step1Page({form: {method, action, target: "sink"}, frames: [{name: "sink", blank: true}]}), name = `${address}, ${method}, ${changes}`; p.type("ann@example.com"); p.children.sink.location.href = blank;
+    p.on.submit = event => { event.preventDefault(); for (const change of changes) p.form.method = change; showStep2(p); p.children.sink.location.href = address; }; p.enter();
     for (let i = 0; i < 4; i++) { p.inspect(); await pause(); }
-    assert.deepEqual(p.sent(), sent ?? [], `${address}, ${method}`);
-    // Without an answer it counts when the user goes on.
-    p.dispatch("keydown", p.next, {key: "a"}); assert.deepEqual(p.sent(), sent ?? ["ann@example.com"], `${address}, ${method}, over`); p.scope.__vaultInline.dispose();
+    assert.deepEqual(p.sent(), sent ?? [], name); goOn(p); assert.deepEqual(p.sent(), sent ?? ann, `${name}, over`); p.scope.__vaultInline.dispose();
   }));
+});
+for (const safari of [false, true]) test(`step 1 is recorded before the first request of step 2, wherever that appears (${safari ? "Safari" : "Chrome"})`, async () => {
+  const other = {defaultView: {getComputedStyle: el => el.style}, elementFromPoint: () => null}, ann = ["ann@example.com"];
+  // [form, frames, where the password is and whether the username stays, method, recorded]
+  const cases = [];
+  for (const method of ["post", undefined]) {
+    cases.push([`into a blank frame, ${method}`, {form: {method, target: "sink"}, frames: [{name: "sink", blank: true}]}, {}, "hidden", method ? ann : []]);
+    cases.push([`password in another frame, ${method}`, {form: {method}}, {ownerDocument: other}, "removed", ann]);
+    cases.push([`password in another frame, username hidden, ${method}`, {form: {method}}, {ownerDocument: other}, "hidden", ann]);
+    cases.push([`password in another frame, username stays, ${method}`, {form: {method}}, {ownerDocument: other}, "stays", []]);
+    cases.push([`password that is still opening, ${method}`, {form: {method}}, {parentElement: {tagName: "DIV", style: {display: "block", visibility: "visible", opacity: "1", overflowX: "hidden", overflowY: "hidden"}, getBoundingClientRect: () => ({left: 0, top: 0, right: 400, bottom: 0}), querySelectorAll: () => [], parentElement: null}}, "removed", ann]);
+  }
+  await Promise.all(cases.flatMap(([name, options, where, username, sent]) => [false, true].map(async later => {
+    const p = step1Page({...options, safari}); p.type("ann@example.com");
+    const show = () => {
+      if (username === "removed") p.input.isConnected = false; else if (username === "hidden") p.input.style = {...p.input.style, display: "none"};
+      const password = p.field({type: "password", autocomplete: "current-password", ...where}); p.inputs.push(password);
+      if (p.children.sink) p.children.sink.location.href = "https://example.com/done"; // After a redirect.
+      p.scope.document.activeElement = password; p.dispatch("focusin", password);
+    };
+    p.on.submit = event => { event.preventDefault(); if (later) setTimeout(show, 0); else show(); }; p.enter();
+    for (let i = 0; i < 4; i++) { await pause(); p.inspect(); }
+    await pause(); assert.deepEqual(p.sent(), sent, `${name}, later=${later}`);
+    const actions = p.requests.filter(r => r.action === "remember-step1-username" || r.action === "automatic-login" || (r.action === "open-inline" && r.field === "password")).map(r => r.action);
+    assert.ok(actions.length > sent.length, `${name}: step 2 opens`); assert.equal(actions.indexOf("remember-step1-username"), sent.length ? 0 : -1, `${name}, later=${later}`);
+    p.scope.__vaultInline.dispose();
+  })));
 });

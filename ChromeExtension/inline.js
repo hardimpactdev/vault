@@ -128,7 +128,10 @@
     }
   }
   async function show(el, feedback, saveToken) {
-    if (step1) await step1Decided();
+    if (step1) {
+      if (el && kind(el) && classify(el) !== "username") step1.opening = el;
+      await step1Decided();
+    }
     const mode = saveToken ? "save" : kind(el);
     if (disposed || document.visibilityState !== "visible" || !mode || (anchor === el && !feedback && !saveToken)) return;
     if (mode === "card" && cardGesture !== el) return;
@@ -201,8 +204,13 @@
     discardStep1();
     if (!typed) return;
     const {el, value, username, roots} = typed, win = el.ownerDocument?.defaultView ?? globalThis;
-    step1 = {el, value, username, roots, form: el.form, win, url: win.location.href, watched: new Set(), listening: new AbortController(), ...how};
-    const {signal} = step1.listening;
+    step1 = {el, value, username, roots, form: el.form, win, url: win.location.href, watched: new Set(), listening: new AbortController(), methods: [], ...how};
+    const {signal} = step1.listening, {methods, form} = step1;
+    if (form) {
+      const seen = step1.methodObserver = new MutationObserver(records => methods.push(...records.map(record => record.oldValue)));
+      seen.observe(form, {attributes: true, attributeFilter: ["method"], attributeOldValue: true});
+      signal.addEventListener("abort", () => seen.disconnect());
+    }
     step1Timer = setTimeout(endStep1, step1Window);
     // Every window that can report a navigation. A blank frame has no entry and reports none.
     for (const source of sameOriginWindows(roots)) {
@@ -219,12 +227,14 @@
   }
   // Whether the username's page moved on: "asks" for a password or code, or the username is
   // "gone". It showed no secret field when this began. What another frame shows says nothing
-  // while the username is still there.
-  function step1Passed({el, value}) {
-    const fields = detector();
-    if (fields.allInputs.some(other => other.ownerDocument === el.ownerDocument && secretField(other))) return "asks";
+  // while the username is still there, and is step 2 once it is gone. A field that has the
+  // focus counts although it is still opening.
+  function step1Passed({el, value, opening}) {
+    const fields = detector(), asked = fields.allInputs.filter(other => secretField(other) || (other === opening && focusedInput() === other));
+    if (asked.some(other => other.ownerDocument === el.ownerDocument)) return "asks";
     // A redraw can replace the field with a copy of itself; that is still step 1.
-    return (!el.isConnected || !visible(el, true)) && !fields.usernames.some(other => other !== el && other.value === value) ? "gone" : null;
+    if ((el.isConnected && visible(el, true)) || fields.usernames.some(other => other !== el && other.value === value)) return null;
+    return asked.length ? "asks" : "gone";
   }
   // The windows of this page's own origin: this one, and its frames, hidden ones too.
   function sameOriginWindows(roots) {
@@ -315,23 +325,28 @@
     // Nothing will confirm it, so the event has to have shown a POST as it left the page.
     return submit.left === "get" ? "get" : submit.left === "post" ? "posted" : "post";
   }
-  // What a script did with a form that is aimed at a window without navigation events, such as
-  // a blank frame. Once that has loaded, its address tells "get" from "post". Until then, and
-  // for a window Vault cannot reach, it is "unknown". Null for a form that goes elsewhere.
+  // The form's methods since the attempt began, oldest first. A script that restores a method
+  // cannot undo that.
+  function methodsSince({form, methods, methodObserver}) {
+    methods.push(...(methodObserver?.takeRecords() ?? []).map(record => record.oldValue));
+    return [...methods, globalThis.__vaultFormPolicy.formAttribute(form, "method")].map(method => String(method).trim().toLowerCase() === "post");
+  }
+  // How a script can have sent a form that is aimed at a window without navigation events, such
+  // as a blank frame: "get", "post", or "unknown". Null for a form that goes elsewhere.
   function sentOutOfSight(current) {
     const {form, win, submit, watched} = current, target = form && targetWindow(current, form);
     if (!form || target === win || watched.has(target)) return null;
-    let href;
-    try { href = target.location.href; } catch { return "unknown"; }
-    if (!/^https:/.test(href)) return "unknown";
-    const {destination} = globalThis.__vaultFormPolicy, plain = url => new URL(url, location.href).href.replace(/#.*$/, "");
-    if (plain(href) === plain(destination(form, submit?.submitter).action)) return "post";
-    return sentByGet(current, {destination: {url: href}}) ? "get" : "unknown";
-  }
-  // Where nothing shows how a form was sent, one without `method=post` counts as a GET.
-  function hiddenGet(current) {
-    const sent = sentOutOfSight(current);
-    return sent === "get" || (sent === "unknown" && !globalThis.__vaultFormPolicy.safeSubmission(current.form, current.submit?.submitter));
+    const {destination, safeSubmission} = globalThis.__vaultFormPolicy, posts = methodsSince(current);
+    let href = "";
+    try { href = target.location.href; } catch { /* Not reachable. */ }
+    const loaded = /^https:/.test(href);
+    if (loaded && sentByGet(current, {destination: {url: href}})) return "get";
+    // A redirect takes the query of a GET away, so the final address alone never proves a POST.
+    if (!safeSubmission(form, submit?.submitter) || (posts.includes(true) && posts.lastIndexOf(false) > posts.indexOf(true))) return "get";
+    if (!posts.includes(false)) return "post";
+    // A script made it a POST, before or after it sent the form.
+    const to = loaded ? new URL(href) : null, action = new URL(destination(form, submit?.submitter).action, location.href);
+    return to && (!to.search || to.href.replace(/#.*$/, "") === action.href.replace(/#.*$/, "")) ? "post" : "unknown";
   }
   // A handler can show step 2, and focus it or announce a new route, before it is known what
   // becomes of step 1. Opening and filling step 2 wait until it is.
@@ -352,17 +367,18 @@
     if (move) {
       step1.move = null;
       const moved = step1Moved(step1, move);
-      if (moved !== null) return moved && !hiddenGet(step1) ? sendStep1() : discardStep1();
+      if (moved !== null) return moved && sentOutOfSight(step1) !== "get" ? sendStep1() : discardStep1();
     }
     // While the browser sends the form, its navigation decides, not what the page shows meanwhile.
     const passed = native || leaving ? null : step1Passed(step1);
     if (!passed) return;
-    if (hiddenGet(step1)) return discardStep1();
+    const sent = sentOutOfSight(step1);
+    if (sent === "get") return discardStep1();
     if (step1.over) return sendStep1();
     // A script can hide the username while it is busy, and send the form by GET after that. So
     // that it is gone counts when the page asks for more, or when it is over. The same goes for
     // a form that a script may just have sent to where Vault cannot see how.
-    if (passed === "gone" || sentOutOfSight(step1) === "unknown") return;
+    if (passed === "gone" || sent === "unknown") return;
     if (step1.paused) return sendStep1();
     // A script can send the form and show step 2 in one go. The browser reports that navigation
     // a task later, so give it the time before the page's word counts.

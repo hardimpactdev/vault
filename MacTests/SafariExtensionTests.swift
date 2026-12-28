@@ -234,6 +234,48 @@ import WebKit
         try await until("pick", picked)
     }
 
+    /// The first password list of step 2 knows the account, wherever the page shows its password.
+    func testTheFirstListOfStep2KnowsTheSubmittedAccount() async throws {
+        let vault = isolatedVaultSession(); defer { vault.lock() }
+        let browser = try await browser(vault); defer { browser.close() }
+        let tab = browser.open(), secret = "<input type=password autocomplete=current-password style=width:200px;height:30px>"
+        let start = "const f = document.querySelector('form'), i = f.elements.email, other = document.querySelector('[name=other]');"
+        let cover = "i.style.display = 'none'; i.insertAdjacentHTML('afterend', '\(secret)'); i.nextElementSibling.focus();"
+        let beyond = "i.remove(); other.contentDocument.body.innerHTML = '\(secret)'; other.contentDocument.querySelector('input').focus();"
+        let cases: [(name: String, attributes: String, script: String, recorded: Bool)] = [
+            ("POST into a blank frame, password at once", "method=post action=/session target=sink", "f.addEventListener('submit', e => { e.preventDefault(); f.submit(); \(cover) })", true),
+            ("the same without a method", "action=/session target=sink", "f.addEventListener('submit', e => { e.preventDefault(); f.submit(); \(cover) })", false),
+            ("the same by GET, method restored", "method=post action=/session target=sink", "f.addEventListener('submit', e => { e.preventDefault(); f.method = 'get'; f.submit(); f.method = 'post'; \(cover) })", false),
+            ("password in another frame", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); \(beyond) })", true),
+            ("password in another frame, later", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); setTimeout(() => { \(beyond) }, 200) })", true),
+        ]
+        for (index, one) in cases.enumerated() { for earlier in [false, true] {
+            // Leaving the site ends the case before. Then without and with an earlier account of
+            // this site, which must not be used in place of the submitted one.
+            try await visit(tab, "https://b.example/between", "<!doctype html><title>between</title>")
+            if earlier {
+                try await visit(tab, Self.site + "/earlier-\(index)", login("document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => { e.target.innerHTML = '<input type=password>' }, 100))"))
+                let count = browser.log.count
+                try await type("public3", in: tab)
+                try await until("earlier name") { browser.log.dropFirst(count).contains { $0.request.username == "public3" && $0.response.status == "remembered" } }
+            }
+            let before = browser.log.count
+            try await visit(tab, Self.site + "/case-\(index)-\(earlier)", "<!doctype html><title>login</title><iframe name=sink hidden></iframe><iframe name=other width=260 height=60></iframe><form \(one.attributes)>\(Self.user)<button>Next</button></form><script>\(start)\(one.script)</script>")
+            try await type("public1", in: tab)
+            func lists() -> [SafariFillResponse] { browser.log.dropFirst(before).filter { $0.request.action == "list" && $0.request.field == "password" && $0.request.url.contains("/case-") }.map(\.response) }
+            try await until(one.name) { !lists().isEmpty }
+            try await Task.sleep(for: .milliseconds(300))
+            let names = browser.log.dropFirst(before).filter { $0.request.action == "remember-username" && $0.request.username != nil }
+            XCTAssertEqual(names.map(\.request.username), one.recorded ? ["public1"] : [], one.name)
+            if one.recorded {
+                XCTAssertTrue(lists().allSatisfy { $0.narrowed == true && $0.suggestions?.map(\.username) == ["public1"] }, "\(one.name), \(earlier)")
+                let remembered = try XCTUnwrap(browser.log.dropFirst(before).firstIndex { $0.request.username == "public1" })
+                let asked = try XCTUnwrap(browser.log.dropFirst(before).firstIndex { ["continue", "list"].contains($0.request.action) && $0.request.field != "username" && $0.request.url.contains("/case-") })
+                XCTAssertLessThan(remembered, asked, one.name)
+            } else if !earlier { XCTAssertTrue(lists().allSatisfy { $0.narrowed == false && $0.suggestions?.count == 3 }, one.name) }
+        } }
+    }
+
     /// A new login replaces the one before it, also when its name never reaches Vault.
     func testAFailedReplacementNeverLeavesTheEarlierAccount() async throws {
         let vault = isolatedVaultSession(); defer { vault.lock() }

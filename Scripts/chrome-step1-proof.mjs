@@ -20,6 +20,8 @@ const late = method => `addEventListener("submit", e => { e.target.method = "${m
 const shadow = (attributes, inner) => `<x-login><template shadowrootmode="open">${form(attributes, inner)}</template></x-login>`;
 // Shows and focuses a password field while the username stays in the form, hidden.
 const cover = `i.style.display = "none"; i.insertAdjacentHTML("afterend", '<input type="password">'); i.nextElementSibling.focus();`;
+const scripted = then => `f.addEventListener("submit", e => { e.preventDefault(); ${then} });`, onload = `document.querySelector("iframe").onload = () => { ${cover} };`;
+const beyond = then => `${then} side.contentDocument.body.innerHTML = '<input type="password" autocomplete="current-password" style="width:150px;height:30px">'; side.contentDocument.querySelector("input").focus();`;
 const framed = (attributes, address = "") => `<iframe width="500" height="200" ${address} data-form='${form(attributes)}'></iframe>`, page = `src="/frame"`;
 const sink = (address = "") => `<iframe name="sink" ${address} hidden></iframe>`, side = `<iframe name="side" src="/frame" width="200" height="60"></iframe>`;
 const agree = `<label><input type="checkbox" name="agree" required>I agree</label>`;
@@ -145,6 +147,19 @@ export const cases = [
   ["1px password", beside(`<input type="password" tabindex="-1" style="position:absolute;width:1px;height:1px;padding:0;border:0">`), "", "enter", "", true],
   ["password outside the page", beside(`<input type="password" tabindex="-1" style="position:absolute;left:-9999px">`), "", "enter", "", true],
   ["password in a collapsed section, which opens", beside(`<div style="height:0;overflow:hidden"><input type="password" disabled></div>`), handled(`document.querySelector("div").style.height = "auto";`), "enter", "", true],
+  // F12: the first list of step 2 has to know the account. /redirect answers with 303 to /done.
+  ["POST into a blank frame, redirected, password when it has loaded", sink() + form(`method="post" action="/redirect" target="sink"`), onload, "enter", "", true],
+  ["redirected, no method", sink() + form(`action="/redirect" target="sink"`), onload, "enter", "", false],
+  ["redirected, no method, sent by a script", sink() + form(`action="/redirect" target="sink"`), onload + scripted("f.submit();"), "enter", "", false],
+  ["redirected, POST sent by a script", sink() + form(`method="post" action="/redirect" target="sink"`), onload + scripted("f.submit();"), "enter", "", true],
+  ["redirected, GET with the method restored at once", sink() + form(`method="post" action="/redirect" target="sink"`), onload + scripted(`f.method = "get"; f.submit(); f.method = "post";`), "enter", "", false],
+  ["redirected, no method, back to the action without its query", sink() + form(`action="/strip" target="sink"`), onload + scripted("f.submit();"), "enter", "", false],
+  ["POST by a script into a blank frame, password at once", sink() + form(`method="post" action="/redirect" target="sink"`), scripted(`f.submit(); ${cover}`), "enter", "", true],
+  ["handled POST, username gone, password in another frame", side + form(post), scripted(beyond("i.remove();")), "enter", "", true],
+  ["handled POST, username gone later, password in another frame", side + form(post), handled(beyond("f.remove();")), "enter", "", true],
+  ["handled without a method, username gone, password in another frame", side + form(""), handled(beyond("f.remove();")), "enter", "", true],
+  ["handled POST, username stays, password in another frame", side + form(post), handled(beyond("")), "enter", "", false],
+  ["handled POST, password in a section that is still opening", form(post), handled(`i.remove(); f.insertAdjacentHTML("beforeend", '<div style="height:0;overflow:hidden;transition:height 1s"><input type="password" autocomplete="current-password"></div>'); f.querySelector("div input").focus(); f.querySelector("div").style.height = "40px";`), "enter", "", true],
   // F7: a form in an open shadow root. Its submit event loses its target after dispatch.
   ["shadow root, native POST", shadow(post), "", "enter", "", true],
   ["shadow root, native POST, press, page hides its form when it unloads", shadow(post), spinner, "click", "", true],
@@ -152,7 +167,7 @@ export const cases = [
   ["shadow root, no method", shadow(`action="/session"`), "", "click", "", false],
   ["shadow root, cancelled submit, Reload", shadow(post), handled(""), "enter", "reload", false],
   ["shadow root, handled submit, step 2", shadow(post), handled("step2();"), "enter", "", true],
-].map(([name, html, js, act, then, recorded]) => ({name, act, then, recorded, page: `<!doctype html><title>login</title><style>input,button{height:30px}</style>${html}<script>
+].map(([name, html, js, act, then, recorded]) => ({name, act, then, recorded, lists: /password (when|at once|in another frame|in a section that is still)|^redirected/.test(name) && !name.startsWith("consumed"), page: `<!doctype html><title>login</title><style>input,button{height:30px}</style>${html}<script>
 let i, f, b;
 const step2 = () => { i.insertAdjacentHTML("afterend", '<input type="password" autocomplete="current-password">'); i.remove(); };
 // A frame with an address has to load before it can hold the form; a blank one is ready at once.
@@ -175,6 +190,7 @@ fs.writeFileSync(path.join(extension, "manifest.json"), JSON.stringify(manifest)
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=a.example", "-days", "1", "-keyout", `${work}/key.pem`, "-out", `${work}/cert.pem`], {stdio: "ignore"});
 const serve = (req, res) => {
   req.resume(); const [, kind, index] = new URL(req.url, "https://a.example").pathname.split("/");
+  if (kind === "redirect" || (kind === "strip" && req.url.includes("?"))) { res.writeHead(303, {location: kind === "strip" ? "/strip" : "/done"}); return res.end(); }
   res.writeHead(200, {"content-type": "text/html; charset=utf-8"});
   res.end(kind === "login" ? cases[index].page : kind === "step2" ? `<!doctype html><title>step 2</title><form method="post">${'<input type="password" autocomplete="current-password" autofocus style="width:300px;height:30px">'}</form>` :
     "<!doctype html><title>other</title><p>Public page");
@@ -252,6 +268,8 @@ async function open(address) {
     }};
   await page.visit("https://a.example/start"); await page.visit(address); return page;
 }
+const passwordLists = url => fs.readFileSync(requests, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+  .filter(one => one.mode === "list-login" && one.field === "password" && one.url === url);
 let failed = 0;
 const report = (ok, name, detail = "") => { if (!ok) failed++; console.log(ok ? "PASS" : "FAIL", name, detail); };
 try {
@@ -264,9 +282,13 @@ try {
     const typed = await evaluate("i.value", page.session);
     await page.submit(one.act);
     if (one.recorded) await arrives(text); else await sleep(1500);
+    if (one.lists) for (let i = 0; i < 30 && !passwordLists(`https://a.example/login/${index}`).length; i++) await sleep(100);
     if (one.then === "load") await page.visit("https://a.example/password"); else if (one.then) await page[one.then]();
     const names = Object.values(await stored("vault-step1-username:")).map(value => value.username), found = names.filter(name => name === text).length;
-    report(typed === text && found === Number(one.recorded), one.name, `recorded=${found === 1}`);
+    // Whatever step 2 asked for on this page has to know the recorded account, from its first list on.
+    const hints = passwordLists(`https://a.example/login/${index}`).map(list => list.usernameHint);
+    report(typed === text && found === Number(one.recorded) && hints.every(hint => hint === (one.recorded ? text : undefined)) && (!one.lists || hints.length > 0),
+      one.name, `recorded=${found === 1}${hints.length ? ` lists=${hints.length}` : ""}`);
     await page.close();
   };
   const queue = cases.map((one, index) => () => capture(one, index));
@@ -294,7 +316,7 @@ try {
   for (const [index, name] of ["no method changed to POST by a window handler", "native, no method"].entries()) {
     const text = `step${index}x`, page = await open(`https://a.example/login/${cases.findIndex(one => one.name === name)}`);
     await page.type(text); await page.submit("enter"); if (index === 0) await arrives(text); else await sleep(1500);
-    const lists = () => fs.readFileSync(requests, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(one => one.mode === "list-login" && one.url === `https://a.example/step2/${text}`);
+    const lists = () => passwordLists(`https://a.example/step2/${text}`);
     await page.visit(`https://a.example/step2/${text}`); await send("Page.bringToFront", {}, page.session); await evaluate("document.querySelector('input').focus()", page.session);
     for (let i = 0; i < 40 && !lists().length; i++) await sleep(100);
     const list = lists()[0]; report(list?.field === "password" && list.usernameHint === (index === 0 ? text : undefined) && list.showAll === (index === 0 ? undefined : true), `step 2 after: ${name}`, `hint=${list?.usernameHint} showAll=${list?.showAll}`);
