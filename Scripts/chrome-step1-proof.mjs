@@ -24,7 +24,12 @@ const scripted = then => `f.addEventListener("submit", e => { e.preventDefault()
 const beyond = then => `${then} side.contentDocument.body.innerHTML = '<input type="password" autocomplete="current-password" style="width:150px;height:30px">'; side.contentDocument.querySelector("input").focus();`;
 const framed = (attributes, address = "") => `<iframe width="500" height="200" ${address} data-form='${form(attributes)}'></iframe>`, page = `src="/frame"`;
 const sink = (address = "") => `<iframe name="sink" ${address} hidden></iframe>`, side = `<iframe name="side" src="/frame" width="200" height="60"></iframe>`;
-const card = `<input name="cardnumber" autocomplete="cc-number" style="display:block;width:300px">`;
+// A router that turns the page's own links to /password into a route of the same document.
+const route = then => `navigation.addEventListener("navigate", e => { if (e.destination.url.endsWith("/password")) e.intercept({handler: async () => { ${then} }}); });`;
+// Runs when the user presses the key of `then: "key"`.
+const keyed = then => `document.addEventListener("keydown", e => { if (e.key === "z") setTimeout(() => { ${then} }, 100); });`;
+// Below the username's picker, which would take the press.
+const card = `<input name="cardnumber" autocomplete="cc-number" style="display:block;width:300px;margin-top:300px">`;
 const agree = `<label><input type="checkbox" name="agree" required>I agree</label>`;
 // Another visible frame changes its own route again and again, and shows its own password field.
 const busy = `setInterval(() => side.contentWindow.history.replaceState({}, "", "/frame?" + Date.now()), 150); side.contentDocument.body.innerHTML = '<input type="hidden">';`;
@@ -51,7 +56,7 @@ export const cases = [
   ["handled submit, script navigates at once", form(""), `f.addEventListener("submit", e => { e.preventDefault(); location.href = "/password"; });`, "enter", "", true],
   ["press, router announces the route itself", user + script, `b.addEventListener("click", () => { history.pushState({}, "", "/password"); step2(); dispatchEvent(new PopStateEvent("popstate")); });`, "click", "", true],
   ["handled submit, new route", form(post), handled(`history.pushState({}, "", "/password"); step2();`), "enter", "", true],
-  ["press, hash route", user + script, `b.addEventListener("click", () => setTimeout(() => { location.hash = "#/password"; }, 300));`, "click", "", true],
+  ["press, hash route", user + script, `b.addEventListener("click", () => setTimeout(() => { location.hash = "#/password"; step2(); }, 300));`, "click", "", true],
   // F2: an effective GET is not recorded.
   ["native POST", form(post), "", "enter", "", true],
   ["native, no method", form(`action="/session"`), "", "enter", "", false],
@@ -126,7 +131,7 @@ export const cases = [
   ["handled submit beside a busy frame, step 2", side + form(post), busy + handled("step2();"), "enter", "", true],
   ["form in a frame with an address, POST", framed(post, page), "", "enter", "", true],
   ["form in a frame with an address, no method", framed(`action="/session"`, page), "", "enter", "", false],
-  ["form in a frame with an address, new route", framed(post, page), handled(`frame.contentWindow.history.pushState({}, "", "/password");`), "enter", "", true],
+  ["form in a frame with an address, new route", framed(post, page), handled(`frame.contentWindow.history.pushState({}, "", "/password"); step2();`), "enter", "", true],
   ["form in a frame with an address, step 2", framed(post, page), handled("step2();"), "enter", "", true],
   ["form in a frame with an address, the page around it moves on", framed(post, page), handled(`location.href = "/password";`), "enter", "", true],
   ["consumed Enter in a frame, the page around it changes its route", framed(post, page), enter(`history.replaceState({}, "", "?other");`), "enter", "", false],
@@ -166,6 +171,44 @@ export const cases = [
   ["redirected, no method, a POST only after it was sent", sink() + form(`action="/redirect" target="sink"`), `document.querySelector("iframe").onload = () => { f.method = "post"; ${cover} };` + scripted("f.submit();"), "enter", "key", false, "prior"],
   ["redirected, no method, a POST only after it was sent, press", sink() + form(`action="/redirect" target="sink"`), `document.querySelector("iframe").onload = () => { f.method = "post"; ${cover} };` + scripted("f.submit();"), "click", "key", false, "prior"],
   ["no method, a POST before a script sends it", form(`action="/session"`), scripted(`f.method = "post"; f.submit();`), "enter", "", true, "prior"],
+  // F2: a new route, or a username that is gone, proves nothing. The form can still go by GET.
+  ["consumed Enter, the page only changes its route", form(post), enter(`history.pushState({}, "", "?other");`), "enter", "", false],
+  ["no method, new route, then sent by form.submit()", form(`action="/session"`), scripted(`history.replaceState({}, "", "/busy"); f.submit();`), "enter", "", false],
+  ["no method, new route, sent later by form.submit()", form(`action="/session"`), scripted(`history.pushState({}, "", "/busy"); setTimeout(() => f.submit(), 700);`), "click", "", false],
+  ["no method, new route and hidden, sent later by form.submit()", form(`action="/session"`), scripted(`history.pushState({}, "", "/busy"); f.style.display = "none"; setTimeout(() => f.submit(), 700);`), "enter", "", false],
+  ["no method, new route, step 2 later", form(`action="/session"`), scripted(`history.pushState({}, "", "/busy"); setTimeout(step2, 700);`), "enter", "", true],
+  ["no method, hidden while busy, sent by GET after the user presses a key", form(`action="/session"`), scripted(`i.blur(); f.style.display = "none";`) + keyed("f.submit();"), "enter", "key", false],
+  ["POST, hidden while busy, changed to GET and sent after the user presses a key", form(post), scripted(`i.blur(); f.style.display = "none";`) + keyed(`f.method = "get"; f.submit();`), "click", "key", false],
+  ["no method, hidden while busy, step 2 after the user presses a key", form(`action="/session"`), scripted(`i.blur(); f.style.display = "none";`) + keyed(`f.style.display = ""; step2();`), "enter", "key", true],
+  ["no method, hidden while busy, sent by GET after more than 10 seconds", form(`action="/session"`), scripted(`f.style.display = "none"; setTimeout(() => f.submit(), 10700);`), "enter", "wait", false],
+  ["no method, hidden while busy, step 2 after more than 10 seconds", form(`action="/session"`), scripted(`f.style.display = "none"; setTimeout(() => { f.style.display = ""; step2(); }, 10700);`), "enter", "wait", true],
+  // A next page that a script opens counts once it is there: a GET can still take its place. Of
+  // several navigations at once, the GET decides. (WebKit sends none into a frame in that moment.)
+  ["no method, the next page at once, then sent by form.submit()", form(`action="/session"`), scripted(`location.href = "/slow"; f.submit();`), "enter", "", false],
+  ["no method, the next page at once, then sent by form.submit() a task later", form(`action="/session"`), scripted(`location.href = "/slow"; setTimeout(() => f.submit(), 0);`), "click", "", false],
+  ["no method, a slow next page, then sent by form.submit()", form(`action="/session"`), scripted(`location.href = "/slow"; setTimeout(() => f.submit(), 300);`), "enter", "", false],
+  ["no method, a slow next page, then sent into a hidden page", sink(page) + form(`action="/session" target="sink"`), scripted(`location.href = "/slow"; setTimeout(() => f.submit(), 300);`), "enter", "", false],
+  ["no method, a slow next page", form(`action="/session"`), scripted(`location.href = "/slow";`), "enter", "", true],
+  ["no method, a script opens step 2", form(`action="/session"`), scripted(`location.href = "/step2/" + i.value;`), "enter", "", true],
+  ["no method, a slow next page, the user presses a key", form(`action="/session"`), scripted(`location.href = "/slow";`), "enter", "keynow", true],
+  ["no method, a next page without content, step 2", form(`action="/session"`), scripted(`location.href = "/none"; setTimeout(step2, 500);`), "enter", "", true],
+  ["no method, the page makes a new route of the next page, step 2", form(`action="/session"`), route("step2();") + scripted(`location.href = "/password";`), "enter", "", true],
+  ["no method, the page makes a new route of the next page, sent later by form.submit()", form(`action="/session"`), route(`f.style.display = "none";`) + scripted(`location.href = "/password"; setTimeout(() => f.submit(), 500);`), "enter", "", false],
+  ["no method, the page only makes a new route of the next page, Reload", form(`action="/session"`), route("") + scripted(`location.href = "/password";`), "enter", "reload", false],
+  ["form in a frame with an address, a script opens its next page", framed(post, page), handled(`frame.contentWindow.location.href = "/password";`), "enter", "", true],
+  ["form in a frame with an address, the page around it swaps it for step 2", framed(post, page), handled(`frame.insertAdjacentHTML("afterend", '<input type="password">'); frame.remove();`), "enter", "", true],
+  ["form in a frame with an address, the frame is removed, Reload", framed(post, page), handled(`frame.remove();`), "enter", "reload", false],
+  ["no method, sent into a hidden page, and the next page at once", sink(page) + form(`action="/session" target="sink"`), scripted(`f.submit(); location.href = "/slow";`), "enter", "", false],
+  ["no method, the next page at once, and sent into a hidden page", sink(page) + form(`action="/session" target="sink"`), scripted(`location.href = "/slow"; f.submit();`), "enter", "", false],
+  ["POST sent into a hidden page, and the next page at once", sink(page) + form(`${post} target="sink"`), scripted(`f.submit(); location.href = "/slow";`), "enter", "", true],
+  // Aimed at a blank frame for a moment.
+  ["no method, sent into a blank frame, target restored, then the next page", sink() + form(`action="/session"`), scripted(`f.target = "sink"; f.submit(); f.target = ""; setTimeout(() => { location.href = "/password"; }, 200);`), "enter", "", false],
+  ["no method, sent into a blank frame, target restored, step 2", sink() + form(`action="/session"`), scripted(`f.target = "sink"; f.submit(); f.removeAttribute("target"); ${cover}`), "click", "", false],
+  ["POST sent into a blank frame, target restored, step 2", sink() + form(post), scripted(`f.target = "sink"; f.submit(); f.removeAttribute("target"); ${cover}`), "enter", "", true],
+  ["no method, sent into a blank frame, though the button has another target, step 2", sink() + form(`action="/session" target="sink"`, user + `<button formtarget="_self">Next</button>`), scripted(`f.submit(); ${cover}`), "enter", "", false],
+  // The action already has the query that the GET makes.
+  ["GET to an action with the same query, method restored in a microtask", form(post, user + script), again + `f.addEventListener("submit", () => { f.action = "/session?email=" + encodeURIComponent(i.value); f.method = "get"; queueMicrotask(() => { f.method = "post"; }); });`, "click", "", false],
+  ["GET to an action with the same query, only while form.submit() runs", form(post), scripted(`f.action = "/session?email=" + encodeURIComponent(i.value); f.method = "get"; f.submit(); f.method = "post";`), "enter", "", false],
   // F13: a card field on a checkout is no step 2.
   ["checkout, prevented Enter, press on the card number", form(post, user + card + next), consume, "enter", "card", false, "prior"],
   ["checkout, no-op press, press on the card number", user + card + script, "", "click", "card", false, "prior"],
@@ -198,9 +241,12 @@ const manifest = JSON.parse(fs.readFileSync(path.join(extension, "manifest.json"
 manifest.host_permissions = ["https://*/*"]; // Granted at install instead of through the setup page.
 fs.writeFileSync(path.join(extension, "manifest.json"), JSON.stringify(manifest));
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=a.example", "-days", "1", "-keyout", `${work}/key.pem`, "-out", `${work}/cert.pem`], {stdio: "ignore"});
+const gets = []; // The queries that the browser really sent.
 const serve = (req, res) => {
-  req.resume(); const [, kind, index] = new URL(req.url, "https://a.example").pathname.split("/");
+  req.resume(); if (req.method === "GET") gets.push(decodeURIComponent(new URL(req.url, "https://a.example").search)); const [, kind, index] = new URL(req.url, "https://a.example").pathname.split("/");
   if (kind === "redirect" || (kind === "strip" && req.url.includes("?"))) { res.writeHead(303, {location: kind === "strip" ? "/strip" : "/done"}); return res.end(); }
+  if (kind === "none") { res.writeHead(204); return res.end(); }
+  if (kind === "slow") { setTimeout(() => { res.writeHead(200, {"content-type": "text/html"}); res.end("<!doctype html><title>slow</title>"); }, 1000); return; }
   res.writeHead(200, {"content-type": "text/html; charset=utf-8"});
   res.end(kind === "login" ? cases[index].page : kind === "step2" ? `<!doctype html><title>step 2</title><form method="post">${'<input type="password" autocomplete="current-password" autofocus style="width:300px;height:30px">'}</form>` :
     "<!doctype html><title>other</title><p>Public page");
@@ -267,6 +313,7 @@ async function open(address) {
   const page = {session, visit: async url => { await send("Page.navigate", {url}, session); await sleep(700); },
     back: async () => { const {currentIndex, entries} = await send("Page.getNavigationHistory", {}, session); await send("Page.navigateToHistoryEntry", {entryId: entries[currentIndex - 1].id}, session); await sleep(700); },
     key: async () => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", {type, key: "z", ...(type === "keyDown" ? {text: "z"} : {})}, session); await sleep(300); },
+    wait: () => sleep(10000), keynow: () => page.key(),
     card: async () => {
       const [x, y] = await evaluate("(() => { const box = document.querySelector('[autocomplete=cc-number]').getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; })()", session);
       for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", {type, x, y, button: "left", clickCount: 1}, session);
@@ -300,16 +347,21 @@ try {
     await page.type(text);
     const typed = await evaluate("i.value", page.session);
     await page.submit(one.act);
-    if (one.recorded) await arrives(text); else await sleep(1500);
+    const slow = one.recorded && ["key", "wait"].includes(one.then); // Not before the user did that.
+    // `now`: while the next page still loads.
+    if (one.then.endsWith("now")) { await sleep(300); await page[one.then](); }
+    if (one.recorded && !slow) await arrives(text); else await sleep(1500);
+    const early = slow && Object.values(await stored("vault-step1-username:")).some(value => value.username === text);
     if (one.lists) for (let i = 0; i < 30 && !passwordLists(`https://a.example/login/${index}`).length; i++) await sleep(100);
-    if (one.then === "load") await page.visit("https://a.example/password"); else if (one.then) await page[one.then]();
+    if (one.then === "load") await page.visit("https://a.example/password"); else if (one.then && !one.then.endsWith("now")) await page[one.then]();
+    if (slow) await arrives(text);
     if (one.then === "card") for (let i = 0; i < 30 && !requestsFor("list-card", address).length; i++) await sleep(100);
     if (one.then === "key") await page.visit("https://a.example/account"); // The page ends without another word.
     const names = Object.values(await stored("vault-step1-username:")).map(value => value.username), found = names.filter(name => name === text).length;
     // Whatever step 2 asked for on this page has to know the recorded account, from its first list on.
     const hints = passwordLists(address).map(list => list.usernameHint), kept = one.recorded ? text : one.prior ? prior : undefined;
     const suggested = one.then !== "card" || requestsFor("list-card", address).length > 0, stays = !one.prior || names.includes(prior) === !one.recorded;
-    report(typed === text && found === Number(one.recorded) && hints.every(hint => hint === kept) && (!one.lists || hints.length > 0) && suggested && stays,
+    report(typed === text && found === Number(one.recorded) && hints.every(hint => hint === kept) && (!one.lists || hints.length > 0) && suggested && stays && !early && !(found && gets.some(query => query.includes(text))),
       one.name, `recorded=${found === 1}${hints.length ? ` lists=${hints.length}` : ""}${suggested ? "" : " no card suggestions"}${stays ? "" : " earlier login changed"}`);
     await page.close();
   };
@@ -336,13 +388,13 @@ try {
   }
   report(Boolean(await keyOf("otherx")), "another tab keeps its step 1");
   // Step 2 asks for the list of the account that was submitted, and of no other.
-  for (const [index, name] of ["no method changed to POST by a window handler", "native, no method"].entries()) {
+  for (const [index, name] of ["no method changed to POST by a window handler", "native, no method", "no method, a script opens step 2"].entries()) {
     const text = `step${index}x`, page = await open(`https://a.example/login/${cases.findIndex(one => one.name === name)}`);
-    await page.type(text); await page.submit("enter"); if (index === 0) await arrives(text); else await sleep(1500);
+    await page.type(text); await page.submit("enter"); if (index !== 1) await arrives(text); else await sleep(1500);
     const lists = () => passwordLists(`https://a.example/step2/${text}`);
-    await page.visit(`https://a.example/step2/${text}`); await send("Page.bringToFront", {}, page.session); await evaluate("document.querySelector('input').focus()", page.session);
+    if (index < 2) await page.visit(`https://a.example/step2/${text}`); await send("Page.bringToFront", {}, page.session); await evaluate("document.querySelector('input').focus()", page.session);
     for (let i = 0; i < 40 && !lists().length; i++) await sleep(100);
-    const list = lists()[0]; report(list?.field === "password" && list.usernameHint === (index === 0 ? text : undefined) && list.showAll === (index === 0 ? undefined : true), `step 2 after: ${name}`, `hint=${list?.usernameHint} showAll=${list?.showAll}`);
+    const list = lists()[0]; report(list?.field === "password" && list.usernameHint === (index !== 1 ? text : undefined) && list.showAll === (index !== 1 ? undefined : true), `step 2 after: ${name}`, `hint=${list?.usernameHint} showAll=${list?.showAll}`);
     await page.close();
   }
   await captures; // The rest stops the worker.

@@ -32,24 +32,31 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
     while a key, press, submit or navigation is still with the page's handlers, even if they
     already show step 2. Opening and filling step 2 wait for that decision.
   - The page starts a navigation of this origin (`navigate` event of the Navigation API),
-    also a reload. It is a GET submission, and not recorded, if the username is in the query,
+    also a reload. By POST it counts at once. Any other next page counts only when it has
+    replaced this one (`pagehide`), because a script can still send the form by GET while that
+    page loads. Until then only that decides, also if the user presses a key. A Stop, or a
+    Reload by the user (a second `beforeunload`), ends it.
+    It is a GET submission, and not recorded, if the username is in the query,
     or if the address is a form's action with a query of its own controls. The event's form
     data does not tell, because it follows a method that a script restored; but a POST to
-    exactly the form's action counts, whatever query that has. A new route of the same
-    document sends nothing, so its query does not matter.
+    exactly the form's action counts, whatever query that has, if the form was a POST all the
+    time. If several navigations start together, one GET is enough. A new route of the same
+    document sends nothing, so its query does not matter; but it proves nothing either. The
+    same goes for a next page that a router turns into a route (`navigatesuccess`).
     Only the username's own window counts, or one around it that opens another page. Vault
     listens in every frame of this origin, hidden ones too, while an attempt is pending.
     Another frame matters only if it receives the username's form. Its routes, pages and
     fields say nothing about this login.
-  - The username field goes away, or a password or code field appears in its document. This
+  - The page asks for a password or code. This
     counts after 50 ms, because a script can send the form and show step 2 in one go, and the
     browser reports the navigation later. The step-2 picker waits for that. A script can also
-    hide the username while it is busy and send the form by GET after that, whatever its
-    method was. So a field that only goes away counts when the page then asks for a password
-    or code, when the user goes on, or after the 10 seconds.
+    hide the username or change the route while it is busy, and send the form by GET after
+    that, whatever its method was. So neither counts, however long it lasts and whatever the
+    user does meanwhile. If the username is gone, the attempt stays open for up to five
+    minutes, until the page asks or sends something.
   - A script can send the form to a window without navigation events. The browser reports each
-    change of the form's `method` while an attempt is pending. Only a form that was a POST all
-    the time counts, before and after such a frame has loaded. The frame's address can prove a
+    change of the form's `method` and `target` while an attempt is pending, so a script cannot
+    hide one by restoring it. Only a form that was a POST all the time counts, before and after such a frame has loaded. The frame's address can prove a
     GET, but never a POST, because a redirect takes the query away.
   - Step 1 is recorded before the first request of step 2. A password in another frame is
     step 2 once the username is gone, and a password or code field with the focus counts
@@ -60,7 +67,7 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
   look like step 2.
 - A submit event from an open shadow root loses its target after dispatch, so the form and
   button are kept from the capture phase.
-- It is dropped after 10 seconds, when its click was cancelled, when the user types, presses
+- While the username is still there, it is dropped after 10 seconds, when its click was cancelled, when the user types, presses
   another key or uses another control, or when a script puts other text in the field.
   Enter makes the browser click the default button, so a cancelled click covers Enter too.
 - The username is trimmed and at most 256 UTF-8 bytes. A longer one is ignored, never cut.
@@ -122,6 +129,10 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
 - A page that handles a form without `method=post` whose `target` is a blank frame or another
   window, and then shows step 2, is not recorded, because a script can have sent the form
   there by GET without a trace.
+- A script that copies the name into a form of its own and sends that by GET into a blank
+  frame leaves no trace. If the page then moves on, step 1 is recorded.
+- A page that shows step 2 and sends the form by GET more than 50 ms later is recorded.
+- In WebKit nothing tells a user's Reload while a script's next page loads from that page.
 - A page can measure the picker's height (note 58), so it can tell a short list from a long one.
 
 ## Tests

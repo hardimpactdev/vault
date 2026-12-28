@@ -25,7 +25,7 @@ globalThis.chrome ??= globalThis.browser;
   // in each username field. `step1` is a submission the user started, until the page submits its
   // form or moves on. Both stay here; only a submitted username is sent, once.
   let trustedValues = new WeakMap(), typedUsername = false, step1 = null, step1Timer;
-  const step1Window = 10000, step1Pause = 50, maxUsernameBytes = 256;
+  const step1Window = 10000, step1Lifetime = 300000, step1Pause = 50, maxUsernameBytes = 256;
   const passiveKeys = ["Enter", "Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"];
   // A card field inside a payment provider's frame (security-review/64): the anchor is
   // that frame's element here, and frameInner the field's box inside it, measured by
@@ -176,8 +176,10 @@ globalThis.chrome ??= globalThis.browser;
   function trackTyped(event) {
     const el = event.composedPath()[0];
     // Typing on, or a script that puts other text in the field, ends a submission in progress.
-    // A page may clear the field while it moves on.
-    if (step1?.el === el && (event.isTrusted || (el.value && el.value !== step1.value))) discardStep1();
+    // A page may clear the field while it moves on. Keys that the user presses while the next
+    // page loads change nothing about what was submitted, if that page comes.
+    if (step1?.el === el && event.isTrusted && nextPage(step1)) step1.edited = true;
+    else if (step1?.el === el && (event.isTrusted || (el.value && el.value !== step1.value))) discardStep1();
     if (!event.isTrusted || el.tagName !== "INPUT" || !el.value || classify(el) !== "username") { trustedValues.delete(el); return; }
     trustedValues.set(el, el.value); typedUsername = true;
   }
@@ -196,31 +198,39 @@ globalThis.chrome ??= globalThis.browser;
     if (!username || new TextEncoder().encode(username).length > maxUsernameBytes) return null;
     return {el, value: el.value, username, fields, roots: fields.roots};
   }
-  // The user goes on with something else, or the time is up. A page whose username is gone has
-  // moved on by now; any other attempt came to nothing.
-  function endStep1() {
-    if (!step1) return;
-    step1.over = true; settleStep1(); discardStep1();
-  }
+  // The user goes on with something else, or the time is up. While the username is still there,
+  // the attempt came to nothing. A page where it is gone can be busy and send the form by GET,
+  // or ask for the password much later, so that attempt stays open.
+  // While the page's next page loads, only that decides.
+  function endStep1() { if (step1 && !nextPage(step1) && !step1Passed(step1)) discardStep1(); }
   function armStep1(typed, how = {}) {
     discardStep1();
     if (!typed) return;
     const {el, value, username, roots} = typed, win = el.ownerDocument?.defaultView ?? globalThis;
-    step1 = {el, value, username, roots, form: el.form, win, url: win.location.href, watched: new Set(), listening: new AbortController(), methods: [], ...how};
-    const {signal} = step1.listening, {methods, form} = step1;
+    step1 = {el, value, username, roots, form: el.form, win, watched: new Set(), listening: new AbortController(), moves: [], changes: [], ...how};
+    const {signal} = step1.listening, {changes, form} = step1;
     if (form) {
-      const seen = step1.methodObserver = new MutationObserver(records => methods.push(...records.map(record => record.oldValue)));
-      seen.observe(form, {attributes: true, attributeFilter: ["method"], attributeOldValue: true});
+      const seen = step1.formObserver = new MutationObserver(records => changes.push(...records));
+      seen.observe(form, {attributes: true, attributeFilter: ["method", "target"], attributeOldValue: true});
       signal.addEventListener("abort", () => seen.disconnect());
     }
-    step1Timer = setTimeout(endStep1, step1Window);
+    step1Timer = setTimeout(() => {
+      endStep1();
+      if (step1) step1Timer = setTimeout(discardStep1, step1Lifetime - step1Window);
+    }, step1Window);
     // Every window that can report a navigation. A blank frame has no entry and reports none.
     for (const source of sameOriginWindows(roots)) {
       if (!source.navigation?.currentEntry) continue;
       source.navigation.addEventListener("navigate", event => onNavigate(event, source), {signal});
+      // Only a navigation within the document ends here: the page made a new route of it.
+      source.navigation.addEventListener("navigatesuccess", () => { if (step1.next?.latest && step1.next.source === source) step1.next = null; }, {signal});
       step1.watched.add(source);
     }
-    for (const source of new Set([globalThis, win])) source.addEventListener("beforeunload", onBeforeUnload, {signal});
+    for (const source of new Set([globalThis, win])) {
+      source.addEventListener("beforeunload", () => onBeforeUnload(source), {signal});
+    }
+    // This page's own is in onPageHide. A frame that a script removes is no page that moves on.
+    if (win !== globalThis) win.addEventListener("pagehide", () => { if (step1.next) leaveStep1(); }, {signal});
   }
   function sendStep1() {
     const {username} = step1;
@@ -246,9 +256,16 @@ globalThis.chrome ??= globalThis.browser;
     for (const win of windows) for (let index = 0; index < (win.length ?? 0); index++) add(win[index]);
     return windows;
   }
+  // What an attribute of the form was since the attempt began, oldest first. The browser reports
+  // each change, so a script that restores a value cannot undo that it was there.
+  function since({form, changes, formObserver}, attribute) {
+    changes.push(...(formObserver?.takeRecords() ?? []));
+    return [...changes.filter(change => change.attributeName === attribute).map(change => change.oldValue), globalThis.__vaultFormPolicy.formAttribute(form, attribute)];
+  }
+  const alwaysPost = current => since(current, "method").every(method => String(method).trim().toLowerCase() === "post");
   // Where the form goes when it is sent. Null for a window Vault cannot reach.
-  function targetWindow({win, roots, submit}, form) {
-    const own = submit?.submitter?.getAttribute?.("formtarget") ?? globalThis.__vaultFormPolicy.formAttribute(form, "target") ??
+  function targetWindow({win, roots, submit}, form, declared = globalThis.__vaultFormPolicy.formAttribute(form, "target")) {
+    const own = submit?.submitter?.getAttribute?.("formtarget") ?? declared ??
       form.ownerDocument?.querySelector?.("base[target]")?.getAttribute("target") ?? "";
     const target = String(own), keyword = target.toLowerCase();
     if (["", "_self"].includes(keyword)) return win;
@@ -273,33 +290,35 @@ globalThis.chrome ??= globalThis.browser;
       const action = sent && typeof formProperty(sent, "action") === "string" ? goesTo(sent, button).action : null;
       if (typeof action === "string") forms.push({sent, action: new URL(action, location.href)});
     }
-    // By POST a form goes to its action as it is, whatever query that has.
-    if (formData && forms.some(({action}) => plain(action) === plain(to))) return false;
+    // By POST a form goes to its action as it is, whatever query that has. After a GET with the
+    // same text the action can have that query already, so the form has to have been a POST.
+    if (formData && (!form || alwaysPost(current)) && forms.some(({action}) => plain(action) === plain(to))) return false;
     if (nameInQuery(current, to)) return true;
     // By GET it goes to its action with a query of its own controls instead of the action's own.
     for (const {sent, action} of forms) {
       const names = new Set([...(formProperty(sent, "elements") ?? [])].map(control => control.name).filter(Boolean));
-      if (to.pathname === action.pathname && plain(to) !== plain(action) && to.href.includes("?") &&
+      if (to.pathname === action.pathname && (formData || plain(to) !== plain(action)) && to.href.includes("?") &&
           [...to.searchParams.keys()].every(name => names.has(name))) return true;
     }
     // Only links, forms and their buttons are named as the source.
     return !formData && Boolean(sender) && !["A", "AREA"].includes(sender.tagName?.toUpperCase?.());
   }
-  // A navigation that the page started. True for another page of this origin, also at the same
-  // address; false if it is no login step; null if it does not decide anything.
-  function step1Moved({url}, {event: {destination, defaultPrevented}, byGet}) {
-    if (defaultPrevented) return null;
-    // A lone "#" is a link without a target.
-    const address = value => value.replace(/#$/, ""), to = new URL(destination.url);
+  // The navigations that the page started since the last look. True if the browser sends a form
+  // by POST; false if one of them sends the name by GET or leaves the origin, whatever else
+  // starts beside it; null if they do not decide anything. A new route does not, and neither
+  // does a next page that only starts to load: a script can still send the form after that.
+  function step1Moved(current) {
+    const moves = current.moves.splice(0).filter(({event}) => !event.defaultPrevented);
     // Every window here has this origin. A blank frame's own location does not show it.
-    if (to.origin !== location.origin) return false;
-    if (destination.sameDocument && address(to.href) === address(url)) return null;
-    return !byGet;
+    if (moves.some(({event, byGet}) => byGet || new URL(event.destination.url).origin !== location.origin)) return false;
+    return moves.some(({event}) => !event.destination.sameDocument && event.formData) || null;
   }
+  // Whether the page itself has opened another page, which is still on its way.
+  const nextPage = ({next}) => Boolean(next) && !next.event.defaultPrevented && !next.event.signal?.aborted;
   // While the key, press, submit or navigation is still with the page's handlers, they can
   // cancel it or change the form, and only then does the browser act on it.
   function step1Running() {
-    return Boolean(step1) && [step1.key, step1.click?.event, step1.submit?.event, step1.move?.event].some(event => event?.eventPhase);
+    return Boolean(step1) && [step1.key, step1.click?.event, step1.submit?.event, ...step1.moves.map(move => move.event)].some(event => event?.eventPhase);
   }
   // Whether a press of this button makes the browser send its form. A handler can disable the
   // button, and a form with an invalid control is not sent. Read without checkValidity(), which
@@ -327,29 +346,29 @@ globalThis.chrome ??= globalThis.browser;
     // Nothing will confirm it, so the event has to have shown a POST as it left the page.
     return submit.left === "get" ? "get" : submit.left === "post" ? "posted" : "post";
   }
-  // The form's methods since the attempt began, oldest first. A script that restores a method
-  // cannot undo that.
-  function methodsSince({form, methods, methodObserver}) {
-    methods.push(...(methodObserver?.takeRecords() ?? []).map(record => record.oldValue));
-    return [...methods, globalThis.__vaultFormPolicy.formAttribute(form, "method")].map(method => String(method).trim().toLowerCase() === "post");
-  }
   // Whether a script can have sent the form by GET to a window without navigation events, such
   // as a blank frame. Only a form that was a POST all the time is known to be sent by POST. The
   // address of a frame that has loaded can prove a GET, but no POST: a redirect takes the query
   // of a GET away.
   function hiddenGet(current) {
-    const {form, win, submit, watched} = current, target = form && targetWindow(current, form);
-    if (!form || target === win || watched.has(target)) return false;
-    let href = "";
-    try { href = target.location.href; } catch { /* Not reachable. */ }
-    return (/^https:/.test(href) && sentByGet(current, {destination: {url: href}})) ||
-      !globalThis.__vaultFormPolicy.safeSubmission(form, submit?.submitter) || methodsSince(current).includes(false);
+    const {form, win, submit, watched} = current;
+    if (!form) return false;
+    // form.submit() does not use the button's own target.
+    const targets = [targetWindow(current, form), ...since(current, "target").map(target => targetWindow({...current, submit: null}, form, target))].filter(target => target !== win && !watched.has(target));
+    const showsGet = target => {
+      let href = "";
+      try { href = target.location.href; } catch { /* Not reachable. */ }
+      return /^https:/.test(href) && sentByGet(current, {destination: {url: href}});
+    };
+    return targets.length > 0 && (targets.some(showsGet) || !globalThis.__vaultFormPolicy.safeSubmission(form, submit?.submitter) || !alwaysPost(current));
   }
   // A handler can show step 2, and focus it or announce a new route, before it is known what
   // becomes of step 1. Opening and filling step 2 wait until it is.
   async function step1Decided() {
     const later = delay => new Promise(resolve => setTimeout(resolve, delay));
-    while (step1Running()) await later(0);
+    // Never in the middle of a page's script: WebKit reports a new route while that still runs,
+    // and it can show step 2 right after.
+    do await later(0); while (step1Running());
     settleStep1();
     while (step1?.pausing && !step1.paused) await later(5);
   }
@@ -357,37 +376,41 @@ globalThis.chrome ??= globalThis.browser;
   // That the page goes away proves nothing: the user can reload it or go back.
   function settleStep1() {
     if (!step1 || step1Running()) return;
-    const {el, value, click, move, leaving} = step1, native = nativeSubmission(step1);
-    if (click?.event.defaultPrevented || (el.value && el.value !== value)) return discardStep1();
+    const {el, value, click, leaving, edited} = step1, native = nativeSubmission(step1);
+    if (click?.event.defaultPrevented || (!edited && el.value && el.value !== value)) return discardStep1();
     if (native === "get" || (native && el.value !== value)) return discardStep1();
     if (native === "posted") return sendStep1();
-    if (move) {
-      step1.move = null;
-      const moved = step1Moved(step1, move);
-      if (moved !== null) return moved && !hiddenGet(step1) ? sendStep1() : discardStep1();
-    }
+    const moved = step1Moved(step1);
+    if (moved !== null) return moved && !hiddenGet(step1) ? sendStep1() : discardStep1();
     // While the browser sends the form, its navigation decides, not what the page shows meanwhile.
-    const passed = native || leaving ? null : step1Passed(step1);
-    if (!passed) return;
+    // A username that is only gone proves nothing yet: a script can hide it while it is busy, and
+    // send the form by GET after that. It counts when the page asks for more.
+    if (native || leaving || edited || step1Passed(step1) !== "asks") return;
     if (hiddenGet(step1)) return discardStep1();
-    if (step1.over) return sendStep1();
-    // A script can hide the username while it is busy, and send the form by GET after that. So
-    // that it is gone counts when the page asks for more, or when it is over.
-    if (passed === "gone") return;
     if (step1.paused) return sendStep1();
     // A script can send the form and show step 2 in one go. The browser reports that navigation
     // a task later, so give it the time before the page's word counts.
     const current = step1;
     current.pausing ??= setTimeout(() => { current.paused = true; if (step1 === current) settleStep1(); }, step1Pause);
   }
-  // The page is about to go. Decide now: what its own handlers do to the form from here on, such
-  // as hiding it behind a spinner, says nothing about step 1. A handler that navigates at once
-  // is still running here.
-  function onBeforeUnload() {
+  // The page is about to go. If the page started that itself, each window tells it once, and
+  // the attempt stays open until the page is gone. Any other time it is the user, who reloads or
+  // leaves. Decide then: what the page's own handlers do to the form from here on, such as
+  // hiding it behind a spinner, says nothing about step 1.
+  function onBeforeUnload(source) {
+    if (!step1) return;
+    const {next, win} = step1;
+    if (next && [win, next.source].includes(source) && !next.unloads.has(source)) { next.unloads.add(source); return settleStep1(); }
+    step1.leaving = true;
+    settleStep1(); discardStep1();
+  }
+  // The page is gone. If it opened the next one itself, and sent nothing by GET until now, that
+  // was step 1.
+  function leaveStep1() {
     if (!step1) return;
     step1.leaving = true;
-    if (step1Running()) { setTimeout(onBeforeUnload, 0); return; }
-    settleStep1(); discardStep1();
+    settleStep1();
+    if (step1 && nextPage(step1) && !hiddenGet(step1)) sendStep1(); else discardStep1();
   }
   // The browser's own Reload and address bar send no such event, so a reload here is the page's.
   // A step through the history can be the user's Back.
@@ -403,7 +426,11 @@ globalThis.chrome ??= globalThis.browser;
       const receives = Boolean(form) && ((sourceElement?.form ?? sourceElement) === form || source === targetWindow(step1, form));
       if (!(byGet ? receives || nameInQuery(step1, new URL(destination.url)) : receives && formData)) return;
     } else if (event.navigationType === "traverse") return discardStep1();
-    step1.move = {event, byGet};
+    else if (!destination.sameDocument) {
+      if (step1.edited) return discardStep1(); // The page before that never came.
+      step1.next = {event, source, latest: true, unloads: new Set()};
+    } else if (step1.next) step1.next.latest = false;
+    step1.moves.push({event, byGet});
     setTimeout(settleStep1, 0);
   }
   function onSubmit(event) {
@@ -412,7 +439,9 @@ globalThis.chrome ??= globalThis.browser;
     // A click handler can disable the field before it submits. Its text still counts.
     const armed = step1 && step1.el.form === form && step1.el.value === step1.value ? step1 : null;
     const typed = armed ?? typedStep1();
-    if (!typed || typed.el.form !== form || !globalThis.__vaultFormPolicy.allowedAction(typed.el) ||
+    // Another form of the page, such as a choice of how to sign in, is the user going on.
+    if (typed?.el.form !== form) return endStep1();
+    if (!globalThis.__vaultFormPolicy.allowedAction(typed.el) ||
         (event.submitter && globalThis.__vaultAutoSubmit.decoy(event.submitter))) return discardStep1();
     // After dispatch, an event from inside a shadow root no longer has its target.
     const submit = {event, form, submitter: event.submitter, left: null};
@@ -561,8 +590,7 @@ globalThis.chrome ??= globalThis.browser;
     }
   }
   function onPageHide() {
-    if (step1) step1.leaving = true;
-    settleStep1(); forgetStep1(); close();
+    leaveStep1(); forgetStep1(); close();
   }
   function onPickerMessage(event) {
     // Only the current protected extension frame can resize/reconnect itself.

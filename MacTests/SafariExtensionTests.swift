@@ -69,12 +69,22 @@ import WebKit
             })
             return tab
         }
-        /// Only the test's own pages load. What a page sends starts, but never leaves the Mac.
+        /// Only the test's own pages load. What a page sends starts, but never leaves the Mac. The
+        /// next page of a script, `/next`, is there after a moment.
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard action.targetFrame?.isMainFrame != false else { return .allow }
+            if let url = action.request.url, url.path == "/next", url != simulated {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard webView.url?.path.hasPrefix("/login") == true else { return }
+                    simulated = url
+                    webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: next)
+                }
+                return .cancel
+            }
             return action.navigationType == .backForward || action.request.url == simulated ? .allow : .cancel
         }
-        var simulated: URL?
+        var simulated: URL?, next = "<!doctype html><title>next</title>"
         func webExtensionController(_ controller: WKWebExtensionController, openWindowsFor context: WKWebExtensionContext) -> [any WKWebExtensionWindow] { windows }
         func webExtensionController(_ controller: WKWebExtensionController, focusedWindowFor context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { windows.last }
         func webExtensionController(_ controller: WKWebExtensionController, sendMessage message: Any, toApplicationWithIdentifier identifier: String?,
@@ -195,7 +205,12 @@ import WebKit
             ("changed to GET by a window handler", "method=post action=/session", "addEventListener('submit', e => { e.target.method = 'get' })", false),
             ("POST, hidden while busy, then changed to GET and sent", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); f.style.display = 'none'; setTimeout(() => { f.method = 'get'; f.submit() }, 300) })", false),
             ("sent by a script by POST", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); f.submit() })", true),
-            ("a script navigates at once", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); location.href = '/password' })", true),
+            ("a script navigates at once", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); location.href = '/next' })", true),
+            ("a new route, then sent by GET", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); history.replaceState({}, '', '/busy'); setTimeout(() => f.submit(), 200) })", false),
+            ("only a new route", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); history.pushState({}, '', '/busy') })", false),
+            ("a new route, then step 2", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); history.pushState({}, '', '/busy'); setTimeout(() => { \(cover) }, 200) })", true),
+            ("sent into a blank frame by GET, target restored, step 2", "action=/session", "f.insertAdjacentHTML('beforebegin', '<iframe name=sink hidden></iframe>'); f.addEventListener('submit', e => { e.preventDefault(); f.target = 'sink'; f.submit(); f.target = ''; \(cover) })", false),
+            ("GET to an action with the same query, method restored", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); f.action = '/session?email=' + i.value; f.method = 'get'; f.submit(); f.method = 'post' })", false),
         ]
         for (index, one) in cases.enumerated() {
             let name = "public-case-\(index)"
@@ -216,6 +231,14 @@ import WebKit
         try await until(name) { browser.log.contains { $0.request.username == name && $0.response.status == "remembered" } }
         let list = try await passwordList(browser, tab)
         XCTAssertEqual(list.narrowed, true); XCTAssertEqual(list.suggestions?.map(\.username), [name])
+        // So does the page that a script opens. Its step 1 is known only as the old page goes away.
+        let before = browser.log.count
+        browser.next = password()
+        try await visit(tab, Self.site + "/login-next", "<!doctype html><title>login</title><form action=/session>\(Self.user)<button>Next</button></form><script>document.querySelector('form').addEventListener('submit', e => { e.preventDefault(); location.href = '/next' })</script>")
+        try await type("public3", in: tab)
+        try await until("password list of the next page") { browser.log.dropFirst(before).contains { $0.request.action == "list" && $0.request.field == "password" } }
+        let first = try XCTUnwrap(browser.log.dropFirst(before).first { $0.request.action == "list" && $0.request.field == "password" }?.response)
+        XCTAssertEqual(first.narrowed, true); XCTAssertEqual(first.suggestions?.map(\.username), ["public3"])
     }
 
     /// Picks a row of the username picker. A press before the picker has settled is refused with
