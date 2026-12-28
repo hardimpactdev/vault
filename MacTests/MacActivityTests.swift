@@ -44,6 +44,24 @@ struct ActivityCounter: Sendable {
         XCTAssertEqual(count.active, 0)
     }
 
+    func testSSHActivityLastsForGraceAndNoLonger() async {
+        let test = SSHGraceFixture(vault: isolatedVaultSession())
+        defer { test.agent.stop() }
+        XCTAssertEqual(test.activity.started, 0, "A listening agent is idle")
+        test.client.signer = nil
+        test.bridge.add(test.request())
+        await test.until { test.bridge.answers == ["1 signed"] && test.activity.active == 0 }
+        XCTAssertEqual(test.activity.started, 1); XCTAssertEqual(test.activity.active, 0, "A single signature ends with its answer")
+        test.client = SSHGraceFixture.client()
+        test.bridge.add(test.request())
+        await test.until { test.bridge.answers.count == 2 && test.activity.active == 1 }
+        XCTAssertEqual(test.activity.active, 1, "Only grace is left")
+        let held = await test.hold()
+        test.agent.endGrace()
+        _ = await held.value
+        XCTAssertEqual(test.activity.active, 0)
+    }
+
     func testSocketActivityEndsOnBadFrameAndRequestTimeout() async throws {
         for malformed in [true, false] {
             let input = Pipe(), output = Pipe(), count = ActivityCounter()

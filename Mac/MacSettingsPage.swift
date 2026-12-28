@@ -94,7 +94,7 @@ struct MacSettingsPage: View {
 
         WebsiteIconSettings()
         ConnectedAppsSettingsGroup(registry: .shared, vault: vault)
-        KitGroup("SSH agent", footer: "Approve each SSH signature separately. Unlocking only makes the key list available. The remote command and destination are unavailable. Locking clears the agent's keys; quitting stops the agent.") {
+        KitGroup("SSH agent", footer: "Approving an SSH signature lets the same SSH client use that key for 1 minute. During that minute, signatures on this Mac need no Touch ID, and forwarded ones wait 5 seconds so you can cancel them. End it from the menu bar at any time; locking ends it too. A client that Vault cannot verify needs approval every time. For forwarded requests, the remote command and destination are unavailable. Unlocking only makes the key list available. Locking clears the agent's keys; quitting stops the agent.") {
             KitRow("Use Vault for SSH", detail: sshAgent.status) {
                 KitSwitch("Use Vault for SSH", isOn: Binding(get: { sshAgent.enabled }, set: { sshAgent.setEnabled($0) }))
             }

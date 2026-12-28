@@ -488,6 +488,9 @@ Set `SIMCTL_CHILD_VAULT_UI_SEARCH=GitHub` (or an empty string for focus only) wi
 For menu bar review, run `python3 Scripts/mac-ui-snapshots.py --menubar <Vault.app> <output-dir>`.
 It captures the flyout with recent SSH requests, without any and locked, and the icon at each
 fill, in light and dark (8 total). The demo adds nothing to the real menu bar.
+`--ssh-grace` instead captures the approval with its 1 minute note, every follow-up popover and
+the flyout with waiting requests (20 total). It runs the production agent on a made-up key with a
+clock that stands still; nothing evaluates Touch ID or signs.
 
 For fixed-header review, `python3 Scripts/mac-ui-snapshots.py --headers <Vault.app> <output-dir>`
 captures the scrolled Mac list and login, database, card and SSH editors in both appearances
@@ -1097,13 +1100,12 @@ white keyboard focus border. If enabled, website icons stream through the native
 ## macOS menu bar
 
 Vault's shield sits in the menu bar while the Mac app runs, dimmed while Vault is locked.
-Click it for **Lock** or **Unlock**, **Open** and the last three SSH requests, which are
-hidden while locked. Opening the flyout never activates Vault or raises its window; only
-**Open** and **Unlock** do. Neither the icon nor the flyout runs a timer.
+Click it for **Lock** or **Unlock**, **Open** and the last three SSH requests. That list is
+in memory only: it shows hosts and key names, and locking clears it. Opening the flyout never
+activates Vault or raises its window; only **Open** and **Unlock** do.
 
-`VaultMenuBarController` has the hooks for an SSH grace period: `graceFraction` fills the
-shield, `highlightsButton` draws the icon pressed, `graceChip` and `focalBand` add views to
-the flyout, and `flyoutVisibilityChanged` and `flyoutDismissed` report it. Nothing sets them yet.
+During an [SSH grace period](#ssh-grace-period) the shield is full and drains to its hollow
+mark. The agent's one timer runs about 14 times a second for that minute and stops with it.
 
 ## macOS SSH agent (0.20.0)
 
@@ -1128,8 +1130,26 @@ For `ssh-add` or other agent clients, set `SSH_AUTH_SOCK` to that same path.
 
 Closing the desktop window locks Vault but leaves its agent running. A locked
 agent asks you to unlock Vault with Touch ID or your master password. Unlocking
-and listing keys never approve a signature. Each signature needs a separate
-approval for the selected key, even from the same client. Escape or close cancels.
+and listing keys never approve a signature. The first signature needs an approval
+for the selected key, which starts a grace period. Escape or close cancels.
+
+#### SSH grace period
+
+Approving a signature for a verified client lets that client use that key for 60 seconds.
+The minute is fixed: later signatures do not extend it.
+
+- A signature on this Mac is made at once. A popover under the menu bar icon names the host,
+  or the app when the sandbox hides the host, and closes after 6 seconds.
+- A forwarded signature waits 5 seconds in the same popover. **Cancel** denies every waiting
+  request and ends grace; **Sign now** signs every waiting request. With less than 5 seconds
+  of grace left it needs Touch ID.
+- Another key or client needs Touch ID, and its approval replaces the current grace. A client
+  that Vault cannot verify needs approval for every signature.
+- **End grace**, the time in the flyout's header, locking, sleep, a change to the key and
+  stopping the agent end grace at once and deny what is waiting.
+
+The popover never takes keyboard focus. An open flyout shows waiting requests itself, and a
+Touch ID panel closes both. See [the grace review](security-review/67-ssh-grace.md).
 
 Vault checks the local socket peer’s audit token and code signature. The prompt
 shows the verified signing identifier and team when available. Otherwise it labels
@@ -1157,7 +1177,7 @@ Ed25519, RSA SHA256/SHA512 and ECDSA are handled by the upstream implementation.
 SSH agent forwarding is supported with `ssh -A` (or `ForwardAgent yes`) on the
 hosts where you choose to forward it. Forwarding is recognized through cooperating
 OpenSSH session-bind metadata. A tunnel that omits binding can look like a local
-client. Either way, each signature needs approval. Forwarded prompts describe
+client, and then follows the local rules during a grace period. Forwarded prompts describe
 the local peer on this Mac and, when readable, the first hop. Vault cannot
 identify the final remote command or destination. The session-bind host
 fingerprint does not authorize the final destination. Deny a request you did not initiate. Failed or malformed
