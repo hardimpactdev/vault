@@ -21,8 +21,10 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
     handlers left it is a POST of this origin, and the navigation that follows is not a GET.
     Until that navigation starts, nothing the page shows counts. A missing or invalid method,
     also with React's placeholder action, or one changed to GET at the last moment, is a GET.
-    A blank frame, or a window Vault cannot reach, reports no navigation; for a form that
-    goes there or is in one, its submit event decides. `method=dialog` sends nothing.
+    A blank frame, or a window Vault cannot reach, reports no navigation. A form that goes
+    there or is in one counts only if its method was still POST when the submit event left the
+    page, after the page's last handler. Everywhere else the navigation alone tells, so a
+    handler on the window can still make the form a POST. `method=dialog` sends nothing.
     A press alone is never proof: a required control that is empty, or a button that a
     handler disabled, stops the form without a word. If the page keeps the submit event from
     Vault, a press that sends the form only means that a navigation will decide.
@@ -42,11 +44,12 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
   - The username field goes away, or a password or code field appears in its document. This
     counts after 50 ms, because a script can send the form and show step 2 in one go, and the
     browser reports the navigation later. The step-2 picker waits for that. A script can also
-    hide a form while it is busy and send it by GET after that. If the form is not a POST, a
-    field that only goes away counts when the page then asks for a password or code, when the
-    user goes on, or after the 10 seconds.
-  - None of this counts for a form without `method=post` that is aimed at a window without
-    navigation events.
+    hide the username while it is busy and send the form by GET after that, whatever its
+    method was. So a field that only goes away counts when the page then asks for a password
+    or code, when the user goes on, or after the 10 seconds.
+  - A script can send the form to a window without navigation events. Once a blank frame has
+    loaded, its address shows how. Until then, or if Vault cannot reach the window, a form
+    without `method=post` does not count, and one with it counts when the user goes on.
 - That the page goes away proves nothing. The browser's own Reload and address bar send no
   `navigate` event, and a step through the history (`traverse`) ends the attempt. It is
   decided at `beforeunload`, so a page that then hides its form behind a spinner does not

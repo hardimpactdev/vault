@@ -191,6 +191,9 @@ import WebKit
             ("Next disables itself and shows step 2, no method", "action=/session", "b.addEventListener('click', () => { b.disabled = true; \(cover) })", true),
             ("no method, sent by a script into a hidden frame, step 2", "action=/session target=sink", "f.insertAdjacentHTML('beforebegin', '<iframe name=sink hidden></iframe>'); f.addEventListener('submit', e => { e.preventDefault(); \(cover) })", false),
             ("POST to an address with the name in its query", "method=post action=/session", "f.addEventListener('submit', () => { f.action = '/session?login_hint=' + i.value })", true),
+            ("changed to POST by a window handler", "action=/session", "addEventListener('submit', e => { e.target.method = 'post' })", true),
+            ("changed to GET by a window handler", "method=post action=/session", "addEventListener('submit', e => { e.target.method = 'get' })", false),
+            ("POST, hidden while busy, then changed to GET and sent", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); f.style.display = 'none'; setTimeout(() => { f.method = 'get'; f.submit() }, 300) })", false),
             ("sent by a script by POST", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); f.submit() })", true),
             ("a script navigates at once", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); location.href = '/password' })", true),
         ]
@@ -206,6 +209,13 @@ import WebKit
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual(sent(), one.recorded ? 1 : 0, one.name)
         }
+        // Step 2 lists the account of a form that a window handler made a POST.
+        let name = "public2"
+        try await visit(tab, Self.site + "/late", "<!doctype html><title>login</title><form action=/session>\(Self.user)<button>Next</button></form><script>addEventListener('submit', e => { e.target.method = 'post' })</script>")
+        try await type(name, in: tab)
+        try await until(name) { browser.log.contains { $0.request.username == name && $0.response.status == "remembered" } }
+        let list = try await passwordList(browser, tab)
+        XCTAssertEqual(list.narrowed, true); XCTAssertEqual(list.suggestions?.map(\.username), [name])
     }
 
     /// Picks a row of the username picker. A press before the picker has settled is refused with
@@ -228,7 +238,7 @@ import WebKit
     func testAFailedReplacementNeverLeavesTheEarlierAccount() async throws {
         let vault = isolatedVaultSession(); defer { vault.lock() }
         let browser = try await browser(vault); defer { browser.close() }
-        let tab = browser.open(), moves = "document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => e.target.remove(), 100))"
+        let tab = browser.open(), moves = "document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => { e.target.innerHTML = '<input type=password>' }, 100))"
         for (index, failure) in [Browser.Failure.answer, .transport, nil].enumerated() { for picked in [false, true] {
             let start = browser.log.count, name = "\(String(describing: failure)), \(picked ? "picked" : "typed")"
             if picked { try await pickRow(browser, tab, after: start, delay: index == 0 ? 0 : 800) } else {
@@ -258,7 +268,7 @@ import WebKit
         let browser = try await browser(vault); defer { browser.close() }
         func ends() -> Int { browser.log.count { $0.request.action == "remember-username" && $0.request.username == nil && $0.response.status == "forgotten" } }
         let other = browser.open()
-        try await visit(other, Self.site + "/login", login("document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => e.target.remove(), 100))"))
+        try await visit(other, Self.site + "/login", login("document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => { e.target.innerHTML = '<input type=password>' }, 100))"))
         try await type("public3", in: other)
         try await until("the other tab's step 1") { browser.log.contains { $0.request.username == "public3" && $0.response.status == "remembered" } }
 
@@ -268,7 +278,7 @@ import WebKit
             if picked {
                 try await pickRow(browser, tab, after: before)
             } else {
-                try await visit(tab, Self.site + "/login", login("document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => e.target.remove(), 100))"))
+                try await visit(tab, Self.site + "/login", login("document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => { e.target.innerHTML = '<input type=password>' }, 100))"))
                 try await type("public1", in: tab)
                 try await until("typed step 1") { browser.log.dropFirst(before).contains { $0.request.username == "public1" && $0.response.status == "remembered" } }
             }

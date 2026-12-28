@@ -7,7 +7,7 @@
 //   node Scripts/chrome-step1-proof.mjs --cases    (the capture cases as JSON, for another engine)
 //
 // Page.reload and history navigation over DevTools start in the browser, like its own buttons.
-import {spawn, execFileSync} from "node:child_process";
+import {spawn, execFileSync} from "node:child_process"; import crypto from "node:crypto";
 import fs from "node:fs"; import http from "node:http"; import https from "node:https"; import os from "node:os"; import path from "node:path";
 
 const user = `<input name="email" autocomplete="username">`, next = `<button>Next</button>`, script = `<button type="button">Next</button>`;
@@ -16,6 +16,7 @@ const consume = `i.addEventListener("keydown", e => { if (e.key === "Enter") e.p
 const enter = then => `i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); setTimeout(() => { ${then} }, 300); } });`;
 const handled = then => `f.addEventListener("submit", e => { e.preventDefault(); setTimeout(() => { ${then} }, 300); });`;
 const spinner = `addEventListener("beforeunload", () => { i.style.display = "none"; });`;
+const late = method => `addEventListener("submit", e => { e.target.method = "${method}"; });`, again = `b.addEventListener("click", () => f.requestSubmit());`;
 const shadow = (attributes, inner) => `<x-login><template shadowrootmode="open">${form(attributes, inner)}</template></x-login>`;
 // Shows and focuses a password field while the username stays in the form, hidden.
 const cover = `i.style.display = "none"; i.insertAdjacentHTML("afterend", '<input type="password">'); i.nextElementSibling.focus();`;
@@ -55,6 +56,20 @@ export const cases = [
   ["native, no method, page hides its form when it unloads", form(`action="/session"`), spinner, "click", "", false],
   ["POST changed to GET late", form(post), `f.addEventListener("submit", () => { f.method = "get"; });`, "enter", "", false],
   ["no method changed to POST late", form(`action="/session"`), `f.addEventListener("submit", () => { f.method = "post"; });`, "enter", "", true],
+  // The last handler has the final word about the method, also one on the window.
+  ["no method changed to POST by a window handler", form(`action="/session"`), late("post"), "enter", "", true],
+  ["no method changed to POST by a window handler, press", form(`action="/session"`), late("post"), "click", "", true],
+  ["no method changed to POST by a window handler, into a blank frame", sink() + form(`action="/session" target="sink"`), late("post"), "enter", "", true],
+  ["no method changed to POST by a window handler, into a hidden page", sink(page) + form(`action="/session" target="sink"`), late("post"), "enter", "", true],
+  ["POST changed to GET by a window handler", form(post), late("get"), "enter", "", false],
+  ["POST changed to GET by a window handler, into a blank frame", sink() + form(`${post} target="sink"`), late("get"), "enter", "", false],
+  ["GET by a window handler, restored in a microtask", form(post, user + script), again + `addEventListener("submit", () => { f.method = "get"; queueMicrotask(() => { f.method = "post"; }); });`, "click", "", false],
+  ["GET that stops on its way into a blank frame, restored in a microtask", sink() + form(`${post} target="sink"`, user + script), again + `f.addEventListener("submit", e => { e.stopPropagation(); f.method = "get"; queueMicrotask(() => { f.method = "post"; }); });`, "click", "", false],
+  ["POST, hidden while busy, then changed to GET and sent", form(post), `f.addEventListener("submit", e => { e.preventDefault(); f.style.display = "none"; setTimeout(() => { f.method = "get"; f.submit(); }, 700); });`, "enter", "", false],
+  ["POST, hidden while busy, then sent", form(post), `f.addEventListener("submit", e => { e.preventDefault(); f.style.display = "none"; setTimeout(() => f.submit(), 700); });`, "enter", "", true],
+  ["POST sent by a script into a blank frame, step 2 when it has loaded", sink() + form(`${post} target="sink"`), `f.addEventListener("submit", e => { e.preventDefault(); document.querySelector("iframe").onload = step2; f.submit(); });`, "enter", "", true],
+  ["the same by GET, method restored at once", sink() + form(`${post} target="sink"`), `f.addEventListener("submit", e => { e.preventDefault(); document.querySelector("iframe").onload = step2; f.method = "get"; f.submit(); f.method = "post"; });`, "enter", "", false],
+  ["the same by GET, step 2 shown at once", sink() + form(`${post} target="sink"`), `f.addEventListener("submit", e => { e.preventDefault(); f.method = "get"; f.submit(); f.method = "post"; ${cover} });`, "enter", "", false],
   ["no method, handled", form(`action="/session"`), handled("step2();"), "enter", "", true],
   ["no method, same address, script navigates", form(""), handled(`location.href = location.pathname + "?step=2";`), "enter", "", true],
   ["form.submit() by GET", form(`action="/session"`, user + script), `b.addEventListener("click", () => f.submit());`, "click", "", false],
@@ -161,10 +176,27 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj
 const serve = (req, res) => {
   req.resume(); const [, kind, index] = new URL(req.url, "https://a.example").pathname.split("/");
   res.writeHead(200, {"content-type": "text/html; charset=utf-8"});
-  res.end(kind === "login" ? cases[index].page : "<!doctype html><title>other</title><p>Public page");
+  res.end(kind === "login" ? cases[index].page : kind === "step2" ? `<!doctype html><title>step 2</title><form method="post">${'<input type="password" autocomplete="current-password" autofocus style="width:300px;height:30px">'}</form>` :
+    "<!doctype html><title>other</title><p>Public page");
 };
 const secure = https.createServer({key: fs.readFileSync(`${work}/key.pem`), cert: fs.readFileSync(`${work}/cert.pem`)}, serve), plain = http.createServer(serve);
 for (const server of [secure, plain]) await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+// A stand-in for Vault's native host: public logins, narrowed by the request as Vault does it.
+const requests = `${work}/requests`, hosts = `${work}/profile/NativeMessagingHosts`, hostScript = `${work}/host.mjs`;
+const extensionOrigin = `chrome-extension://${[...crypto.createHash("sha256").update(fs.realpathSync(extension)).digest("hex").slice(0, 32)].map(c => String.fromCharCode(97 + parseInt(c, 16))).join("")}/`;
+fs.mkdirSync(hosts, {recursive: true}); fs.writeFileSync(requests, "");
+fs.writeFileSync(hostScript, `#!${process.execPath}
+import fs from "node:fs"; let data = Buffer.alloc(0);
+process.stdin.on("data", chunk => { data = Buffer.concat([data, chunk]);
+  while (data.length >= 4 && data.length >= 4 + data.readUInt32LE()) {
+    const request = JSON.parse(data.subarray(4, 4 + data.readUInt32LE())); data = data.subarray(4 + data.readUInt32LE());
+    fs.appendFileSync(${JSON.stringify(requests)}, JSON.stringify(request) + "\\n");
+    const all = ["other@example.com", request.usernameHint ?? "public"], names = request.field === "password" && !request.showAll && request.usernameHint ? [request.usernameHint] : all;
+    const reply = Buffer.from(JSON.stringify({id: request.id, status: "suggestions", totalCount: 2, narrowed: names.length < all.length,
+      suggestions: names.map((username, index) => ({id: "00000000-0000-0000-0000-00000000000" + index, name: "Public", username, related: false, recent: false}))}));
+    const size = Buffer.alloc(4); size.writeUInt32LE(reply.length); process.stdout.write(Buffer.concat([size, reply]));
+  } });`, {mode: 0o755});
+fs.writeFileSync(`${hosts}/com.nckrtl.vault.json`, JSON.stringify({name: "com.nckrtl.vault", description: "Public fixture", type: "stdio", path: hostScript, allowed_origins: [extensionOrigin]}));
 const chrome = spawn(process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", ["--headless=new", `--user-data-dir=${work}/profile`,
   "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check", "--window-size=900,700",
   `--host-resolver-rules=MAP *.example:443 127.0.0.1:${secure.address().port}, MAP *.example:80 127.0.0.1:${plain.address().port}`, "about:blank"], {stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"]});
@@ -258,6 +290,16 @@ try {
     await page.close();
   }
   report(Boolean(await keyOf("otherx")), "another tab keeps its step 1");
+  // Step 2 asks for the list of the account that was submitted, and of no other.
+  for (const [index, name] of ["no method changed to POST by a window handler", "native, no method"].entries()) {
+    const text = `step${index}x`, page = await open(`https://a.example/login/${cases.findIndex(one => one.name === name)}`);
+    await page.type(text); await page.submit("enter"); if (index === 0) await arrives(text); else await sleep(1500);
+    const lists = () => fs.readFileSync(requests, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(one => one.mode === "list-login" && one.url === `https://a.example/step2/${text}`);
+    await page.visit(`https://a.example/step2/${text}`); await send("Page.bringToFront", {}, page.session); await evaluate("document.querySelector('input').focus()", page.session);
+    for (let i = 0; i < 40 && !lists().length; i++) await sleep(100);
+    const list = lists()[0]; report(list?.field === "password" && list.usernameHint === (index === 0 ? text : undefined) && list.showAll === (index === 0 ? undefined : true), `step 2 after: ${name}`, `hint=${list?.usernameHint} showAll=${list?.showAll}`);
+    await page.close();
+  }
   await captures; // The rest stops the worker.
 
   // F5: nothing but the alarm removes an expired name after Chrome stopped the worker.

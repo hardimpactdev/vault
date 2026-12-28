@@ -235,7 +235,7 @@
     return windows;
   }
   // Where the form goes when it is sent. Null for a window Vault cannot reach.
-  function targetWindow({win, watched, submit}, form) {
+  function targetWindow({win, roots, submit}, form) {
     const own = submit?.submitter?.getAttribute?.("formtarget") ?? globalThis.__vaultFormPolicy.formAttribute(form, "target") ??
       form.ownerDocument?.querySelector?.("base[target]")?.getAttribute("target") ?? "";
     const target = String(own), keyword = target.toLowerCase();
@@ -243,7 +243,7 @@
     if (keyword === "_top") return globalThis;
     if (keyword === "_parent") return win.parent ?? win;
     const named = win => { try { return win.name === target; } catch { return false; } };
-    return keyword === "_blank" ? null : [...watched].find(named) ?? null;
+    return keyword === "_blank" ? null : [...sameOriginWindows(roots)].find(named) ?? null;
   }
   function nameInQuery({username}, to) {
     const name = text => text.trim().toLowerCase();
@@ -310,16 +310,28 @@
     // The form as the page's handlers left it: a method they changed counts.
     const {method, canFill} = globalThis.__vaultFormPolicy.destination(form, submit ? submit.submitter : click.control);
     if (method === "dialog") return null;
-    if (method !== "post" || !canFill || submit?.wasGet) return "get";
-    return submit && !watched.has(targetWindow(current, form)) ? "posted" : "post";
+    if (method !== "post" || !canFill) return "get";
+    if (!submit || watched.has(targetWindow(current, form))) return "post";
+    // Nothing will confirm it, so the event has to have shown a POST as it left the page.
+    return submit.left === "get" ? "get" : submit.left === "post" ? "posted" : "post";
   }
-  // A script can send a form by GET into a window that reports no navigation, such as a blank
-  // frame. A form that is set up for that is no proof of step 2.
+  // What a script did with a form that is aimed at a window without navigation events, such as
+  // a blank frame. Once that has loaded, its address tells "get" from "post". Until then, and
+  // for a window Vault cannot reach, it is "unknown". Null for a form that goes elsewhere.
   function sentOutOfSight(current) {
-    const {form, win, submit, watched} = current;
-    if (!form || globalThis.__vaultFormPolicy.safeSubmission(form, submit?.submitter)) return false;
-    const target = targetWindow(current, form);
-    return target !== win && !watched.has(target);
+    const {form, win, submit, watched} = current, target = form && targetWindow(current, form);
+    if (!form || target === win || watched.has(target)) return null;
+    let href;
+    try { href = target.location.href; } catch { return "unknown"; }
+    if (!/^https:/.test(href)) return "unknown";
+    const {destination} = globalThis.__vaultFormPolicy, plain = url => new URL(url, location.href).href.replace(/#.*$/, "");
+    if (plain(href) === plain(destination(form, submit?.submitter).action)) return "post";
+    return sentByGet(current, {destination: {url: href}}) ? "get" : "unknown";
+  }
+  // Where nothing shows how a form was sent, one without `method=post` counts as a GET.
+  function hiddenGet(current) {
+    const sent = sentOutOfSight(current);
+    return sent === "get" || (sent === "unknown" && !globalThis.__vaultFormPolicy.safeSubmission(current.form, current.submit?.submitter));
   }
   // A handler can show step 2, and focus it or announce a new route, before it is known what
   // becomes of step 1. Opening and filling step 2 wait until it is.
@@ -340,16 +352,18 @@
     if (move) {
       step1.move = null;
       const moved = step1Moved(step1, move);
-      if (moved !== null) return moved && !sentOutOfSight(step1) ? sendStep1() : discardStep1();
+      if (moved !== null) return moved && !hiddenGet(step1) ? sendStep1() : discardStep1();
     }
     // While the browser sends the form, its navigation decides, not what the page shows meanwhile.
     const passed = native || leaving ? null : step1Passed(step1);
     if (!passed) return;
-    if (sentOutOfSight(step1)) return discardStep1();
-    if (step1.paused || step1.over) return sendStep1();
-    // A script can hide a form while it is busy and send it by GET after that. If the form is
-    // not a POST, a hidden username counts when the page asks for more, or when it is over.
-    if (passed === "gone" && step1.form && !globalThis.__vaultFormPolicy.safeSubmission(step1.form, step1.submit?.submitter)) return;
+    if (hiddenGet(step1)) return discardStep1();
+    if (step1.over) return sendStep1();
+    // A script can hide the username while it is busy, and send the form by GET after that. So
+    // that it is gone counts when the page asks for more, or when it is over. The same goes for
+    // a form that a script may just have sent to where Vault cannot see how.
+    if (passed === "gone" || sentOutOfSight(step1) === "unknown") return;
+    if (step1.paused) return sendStep1();
     // A script can send the form and show step 2 in one go. The browser reports that navigation
     // a task later, so give it the time before the page's word counts.
     const current = step1;
@@ -390,12 +404,13 @@
     if (!typed || typed.el.form !== form || !globalThis.__vaultFormPolicy.allowedAction(typed.el) ||
         (event.submitter && globalThis.__vaultAutoSubmit.decoy(event.submitter))) return discardStep1();
     // After dispatch, an event from inside a shadow root no longer has its target.
-    const submit = {event, form, submitter: event.submitter, wasGet: false};
+    const submit = {event, form, submitter: event.submitter, left: null};
     armStep1(typed, {submit});
-    // The method again as the event leaves the page. A script that sends the form itself can
-    // restore it before the task below, and not every window reports the navigation.
-    const look = () => { submit.wasGet ||= globalThis.__vaultFormPolicy.destination(form, submit.submitter).method === "get"; };
-    for (const target of new Set([form.getRootNode?.() ?? document, step1.win])) target.addEventListener("submit", look, {signal: step1.listening.signal});
+    // The method as the event leaves the page: a script that sends the form itself can restore
+    // it before the task below. These listeners come after the page's own at each step, and the
+    // last one that runs has the final word. It matters only where no navigation tells.
+    const look = () => { submit.left = globalThis.__vaultFormPolicy.destination(form, submit.submitter).method; };
+    for (const target of new Set([form, form.getRootNode?.() ?? document, step1.win])) target.addEventListener("submit", look, {signal: step1.listening.signal});
     // Decided after the page's handlers. A cancelled submit waits for the page to move on.
     setTimeout(settleStep1, 0);
   }
