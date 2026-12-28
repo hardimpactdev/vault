@@ -3,3 +3,4 @@
 self-hosted-runner:
   labels:
     - xcode-27
+    - orbit-studio # Self-hosted Mac Studio; see runs-on in ci.yml.
