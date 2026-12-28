@@ -648,8 +648,9 @@ final class SafariBrokerTests: XCTestCase {
 
     // MARK: Step 1 of a multi-step login (security-review/70)
 
-    private func remember(_ username: String?, url: String = "https://id.laravel.com/login") -> SafariFillRequest {
-        var r = request("remember-username"); r.username = username; r.url = url
+    private func remember(_ username: String?, submitted: Date = .now) -> SafariFillRequest {
+        var r = request("remember-username"); r.username = username
+        r.time = username == nil ? nil : submitted.timeIntervalSince1970 * 1000
         return r
     }
     private func passwordList(showAll: Bool? = nil) -> SafariFillRequest {
@@ -723,7 +724,7 @@ final class SafariBrokerTests: XCTestCase {
         ]
         for (name, narrowed, change) in changes {
             let broker = SafariCredentialBroker(vault: vault)
-            _ = await broker.handle(remember("public1"), now: now)
+            _ = await broker.handle(remember("public1", submitted: now), now: now)
             // Reading never extends it.
             let first = await broker.handle(passwordList(), now: now.addingTimeInterval(200)); XCTAssertEqual(first.narrowed, true)
             var r = passwordList(); let seconds = change(&r)
@@ -773,7 +774,61 @@ final class SafariBrokerTests: XCTestCase {
             XCTAssertEqual(relisted.suggestions?.count, 2); XCTAssertEqual(relisted.narrowed, false)
         }
     }
+    @MainActor func testStepOneExpiryCountsFromTheSubmissionHoweverLateItArrives() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        let submitted = Date()
+        func at(_ seconds: Double) -> Date { submitted.addingTimeInterval(seconds) }
+        for delay in [0.0, 60, 299] {
+            let broker = SafariCredentialBroker(vault: vault)
+            let remembered = await broker.handle(remember("public1", submitted: submitted), now: at(delay))
+            XCTAssertEqual(remembered.status, "remembered")
+            // Neither a read nor Show all renews it.
+            for showAll in [nil, true] { _ = await broker.handle(passwordList(showAll: showAll), now: at(299)) }
+            let last = await broker.handle(passwordList(), now: at(299.5)); XCTAssertEqual(last.narrowed, true, "\(delay)")
+            let over = await broker.handle(passwordList(), now: at(300.01)); XCTAssertEqual(over.narrowed, false, "\(delay)")
+        }
+        for delay in [300.01, 900] {
+            let broker = SafariCredentialBroker(vault: vault)
+            let late = await broker.handle(remember("public1", submitted: submitted), now: at(delay))
+            XCTAssertEqual(late.status, "expired")
+            let list = await broker.handle(passwordList(), now: at(delay)); XCTAssertEqual(list.narrowed, false)
+        }
+        // A clock ahead of this one never extends it.
+        let broker = SafariCredentialBroker(vault: vault)
+        _ = await broker.handle(remember("public1", submitted: at(900)), now: submitted)
+        let ahead = await broker.handle(passwordList(), now: at(300)); XCTAssertEqual(ahead.narrowed, false)
+    }
+    @MainActor func testUnlockDoesNotRenewAStepOneUsername() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        let items = vault.items, submitted = Date()
+        vault.biometricEnabled = true; vault.lock()
+        let broker = SafariCredentialBroker(vault: vault)
+        broker.unlockSession = { session, _, owner in
+            let unlocked = await session.unlockFixture(request: owner); session.items = items; return unlocked
+        }
+        _ = await broker.handle(remember("public1", submitted: submitted), now: submitted.addingTimeInterval(100))
+        var r = passwordList(); r.allowUnlock = true
+        let unlocked = await broker.handle(r, now: submitted.addingTimeInterval(299)); XCTAssertEqual(unlocked.narrowed, true)
+        let over = await broker.handle(passwordList(), now: submitted.addingTimeInterval(300.01))
+        XCTAssertEqual(over.suggestions?.count, 2); XCTAssertEqual(over.narrowed, false)
+    }
+    /// The background script restarted: it knows only the origin, and tells the broker to forget.
+    @MainActor func testForgettingByOriginAloneClearsOnlyThatTab() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        let broker = SafariCredentialBroker(vault: vault)
+        _ = await broker.handle(remember("public1"))
+        var other = remember("public2"); other.tab = 8
+        _ = await broker.handle(other)
+        var forget = remember(nil); forget.url = "https://id.laravel.com"
+        let forgotten = await broker.handle(forget); XCTAssertEqual(forgotten.status, "forgotten")
+        let back = await broker.handle(passwordList()); XCTAssertEqual(back.suggestions?.count, 2); XCTAssertEqual(back.narrowed, false)
+        var kept = passwordList(); kept.tab = 8
+        let list = await broker.handle(kept); XCTAssertEqual(list.suggestions?.map(\.username), ["public2"])
+    }
     func testStepOneFieldsAreBoundedAndOnlyForTheirActions() {
+        var timed = remember("public"); timed.time = nil; XCTAssertFalse(timed.isValid, "A submission has a time")
+        timed = remember(nil); timed.time = 1; XCTAssertFalse(timed.isValid)
+        timed = request(); timed.time = 1; XCTAssertFalse(timed.isValid)
         for username in [nil, "public", String(repeating: "é", count: 128)] { XCTAssertTrue(remember(username).isValid) }
         XCTAssertFalse(remember(String(repeating: "é", count: 129)).isValid)
         XCTAssertTrue(remember("public").startsApp); XCTAssertFalse(remember(nil).startsApp); XCTAssertFalse(request("status").startsApp)

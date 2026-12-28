@@ -18,6 +18,8 @@ globalThis.chrome ??= globalThis.browser;
   // The login list follows the text typed in its username field. `anchorRole` is what this
   // picker is anchored to; only a username's text ever leaves this script.
   let anchorRole = null, typedWhileOpening = false, filterTimer;
+  // The field of the open username picker became the next step's field; see followRole.
+  let replacing = false;
   // Counts the user's edits of that field. A pick is made for one edit; see editedSince.
   let edit = 0;
   const filterDelay = 150;
@@ -45,11 +47,11 @@ globalThis.chrome ??= globalThis.browser;
   const typedRoots = new Set();
   const pendingLifetime = 10000;
   const stepControls = "a,button,input,select,textarea,summary,[role=button],[role=link]";
-  const secretFields = ({inputs, passwords, codeFields}) =>
-    passwords.length > 0 || codeFields.length > 0 || inputs.some(el => classify(el) === "new-password");
-  function rememberStep({username}) {
+  // Also a rendered secret field that is read-only or disabled, which Vault would not fill.
+  const secretFields = ({allInputs}) => allInputs.some(el => ["password", "new-password", "code"].includes(classify(el, true)));
+  function rememberStep({username, time}) {
     pending = null;
-    send({action: "remember-step1-username", username});
+    send({action: "remember-step1-username", username, time});
   }
   function movedOn({field, url}) {
     return location.href !== url || !field.isConnected || !visible(field, true) || secretFields(detector());
@@ -57,7 +59,8 @@ globalThis.chrome ??= globalThis.browser;
   function checkStep() {
     const step = pending;
     if (!step || step.cause) return;
-    const changed = step.field.isConnected && step.field.value !== step.value;
+    // A removed field still tells what the page made of the text.
+    const changed = step.field.value !== step.value;
     // A page may clear or reuse the field for its next step. Other text is not the user's.
     if (Date.now() >= step.until || (changed && step.field.value)) pending = null;
     else if (movedOn(step)) rememberStep(step);
@@ -71,7 +74,8 @@ globalThis.chrome ??= globalThis.browser;
         !globalThis.__vaultFormPolicy.allowedAction(field) || !field.checkValidity()) return null;
     const username = field.value.trim();
     if (!username || new TextEncoder().encode(username).length > 256) return null;
-    return {field, form: field.form, value: field.value, username, url: location.href, until: Date.now() + pendingLifetime};
+    const time = Date.now();
+    return {field, form: field.form, value: field.value, username, url: location.href, time, until: time + pendingLifetime};
   }
   // Starts or renews the pending step for a submission `accepts` allows, and drops it for any
   // other. `then` runs after the page's handlers, unless a later event took the step over.
@@ -169,7 +173,7 @@ globalThis.chrome ??= globalThis.browser;
   function close(notify = true) {
     sequence++; clearTimeout(focusTimer); clearTimeout(recoveryTimer); clearTimeout(filterTimer);
     pickerHeight = 60; side = "below"; savePanel = false; unlocking = false;
-    anchorRole = null; typedWhileOpening = false;
+    anchorRole = null; typedWhileOpening = false; replacing = false;
     expectedBox = null;
     host?.remove(); host = root = frame = fixedOrigin = anchor = frameInner = null;
     if (token && notify) send({action: "close-inline", token});
@@ -244,21 +248,28 @@ globalThis.chrome ??= globalThis.browser;
     }
   }
   async function show(el, feedback, saveToken) {
-    checkStep(); // The step-2 list this may open follows the username.
+    // The step-2 list this may open follows the username. A submission whose handlers are
+    // still running is judged first.
+    checkStep();
+    if (pending?.cause) await new Promise(resolve => setTimeout(resolve, 0));
     const mode = saveToken ? "save" : kind(el);
-    if (disposed || document.visibilityState !== "visible" || !mode || (anchor === el && !feedback && !saveToken)) return;
+    if (disposed || document.visibilityState !== "visible" || !mode || (anchor === el && !replacing && !feedback && !saveToken)) return;
     if (mode === "card" && cardGesture !== el) return;
     if (!feedback && mode !== "save" && !el.value && (mode === "code" || (mode === "login" && classify(el) === "password"))) {
       const result = await automaticFill(mode);
-      if (disposed || result?.filled || el.value) return;
+      if (disposed || result?.filled || el.value) { if (replacing && anchor === el) close(); return; }
     }
-    if (unlocking || (anchor === el && !feedback && !saveToken)) return;
-    close();
+    if (unlocking || (anchor === el && !replacing && !feedback && !saveToken)) return;
+    const role = mode !== "login" ? null : classify(el) === "username" ? "username" : "password";
+    // The worker ends the picker it replaces, after it has seen this request.
+    const replaces = replacing && anchor === el ? token : null;
+    if (!replaces) close();
+    const opening = saveToken ? {token: saveToken} : send({action: "open-inline", mode, ...(role ? {field: role} : {}),
+      ...(role === "username" ? {query: el.value, edit} : {}), ...(replaces ? {replaces} : {}), ...(feedback ? {feedback} : {})});
+    if (replaces) close(false);
     const current = ++sequence;
-    anchor = el;
-    if (mode === "login") anchorRole = classify(el) === "username" ? "username" : "password";
-    const reply = saveToken ? {token: saveToken} : await send({action: "open-inline", mode, ...(anchorRole ? {field: anchorRole} : {}),
-      ...(anchorRole === "username" ? {query: el.value, edit} : {}), ...(feedback ? {feedback} : {})});
+    anchor = el; anchorRole = role;
+    const reply = await opening;
     if (current !== sequence || !reply?.token || (!saveToken && !el.isConnected)) {
       if (reply?.token) send({action: "close-inline", token: reply.token});
       if (current === sequence) anchor = null;
@@ -278,6 +289,16 @@ globalThis.chrome ??= globalThis.browser;
       if (!anchor?.isConnected || classify(anchor) !== "username") return close();
       send({action: "filter-inline", token, edit, query: anchor.value});
     }, filterDelay);
+  }
+  // A single-page login can turn its focused username field into the password or code field.
+  // Withdraw the username rows at once and open the picker for what the field is now.
+  function followRole() {
+    if (replacing || unlocking || !anchor || anchorRole !== "username" || classify(anchor, true) === "username") return;
+    const mode = kind(anchor);
+    if (!mode || mode === "card" || anchor.value) return close();
+    replacing = true; clearTimeout(filterTimer); edit++;
+    if (token) send({action: "invalidate-inline", token, edit});
+    show(anchor);
   }
   function onInput(event) {
     if (!event.isTrusted || anchorRole !== "username" || event.composedPath()[0] !== anchor) return;
@@ -484,7 +505,7 @@ globalThis.chrome ??= globalThis.browser;
     // navigation and frame integrity checks still close the picker.
     if (message?.action === "inline-unlock" && token && message.token === token) {
       unlocking = message.active === true;
-      if (unlocking) clearTimeout(focusTimer);
+      if (unlocking) clearTimeout(focusTimer); else followRole();
       return;
     }
     if (message?.action === "verify-inline") {
@@ -538,7 +559,7 @@ globalThis.chrome ??= globalThis.browser;
     return focused;
   }
   async function inspectCode() {
-    checkStep();
+    checkStep(); followRole();
     if (disposed || unlocking || document.visibilityState !== "visible") return;
     const fields = detector();
     for (const scope of fields.roots) {
@@ -564,7 +585,7 @@ globalThis.chrome ??= globalThis.browser;
     const focused = focusedInput();
     if (!disposed && focused && !focused.value && kind(focused)) show(focused);
   }
-  const observer = new MutationObserver(() => { checkStep(); if (host && !intact()) close(); clearTimeout(timer); timer = setTimeout(inspectCode, 180); });
+  const observer = new MutationObserver(() => { checkStep(); followRole(); if (host && !intact()) close(); clearTimeout(timer); timer = setTimeout(inspectCode, 180); });
   const routeTimer = setInterval(() => {
     // Focus went back to this document (not a frame, not the picker): close the frame's picker.
     if (frameInner && focusedHere() !== host && !["IFRAME", "FRAME"].includes(focusedHere()?.tagName)) close();

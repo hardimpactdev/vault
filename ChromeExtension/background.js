@@ -1,6 +1,6 @@
 import {pageFields} from "./fields.js";
 import {recentAccounts} from "./recent-account.js";
-import {step1Usernames, validStep1Username} from "./step1-username.js";
+import {step1Expired, step1Usernames, validStep1Username} from "./step1-username.js";
 import {bounded, diagnostics} from "./diagnostics.js";
 
 // Memory only. Session storage holds only expiring account references, attempt
@@ -282,10 +282,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 // required. The browser's own sender origin must still be the tab's exact origin.
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (message?.action !== "remember-step1-username") return;
-  const time = Date.now(), {username} = message, tabId = sender.tab?.id;
-  if (!tabId || sender.frameId !== 0 || !sender.documentId || !sender.origin?.startsWith("https://") || !validStep1Username(username)) return;
+  const {username} = message, tabId = sender.tab?.id;
+  if (!tabId || sender.frameId !== 0 || !sender.documentId || !sender.origin?.startsWith("https://") || !validStep1Username(username) || !Number.isFinite(message.time)) return;
+  // The five minutes began with the user's submission, however long this took to arrive.
+  const time = Math.min(message.time, Date.now());
   changeStep1(async () => {
-    if (!await inlineReady() || originOf((await chrome.tabs.get(tabId)).url) !== sender.origin) return;
+    if (!await inlineReady() || originOf((await chrome.tabs.get(tabId)).url) !== sender.origin || step1Expired(time)) return;
     // The typed account replaces an earlier pick; its password must not follow.
     await nextPassword.delete(tabId); await recent.delete(tabId);
     await step1.set(tabId, {origin: sender.origin, username, time});

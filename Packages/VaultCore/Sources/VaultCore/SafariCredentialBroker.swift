@@ -327,16 +327,20 @@ import UniformTypeIdentifiers
     /// Allowed while locked, like `stage-save`: it stores the user's own text and reads nothing.
     private func rememberUsername(_ r: SafariFillRequest, now: Date) -> String {
         let username = (r.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !username.isEmpty, let origin = r.origin else {
+        guard !username.isEmpty, let origin = r.origin, let time = r.time else {
             step1Users.removeValue(forKey: r.scope)
             return "forgotten"
         }
+        // The five minutes began with the user's submission. Queuing, or starting this app for
+        // the request, does not extend them.
+        let until = min(Date(timeIntervalSince1970: time / 1000), now).addingTimeInterval(300)
+        guard now < until else { return "expired" }
         // The typed account replaces an earlier pick; its password must not follow.
         recent.removeValue(forKey: r.scope)
-        step1Users[r.scope] = Step1User(origin: origin, username: username, until: now.addingTimeInterval(300))
+        step1Users[r.scope] = Step1User(origin: origin, username: username, until: until)
         // Clears it even if Safari never sends another message.
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(301))
+            try? await Task.sleep(for: .seconds(until.timeIntervalSince(now) + 1))
             guard let self else { return }
             self.step1Users = self.step1Users.filter { Date.now < $0.value.until }
         }

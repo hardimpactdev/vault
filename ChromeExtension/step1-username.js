@@ -8,6 +8,8 @@ export function validStep1Username(value) {
   return typeof value === "string" && value !== "" && value === value.trim() && new TextEncoder().encode(value).length <= 256;
 }
 
+export function step1Expired(time) { return Date.now() - time >= lifetime; }
+
 export function step1Usernames(storage, alarms) {
   const memory = new Map();
   const key = tab => `${prefix}${tab}`;
@@ -22,8 +24,7 @@ export function step1Usernames(storage, alarms) {
     async get(tab, origin) {
       const name = key(tab), value = memory.get(name) ?? (await storage?.get(name))?.[name];
       if (!value) return null;
-      const age = Date.now() - value.time;
-      if (value.origin === origin && age >= 0 && age < lifetime) return value;
+      if (value.origin === origin && value.time <= Date.now() && !step1Expired(value.time)) return value;
       await remove(name);
       return null;
     },

@@ -426,7 +426,7 @@ test("the worker passes the full list height on and ignores numbers that are not
 });
 
 // Step 1 of a multi-step login (security-review/70).
-const remember = (username = "person@example.com", from = sender()) => message({action: "remember-step1-username", username}, from);
+const remember = (username = "person@example.com", from = sender(), time = Date.now()) => message({action: "remember-step1-username", username, time}, from);
 async function passwordPicker() {
   const {token} = await message({action: "open-inline", mode: "login", field: "password"}); assert.ok(token);
   const value = port(`vault-inline:${token}`, {tab, frameId: 4, documentId: "picker-document", origin, url: `${origin}/picker.html#${token}`});
@@ -506,4 +506,28 @@ test("Show all is refused on a covered picker and on a list that is not narrowed
   inlineVisible = false; p.showAll(); await pause(); assert.equal(p.native.messages.length, 1); assert.equal(p.value.messages.at(-1).status, "error"); reset(); p.value.disconnect();
   const q = await usernamePicker(); q.native.onMessage.emit({id: q.request.id, status: "suggestions", suggestions: [account], narrowed: true}); await pause();
   assert.equal("narrowed" in q.lists()[0], false); q.value.onMessage.emit({action: "show-all"}); await pause(); assert.equal(q.native.messages.length, 1); q.value.disconnect(); reset();
+});
+test("a late step-1 message expires five minutes after the submission", async () => {
+  const real = Date.now, submitted = real(); let now = submitted; Date.now = () => now;
+  const hint = async () => { const p = await passwordPicker(); p.value.disconnect(); return p.request.usernameHint; };
+  try {
+    reset(); now = submitted + 200000; await remember(undefined, undefined, submitted);
+    now = submitted + 299999; assert.equal(await hint(), "person@example.com"); assert.equal(await hint(), "person@example.com");
+    now = submitted + 300000; assert.equal(await hint(), undefined);
+    // Delivered at the deadline: nothing is stored, and a pick stays.
+    reset(); await pickStepOne(); now = submitted + 600000; await pickStepOne(); await remember(undefined, undefined, submitted + 300000);
+    const p = await passwordPicker(); assert.deepEqual(scope(p), ["password", undefined, undefined, account.id]); p.value.disconnect();
+    // A time from the future, or none, never extends it.
+    reset(); now = submitted; await remember(undefined, undefined, submitted + 900000); now = submitted + 300000; assert.equal(await hint(), undefined);
+    for (const time of [NaN, null, "now"]) { reset(); await remember(undefined, undefined, time); assert.equal(await hint(), undefined); }
+  } finally { Date.now = real; reset(); }
+});
+test("a password picker that replaces an open username picker withdraws it, narrows, and can show all", async () => {
+  const old = await usernamePicker("pub"); old.reply([account, second], 2); await pause();
+  await old.invalidate(undefined, 1); await remember("public");
+  const p = await passwordPicker(); assert.equal(old.native.disconnected, true); assert.equal(old.value.disconnected, true);
+  assert.deepEqual(scope(p), ["password", "public", undefined, null]); assert.equal("query" in p.request, false);
+  p.reply([account], {totalCount: 2, narrowed: true}); await pause(); assert.equal(p.last().narrowed, true);
+  p.showAll(); await pause(); p.reply([account, second], {totalCount: 2, narrowed: false}); await pause();
+  assert.deepEqual(p.last().suggestions.map(item => item.id), [account.id, second.id]); p.value.disconnect(); reset();
 });

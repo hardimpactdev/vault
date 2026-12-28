@@ -71,7 +71,7 @@ export function step1Page({action = "https://example.com/session", method = "pos
     return event;
   }
   const self = {
-    form, field, next, scope, location, document, page, elements, Element, HTMLInputElement, listeners, requests, root,
+    now: () => clock, form, field, next, scope, location, document, page, elements, Element, HTMLInputElement, listeners, requests, root,
     add(tag, values) { const el = new (tag === "INPUT" ? HTMLInputElement : Element)(tag, {textContent: "", value: "", ownerDocument: document, ...values}); elements.push(el); return el; },
     type(value, isTrusted = true, el = field) { el.value = value; dispatch("input", [el], {isTrusted}); },
     submit(submitter = null, isTrusted = true) { return dispatch("submit", [form], {submitter, isTrusted}); },

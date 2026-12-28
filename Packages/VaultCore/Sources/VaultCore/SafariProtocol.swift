@@ -20,6 +20,8 @@ public struct SafariFillRequest: Codable, Sendable {
     var field: String? = nil
     /// Lists every exact-host login despite a step-1 username.
     var showAll: Bool? = nil
+    /// When the user submitted the username of `remember-username`, in milliseconds since 1970.
+    var time: Double? = nil
     // Set by the native handler from SFExtensionProfileKey, never JavaScript.
     public var profile: String = "default"
 
@@ -37,8 +39,11 @@ public struct SafariFillRequest: Codable, Sendable {
     }
     /// `remember-username` without a username forgets the one this tab submitted.
     private var hasValidUsername: Bool {
+        if action == "remember-username" {
+            return mode == "login" && InlineLoginSearch.isValid(username ?? "") && (username == nil) == (time == nil)
+        }
+        guard time == nil else { return false }
         guard let username else { return true }
-        if action == "remember-username" { return mode == "login" && InlineLoginSearch.isValid(username) }
         return username.utf8.count <= 1024 && ["stage-save", "save"].contains(action)
     }
     public var isValid: Bool {

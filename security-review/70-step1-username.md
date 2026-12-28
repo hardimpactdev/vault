@@ -12,8 +12,8 @@ fill, `pagehide` or a reload of the extension removes it. Typing alone sends not
 
 The username leaves the page once, when the user submits step 1:
 
-- **Page.** Top frame, HTTPS, no visible password, new-password or code field, and exactly one
-  visible username field with text. Its value is exactly what the user typed, it is valid, and
+- **Page.** Top frame, HTTPS, no visible password, new-password or code field, also none that is
+  read-only or disabled, and exactly one visible username field with text. Its value is exactly what the user typed, it is valid, and
   the form passes `allowedAction` (no explicit GET, no other origin). At most 256 UTF-8 bytes
   after trimming.
 - **Gesture.** A trusted `submit`; a trusted click on a visible, enabled submit or Next button
@@ -27,7 +27,8 @@ The username leaves the page once, when the user submits step 1:
   navigation the page started. Back, Reload and an address typed in the browser do not count.
   A click or Enter that the page cancelled counts only if the page has already moved on when
   its handlers finish. More typing, other text set by script or a click on another control
-  ends the wait.
+  ends the wait. The text is compared also when the page has removed the field, so a page that
+  replaces the text and removes the field in one turn records nothing.
 
 A transition is judged from the page's present state. Nothing records attribute history or
 compares URL queries, and no transition is delayed.
@@ -40,10 +41,14 @@ compares URL queries, and no transition is delayed.
 | Key | tab, exact origin | profile, tab, exact origin |
 | Ends | 5 minutes, another origin in the tab, tab closed, a Vault login pick | the same, and a lock after an unlock, or `invalidate()` |
 
-- The five minutes start at the submission. Reading does not extend them. Chrome adds an alarm,
+- The five minutes start at the submission: the content script sends its time with the username.
+  A slow delivery, starting the Vault app, a read or an unlock does not extend them, and a
+  username that arrives after them is not stored. Chrome adds an alarm,
   which needs the `alarms` permission, so a suspended worker still clears the entry.
 - It is never written to disk, logged or returned to a page. `recent-account.js` still holds no
-  username. Safari's worker keeps only the tab's address, to tell Vault when to forget it.
+  username. Safari unloads its idle background script, so that script keeps the tab's origin,
+  document and submission time in `storage.session` (memory only, `storage` permission), to tell
+  Vault when to forget the entry. The username is only in the broker's memory.
 - A typed username clears an earlier pick (`recent`, `nextPassword`), so that account's password
   is not filled automatically on step 2. A pick clears a typed username.
 - A submission can replace its document before the worker runs. As for a password capture in
@@ -68,6 +73,10 @@ username is that of the picked item. When this hides other exact-host logins the
 - **Show all** is a row in the extension's own frame. It needs `event.isTrusted` and
   `confirmVisible`, and the worker runs `verify-inline` first. The old offer ends with the click,
   and the new rows settle in full.
+- A page can turn the focused username field into the password or code field. The open username
+  picker then withdraws its rows at once, and the picker for the new field replaces it. In
+  Safari a password picker takes over the earlier offer until it has its own, so an unused
+  unlock survives this as well.
 - In Safari the new offer is taken before the old one is cancelled, so an unlock that nothing
   has used survives.
 

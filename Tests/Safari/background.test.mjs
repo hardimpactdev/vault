@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 
-function fixture() {
+// `store` is Safari's session storage: it outlives an unloaded background script.
+function fixture(store={}) {
   const tab = {id: 7, active: true, url: 'https://id.laravel.com/login'};
   let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, updated, removed, onNative, visible = true, outcome = null;
   const requests = [], injections = [], replies = [], refreshed = [], messages = [], timers = new Set();
   const api = {
+    storage: {session: {async get(key){return {[key]:store[key]};},async set(values){Object.assign(store,values);},async remove(key){delete store[key];}}},
     runtime: {getManifest:()=>({version:'fixture'}),getURL:p=>`safari-web-extension://vault/${p}`,onMessage:{addListener:f=>onMessage=f},onConnect:{addListener:f=>onConnect=f},
       async sendNativeMessage(host, r) { requests.push(r);
         const scripted = await onNative?.(r); if (scripted) return {id:r.id,...scripted};
@@ -45,7 +47,7 @@ function fixture() {
       postMessage:r=>replies.push(r),disconnect(){disconnected=true},onMessage:{addListener:f=>message=f},onDisconnect:{addListener:f=>{disconnect=f}}};
     onConnect(port);return {send:m=>message?.(m),drop:()=>disconnect(),disconnected:()=>disconnected};
   }
-  return {tab,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
+  return {tab,store,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
     setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),updated:(...args)=>updated(...args),removed:id=>removed(id),
     dispose(){for(const id of timers)clearTimeout(id)}};
 }
@@ -396,7 +398,7 @@ test('the picker height is passed on without a fixed limit, and only real height
 });
 
 // Step 1 of a multi-step login (security-review/70). Only Vault's memory keeps the username.
-const stepOne=(f,extra={},from)=>f.send({action:'remember-step1-username',username:'person@example.com',...extra},from);
+const stepOne=(f,extra={},from)=>f.send({action:'remember-step1-username',username:'person@example.com',time:Date.now(),...extra},from);
 const remembered=f=>f.requests.filter(r=>r.action==='remember-username').map(r=>r.username);
 test('a submitted step-1 username goes to Vault once, also when its document is already gone',async()=>{
   const f=fixture();try {
@@ -409,7 +411,7 @@ test('a submitted step-1 username goes to Vault once, also when its document is 
 test('child frames, other origins, old scripts and invalid names never reach Vault',async()=>{
   const f=fixture();try {
     for(const from of [{tab:{id:7},frameId:1,url:f.tab.url},{tab:{},frameId:0,url:f.tab.url},{tab:{id:7},frameId:0,url:'https://forge.laravel.com'},{tab:{id:7},frameId:0,url:'http://id.laravel.com'},{tab:{id:7},frameId:0}])await stepOne(f,{},from);
-    for(const extra of [{username:''},{username:'  '},{username:'é'.repeat(129)},{username:{}},{contentVersion:'old'},{documentID:undefined}])await stepOne(f,extra);
+    for(const extra of [{username:''},{username:'  '},{username:'é'.repeat(129)},{username:{}},{contentVersion:'old'},{documentID:undefined},{time:undefined},{time:NaN},{time:Date.now()-300000}])await stepOne(f,extra);
     await tick();assert.equal(f.requests.length,0);
   } finally {f.dispose()}
 });
@@ -419,7 +421,7 @@ test('closing the tab or leaving the origin forgets the step-1 username; the sam
       await stepOne(f);f.updated(7,{status:'loading'},{url:f.tab.url});f.updated(7,{url:'https://id.laravel.com/password'},{});f.updated(7,{title:'x'},{url:'https://forge.laravel.com'});f.updated(8,{status:'loading'},{});await tick();
       assert.deepEqual(remembered(f),['person@example.com'],how);
       if(how==='close')f.removed(7);if(how==='origin')f.updated(7,{url:'https://forge.laravel.com/'},{});if(how==='unknown')f.updated(7,{status:'loading'},{});
-      await tick();assert.deepEqual(remembered(f),['person@example.com',undefined],how);assert.equal(f.requests.at(-1).url,'https://id.laravel.com/login');
+      await tick();assert.deepEqual(remembered(f),['person@example.com',undefined],how);assert.equal(f.requests.at(-1).url,'https://id.laravel.com');assert.deepEqual(f.store,{});
       f.removed(7);await tick();assert.equal(remembered(f).length,2);
     } finally {f.dispose()}
   }
@@ -456,4 +458,46 @@ test('Show all is refused on a covered picker and on lists that are not narrowed
     g.lists[0].reply(['one'],{narrowed:true});await tick();assert.equal('narrowed' in g.shown()[0],false);
     g.port.send({action:'show-all'});await tick();assert.equal(g.lists.length,1);
   } finally {g.dispose()}
+});
+// The background script is unloaded and starts again; Vault and Safari's session storage live on.
+for(const how of ['close','origin'])test(`a restarted background still forgets the step-1 username (${how})`,async()=>{
+  const f=fixture(),submitted=Date.now();let g;try {
+    await stepOne(f,{time:submitted});await tick();assert.equal(f.requests[0].time,submitted);
+    assert.deepEqual(JSON.parse(JSON.stringify(f.store)),{'vault-step1:7':{origin:'https://id.laravel.com',document:'public-document',time:submitted}},'the username is never stored');
+    g=fixture(f.store);g.updated(7,{status:'loading'},{url:f.tab.url});g.updated(7,{url:'https://id.laravel.com/password'},{});g.updated(8,{url:'https://forge.laravel.com'},{});g.removed(8);await tick();
+    assert.equal(g.requests.length,0,'the same origin, and other tabs, keep it');
+    if(how==='close')g.removed(7);else g.updated(7,{url:'https://forge.laravel.com/'},{});await tick();
+    assert.deepEqual(g.requests.map(r=>[r.action,r.username,r.tab,r.url]),[['remember-username',undefined,7,'https://id.laravel.com']]);assert.deepEqual(f.store,{});
+    g.removed(7);await tick();assert.equal(g.requests.length,1);
+  } finally {f.dispose();g?.dispose()}
+});
+test('an entry that Vault has already let expire is dropped without a request',async()=>{
+  const g=fixture({'vault-step1:7':{origin:'https://id.laravel.com',document:'public-document',time:Date.now()-300000}});try {
+    g.removed(7);await tick();assert.equal(g.requests.length,0);assert.deepEqual(g.store,{});
+  } finally {g.dispose()}
+});
+test('a password picker that replaces an open username picker narrows, shows all, and keeps an unused unlock',async()=>{
+  const f=await listing('pub');try {
+    const first=f.lists[0].reply(['public','public-two']);await tick();
+    await f.invalidate({edit:1});await stepOne(f,{username:'public'});
+    const {token}=await f.send({action:'open-inline',mode:'login',field:'password',replaces:f.token});f.port.drop();
+    const port=f.connect(token);port.send({action:'load'});await tick();
+    assert.deepEqual([...f.held],[first],'held until the next list');assert.equal(f.relocked(),false);
+    f.port.send({action:'select',itemID:'public'});await tick();assert.deepEqual(f.selects(),[],'the username rows are withdrawn');
+    const list=f.requests.filter(r=>r.action==='list').at(-1);assert.deepEqual([list.field,list.query],['password',undefined]);
+    assert.ok(f.requests.findIndex(r=>r.action==='remember-username')<f.requests.indexOf(list));
+    const second=f.lists[1].reply(['public'],{narrowed:true,totalCount:2});await tick();assert.deepEqual([...f.held],[second]);assert.equal(f.shown().at(-1).narrowed,true);
+    port.send({action:'show-all'});await tick();const third=f.lists[2].reply(['public','public-two'],{narrowed:false});await tick();
+    assert.deepEqual([...f.held],[third]);assert.equal(f.relocked(),false);assert.equal(f.shown().at(-1).suggestions.length,2);
+    await f.send({action:'close-inline',token});await tick();assert.equal(f.held.size,0);
+  } finally {f.dispose()}
+});
+test('an offer is handed over only to its own document, and not kept when no picker opens',async()=>{
+  for(const [extra,from,left] of [[{},{tab:{id:8},frameId:0},1],[{},{tab:{id:7},frameId:3},1],[{documentID:'other'},undefined,1],[{contentVersion:'old'},undefined,0],[{mode:'code'},undefined,0]]) {
+    const f=await listing();try {
+      f.lists[0].reply(['one']);await tick();
+      await f.send({action:'open-inline',mode:'login',field:'password',replaces:f.token,...extra},from&&{url:f.tab.url,...from});await tick();
+      assert.equal(f.held.size,left,JSON.stringify([extra,from]));
+    } finally {f.dispose()}
+  }
 });
