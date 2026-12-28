@@ -3,6 +3,7 @@ import DesignKit
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class VaultMenuBarIconTests: XCTestCase {
     /// One byte of coverage per pixel, top row first.

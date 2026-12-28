@@ -4,6 +4,7 @@ import AppKit
 #endif
 import LocalAuthentication
 import Observation
+import VaultCore
 
 /// Persistent desktop owner: the locked SwiftUI subtree can disappear before
 /// VaultSession finishes its post-commit work. Only that owned transition survives.

@@ -1,4 +1,5 @@
 import Foundation
+import VaultCore
 
 @MainActor final class SafariSessionBridge {
     static let shared = SafariSessionBridge()

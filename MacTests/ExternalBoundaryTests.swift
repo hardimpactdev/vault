@@ -3,6 +3,7 @@ import Foundation
 import os
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// XCTest instantiates the test bundle's principal class before the first case.
 /// Compare only Vault keys. Never log the values or restore a polluted domain.

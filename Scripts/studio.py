@@ -97,7 +97,7 @@ def build(mobile=False):
 
 
 def sources():
-    roots = [ROOT / folder for folder in ['Studio', 'Mac', 'Shared', 'Vault', 'AutoFill', 'ChromeExtension']]
+    roots = [ROOT / folder for folder in ['Studio', 'Mac', 'Shared', 'Packages/VaultCore/Sources', 'Vault', 'AutoFill', 'ChromeExtension']]
     roots.append(ROOT.parent / 'design-kit/DesignKit/Sources')
     return {str(p): p.stat().st_mtime_ns for root in roots for p in root.rglob('*')
             if p.is_file() and p.suffix in {'.swift', '.json', '.js', '.html', '.css'}} | {

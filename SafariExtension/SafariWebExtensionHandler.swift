@@ -1,5 +1,6 @@
 import SafariServices
 import Foundation
+import VaultCore
 #if os(iOS)
 import UIKit
 #endif

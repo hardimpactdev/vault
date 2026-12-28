@@ -3,6 +3,7 @@ import LocalAuthentication
 import AppKit
 import LocalAuthenticationEmbeddedUI
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class SSHApprovalTests: XCTestCase {
     func testWaitsForAttachmentAndUsesRequestContext() async {

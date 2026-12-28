@@ -1,4 +1,5 @@
 #if DEBUG
+import VaultCore
 import AppKit
 import LocalAuthentication
 import os

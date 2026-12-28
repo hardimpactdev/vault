@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import VaultCore
 
 /// Only the transport authenticator selects an identity. A frame cannot supply or
 /// change it, including on Chrome's selection and panel-confirmation frames.

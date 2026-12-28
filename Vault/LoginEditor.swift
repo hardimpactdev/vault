@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import DesignKit
+import VaultCore
 #if os(iOS)
 import VisionKit
 #endif

@@ -1,3 +1,4 @@
+import VaultCore
 #if DEBUG
 import Foundation
 import BitwardenSdk
@@ -60,12 +61,7 @@ enum VaultDemo {
         if ProcessInfo.processInfo.environment["VAULT_DEMO_SENSOR"] != nil {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {}, recovery: VaultWriteRecovery(directory: directory),
-                                 apiFactory: { server in
-                                     if offlineOnly { throw VaultError.message("This is a public layout fixture. Network access is disabled.") }
-                                     return try VaultAPI(server: server)
-                                 },
-                                 loadCache: { account }, persistCache: { _ in }, refreshToken: { nil })
+        let vault = VaultSession.demo(account: account, directory: directory, offlineOnly: offlineOnly)
         // Capture either switch state without touching real biometric settings.
         vault.biometricEnabled = ProcessInfo.processInfo.environment["VAULT_UI_BIOMETRICS"] != "0"
         vault.isUnlocked = unlocked

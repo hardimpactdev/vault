@@ -1,5 +1,6 @@
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Conn's passkey request (`kind: "passkey"`): who may send it, what it must look like,
 /// and which WebAuthn error name a refused one gets. Public strings only.

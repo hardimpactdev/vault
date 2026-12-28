@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// The window a browser request opens: a centred header, then passkeys, a password to save, logins
 /// to fill or the unlock form, and Cancel at the foot. It sizes to its content.

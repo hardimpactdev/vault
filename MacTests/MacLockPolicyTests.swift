@@ -1,6 +1,7 @@
 import XCTest
 import AppKit
 @testable import Vault
+@testable import VaultCore
 
 final class MacLockPolicyTests: XCTestCase {
     @MainActor func testSessionLockClearsOnlyOwnedClipboardAndNotifiesDesktop() {

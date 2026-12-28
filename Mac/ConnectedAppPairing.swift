@@ -1,4 +1,5 @@
 import Foundation
+import VaultCore
 
 struct ConnectedPairRequest: Decodable, Sendable {
     let version: Int

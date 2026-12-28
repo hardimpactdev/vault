@@ -29,7 +29,8 @@ before testing. It rebuilds from source after tests only when SDK build
 inputs change or the comparison is unavailable.
 
 Vault adds a Mac arm64 library, web passkey client data and conditional
-Swift bindings. Shared/SDKMemory.swift and Tests/SDKFixtures.swift adapt
+Swift bindings. Packages/VaultCore/Sources/VaultCore/SDKMemory.swift and
+Packages/VaultCore/Tests/VaultCoreTests/Fixtures/SDKFixtures.swift adapt
 Bitwarden integration tests and vectors. See Vendor/BitwardenSdk/README.md
 and its LICENSE, LICENSE_GPL.txt and LICENSE_SDK.txt for upstream terms.
 

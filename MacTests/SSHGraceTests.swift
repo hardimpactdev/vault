@@ -2,6 +2,7 @@ import AppKit
 import BitwardenSdk
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Stands in for the native queue: made-up requests in, recorded answers out.
 @MainActor final class FakeSSHBridge: SSHAgentBridge {

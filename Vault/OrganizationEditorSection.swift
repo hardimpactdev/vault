@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// Ownership is chosen only for a new entry. Editing never transfers an entry or changes its collections.
 struct OrganizationEditorSection: View {

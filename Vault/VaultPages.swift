@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// A page in place of the list and the detail: the title at the left, groups in a centred column.
 struct VaultPage<Trailing: View, Content: View>: View {

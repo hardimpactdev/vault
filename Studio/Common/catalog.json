@@ -1312,7 +1312,7 @@
     ],
     "sources": [
       "Mac/ChromeFillView.swift",
-      "Shared/PasswordSave.swift"
+      "Packages/VaultCore/Sources/VaultCore/PasswordSave.swift"
     ],
     "components": [
       "KitGroup",

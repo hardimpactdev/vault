@@ -2,6 +2,7 @@ import AppKit
 import LocalAuthenticationEmbeddedUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Page gestures may start a ceremony. Only Vault UI can establish presence.
 @MainActor final class ChromePasskeyCeremonyTests: XCTestCase {

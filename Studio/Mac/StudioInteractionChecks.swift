@@ -1,4 +1,5 @@
 import AppKit
+import VaultCore
 
 /// Exercises Studio's local command boundary in the VM without an account,
 /// browser host, biometric prompt, or user storage.

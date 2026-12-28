@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 @main
 enum StudioMobileEntryPoint {

@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// The list column: the section's title with search and New, notices about the vault, and one A–Z
 /// list that blurs progressively under the title as it scrolls. ↑ and ↓ move the selection.

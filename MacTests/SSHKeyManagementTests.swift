@@ -3,17 +3,11 @@ import AppKit
 import Carbon
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class SSHKeyManagementTests: XCTestCase {
     private func client() async throws -> Client {
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY),
-            method: .masterPasswordUnlock(password: TEST_PASSWORD, masterPasswordUnlock: MasterPasswordUnlockData(
-                kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        let client = try await fixtureClient()
         return client
     }
 

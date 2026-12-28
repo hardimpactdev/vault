@@ -1,4 +1,5 @@
 import AppKit
+import VaultCore
 
 extension ChromeFillController {
     func startAppRequest(_ decoded: AuthenticatedConnection.Request) async {

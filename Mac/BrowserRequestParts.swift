@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 // Parts of the browser request window, shared with the AutoFill extension's sheet.
 

@@ -4,6 +4,7 @@ import DesignKit
 import Darwin
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 final class MacSessionBridgeTests: XCTestCase {
     func testSignedSandboxSocketAuthenticatesBothEndpoints() async throws {
@@ -314,7 +315,7 @@ final class MacSessionBridgeTests: XCTestCase {
                     kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
                     encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY,
                     sync: Data(#"{"profile":{"id":"00000000-0000-0000-0000-000000000001"},"ciphers":[]}"#.utf8), syncedAt: .now)
-                await vault.unlock(password: TEST_PASSWORD)
+                await vault.unlockFixture()
                 XCTAssertTrue(vault.isUnlocked)
                 vault.items = [login, database]
                 integration.setEnabled(true, for: ConnectedApp.conn.id)

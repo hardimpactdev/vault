@@ -1,5 +1,6 @@
 import Foundation
 import BitwardenSdk
+import VaultCore
 
 struct ChromeFillRequest: Codable, Sendable {
     let version: Int

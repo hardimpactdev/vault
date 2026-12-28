@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import XPC
+import VaultCore
 
 enum ConnectedAppCapability: String, Codable, Hashable, Sendable {
     case pickLogin, pickDatabase

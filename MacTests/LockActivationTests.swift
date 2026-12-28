@@ -4,6 +4,7 @@ import LocalAuthentication
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Build 134 (2026-11-11): with Vault's locked window open behind Chrome, a
 /// closing passkey panel activated the lock screen, which started a Touch ID
@@ -315,16 +316,7 @@ import XCTest
 
     /// The other unlock succeeds: no prompt at all.
     func testRequestDuringAnUnlockThatSucceedsNeedsNoPrompt() async throws {
-        let sdk = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        sdk.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        try await sdk.platform().loadFlags(flags: ["pm-34500-strict-cipher-decryption": true])
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await sdk.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY),
-            method: .masterPasswordUnlock(password: TEST_PASSWORD, masterPasswordUnlock:
-                MasterPasswordUnlockData(kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)),
-            upgradeToken: nil))
+        let sdk = try await fixtureClient(strict: true)
         let userKey = try await sdk.crypto().getUserEncryptionKey()
         for path in Path.allCases {
             let vault = lockedVault()

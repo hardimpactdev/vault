@@ -36,7 +36,7 @@ The current catalog contains 48 surfaces and 136 selectable states. Each entry r
 | Browser or Conn unlock | Mac | Biometric, Password, Password error, Conn | [Mac/AccessRequestWindow.swift](../Mac/AccessRequestWindow.swift)<br>[Mac/ChromeNativeHost.swift](../Mac/ChromeNativeHost.swift) |
 | Chrome passkey sign-in | Mac | Locked, Choice, Loading, Using, None, Error | [Mac/ChromePasskeyPanel.swift](../Mac/ChromePasskeyPanel.swift) |
 | Browser login picker | Mac | Matches, None, Error | [Mac/ChromeFillView.swift](../Mac/ChromeFillView.swift) |
-| Save or update password | Mac | New, Update | [Mac/ChromeFillView.swift](../Mac/ChromeFillView.swift)<br>[Shared/PasswordSave.swift](../Shared/PasswordSave.swift) |
+| Save or update password | Mac | New, Update | [Mac/ChromeFillView.swift](../Mac/ChromeFillView.swift)<br>[Packages/VaultCore/Sources/VaultCore/PasswordSave.swift](../Packages/VaultCore/Sources/VaultCore/PasswordSave.swift) |
 | Create a browser passkey | Mac | Default | [Mac/ChromeFillView.swift](../Mac/ChromeFillView.swift)<br>[Shared/PasskeySaveView.swift](../Shared/PasskeySaveView.swift) |
 | Mac AutoFill | Mac | Locked, Passwords, Codes, Passkeys, Create, Configuring, Error | [Mac/MacProviderView.swift](../Mac/MacProviderView.swift) |
 | iOS AutoFill | iPhone, iPad | Locked, Passwords, Codes, Error | [AutoFill/CredentialProviderViewController.swift](../AutoFill/CredentialProviderViewController.swift) |

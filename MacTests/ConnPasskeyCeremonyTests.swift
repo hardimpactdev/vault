@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Conn's passkey ceremony, from the framed request to the framed reply, on public fixtures.
 /// Unlike Chrome's, every sign-in and every creation needs a Touch ID or master password

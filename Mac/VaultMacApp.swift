@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct VaultMacApp: App {
     @NSApplicationDelegateAdaptor(VaultMacDelegate.self) private var delegate

@@ -1,6 +1,7 @@
 import SwiftUI
 import BitwardenSdk
 import Observation
+import VaultCore
 
 /// One disposable session for one catalog state. The app never creates a production coordinator.
 @MainActor @Observable final class StudioFixture {
@@ -117,6 +118,8 @@ import Observation
         }
         #endif
         vault.studioAction = { [weak self] message in self?.finish(message) }
+        vault.studioAccount = { VaultDemo.session(offlineOnly: true).cache }
+        vault.studioSSHKey = { VaultDemo.savedSSHKey }
     }
 
     static func itemID(_ kind: String) -> String {

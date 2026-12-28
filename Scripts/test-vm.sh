@@ -31,11 +31,12 @@ evidence=$(mktemp -d "$parent/run.XXXXXX")
 printf 'Test evidence: %s\n' "$evidence"
 printf '%s\n' "$devices" | tee "$evidence/simulators.txt"
 source Scripts/vm-build-cleanup.sh
-trap 'vm_build_cleanup "$?" "$PWD/.build-vm-mac" "$PWD/.build-vm-ios"' EXIT
+trap 'vm_build_cleanup "$?" "$PWD/.build-vm-core" "$PWD/.build-vm-mac" "$PWD/.build-vm-ios"' EXIT
 Scripts/unlock-signing.sh
 python3 Scripts/test-hardening.py > "$evidence/hardening-tests.log" 2>&1
 python3 Scripts/test-app-groups.py > "$evidence/app-group-tests.log" 2>&1
 Scripts/fetch-bitwarden-sdk.sh --verify
+swift test --package-path Packages/VaultCore --scratch-path "$PWD/.build-vm-core" > "$evidence/core-tests.log" 2>&1
 xcodegen generate
 Scripts/build-chrome-focus-fixture.sh > "$evidence/chrome-focus-fixture-build.log" 2>&1
 xcodebuild -project Vault.xcodeproj -scheme VaultMac -destination 'platform=macOS,arch=arm64' \

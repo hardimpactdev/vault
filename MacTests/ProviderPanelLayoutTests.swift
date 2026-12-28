@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 final class ProviderPanelLayoutTests: XCTestCase {
     @MainActor func testProviderReportsContentSizeFromAShortHostAndAfterUnlock() async throws {

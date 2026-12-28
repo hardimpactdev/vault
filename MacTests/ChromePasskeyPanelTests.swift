@@ -3,6 +3,7 @@ import LocalAuthenticationEmbeddedUI
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class ChromePasskeyPanelTests: XCTestCase {
     private func state(_ revision: Int = 1, visible: Bool = true) -> ChromePanelState {

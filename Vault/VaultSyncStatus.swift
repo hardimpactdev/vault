@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct VaultSyncStatus: View {
     let vault: VaultSession

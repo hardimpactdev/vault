@@ -1,17 +1,12 @@
 import XCTest
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class MacSSHAgentTests: XCTestCase {
     func testSDKSSHItemsRemainEncryptedOnDiskAndOutOfAutofill() async throws {
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
         let user = "00000000-0000-0000-0000-000000000001"
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(userId: user, kdfParams: kdf,
-            email: TEST_EMAIL, accountCryptographicState: .v1(privateKey: PRIVATE_KEY),
-            method: .masterPasswordUnlock(password: TEST_PASSWORD, masterPasswordUnlock: MasterPasswordUnlockData(
-                kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        let client = try await fixtureClient(userID: user)
         let key = try client.ssh().generateSshKey(keyAlgorithm: .ed25519)
         let id = "00000000-0000-0000-0000-000000000050"
         let view = CipherView(id: id, organizationId: nil, folderId: nil, collectionIds: [], key: nil,
@@ -38,7 +33,7 @@ import BitwardenSdk
         XCTAssertFalse(String(decoding: cached.sync, as: UTF8.self).contains(key.privateKey))
         let session = isolatedVaultSession()
         session.cache = cached
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         XCTAssertTrue(session.isUnlocked)
         XCTAssertEqual(session.sshKeys.first?.id, id)
         let material = try await session.loadSSHKeyMaterial()
@@ -84,7 +79,7 @@ import BitwardenSdk
         let secondID = "00000000-0000-0000-0000-000000000051"
         var second = row; second["id"] = secondID; additionalRows = [second]
         session.cache = try cache()
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         let anotherKey = await agent.handle(.init(id: 6, kind: "sign", cipher_id: secondID, process: "ssh", forwarding: false))
         XCTAssertTrue(anotherKey); XCTAssertEqual(presented, 3, "The new key needs its own approval")
         additionalRows = []
@@ -167,7 +162,7 @@ import BitwardenSdk
         XCTAssertFalse(heldAnswer); XCTAssertNil(hybrid.grace)
         XCTAssertTrue(hybrid.recent.isEmpty); XCTAssertEqual(hybridPrompts.count, 1)
         hybrid.stop()
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
 
         // A guessed app always prompts.
         asking = AccessRequester(name: "Forward-only app", bundleIdentifier: "public.forward-only", guessed: true)
@@ -203,7 +198,7 @@ import BitwardenSdk
         XCTAssertFalse(afterLock, "Lock removes all signing keys")
         XCTAssertFalse(MacSSHAgent.permitsSigning(signing, vault: session), "Lock must revoke signing immediately")
         // A delayed signing result cannot cross lock or the native deadline.
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         let isolated = MacSSHAgent()
         isolated.session = session; isolated.history = AccessHistory(defaults: nil)
         let heldPanel = AccessRequestPanel()
@@ -240,7 +235,7 @@ import BitwardenSdk
         completion?.resume(returning: true); completion = nil
         await Task.yield()
 
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         isolated.deadline = .seconds(1)
         let expired = Task { await isolated.handle(forwardedRequest) }
         let expiryWait = ContinuousClock.now + .seconds(3)

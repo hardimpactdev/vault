@@ -2,6 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 @testable import Vault
+@testable import VaultCore
 
 /// A lock keeps the place in the Mac window: unlocking returns to the same page and entry.
 @MainActor final class MacKeepPlaceTests: XCTestCase {

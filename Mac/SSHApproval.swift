@@ -1,6 +1,7 @@
 import Foundation
 import LocalAuthentication
 import Observation
+import VaultCore
 
 /// A single SSH authorization, including password retry and an independent deadline.
 /// Apple exposes evaluation start/end, not finger-contact or scan-start events.

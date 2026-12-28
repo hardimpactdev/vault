@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import ImageIO
 import DesignKit
+import VaultCore
 #if os(macOS)
 import AppKit
 #else

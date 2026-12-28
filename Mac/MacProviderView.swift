@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// The sheet macOS shows for a password, code or passkey request: the browser request window's
 /// layout on DesignKit. Centred header, the unlock form or the matching accounts, Cancel at the foot.
