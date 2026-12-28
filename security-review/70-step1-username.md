@@ -48,15 +48,12 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
     method was. So a field that only goes away counts when the page then asks for a password
     or code, when the user goes on, or after the 10 seconds.
   - A script can send the form to a window without navigation events. The browser reports each
-    change of the form's `method` while an attempt is pending, so a form that was a POST all
-    the time was sent by POST, and one that was a GET after that was sent by GET. The address
-    of a blank frame that has loaded proves a GET if it has the form's query. It never proves
-    a POST, because a redirect takes that query away. Only for a form that a script made a
-    POST meanwhile does an address without a query count as one; otherwise the name is
-    recorded when the user goes on.
+    change of the form's `method` while an attempt is pending. Only a form that was a POST all
+    the time counts, before and after such a frame has loaded. The frame's address can prove a
+    GET, but never a POST, because a redirect takes the query away.
   - Step 1 is recorded before the first request of step 2. A password in another frame is
-    step 2 once the username is gone, and a password with the focus counts while its section
-    is still opening. While the username stays, another frame's password says nothing.
+    step 2 once the username is gone, and a password or code field with the focus counts
+    while its section is still opening. A card field never does. While the username stays, another frame's password says nothing.
 - That the page goes away proves nothing. The browser's own Reload and address bar send no
   `navigate` event, and a step through the history (`traverse`) ends the attempt. It is
   decided at `beforeunload`, so a page that then hides its form behind a spinner does not

@@ -893,7 +893,7 @@ test("the last handler decides how a form is sent, and only a proven POST counts
 });
 test("how a script sent a form to a blank frame shows in the form's own history, and in the address only where that helps", async () => {
   const site = "https://example.com", query = "/session?email=ann%40example.com", blank = "about:blank", ann = ["ann@example.com"];
-  // [address after loading, method, what the script does to it, recorded; null: only when the user goes on]
+  // [address after loading, method, what the script does to it, recorded]
   const cases = [
     // POST all the time: whatever a redirect makes of the address, and before anything has loaded.
     [site + "/session", "post", [], ann], [site + "/done", "post", [], ann], [site + "/done?ok=1", "post", [], ann], [blank, "post", [], ann], ["https://other.example/", "post", [], ann],
@@ -901,16 +901,16 @@ test("how a script sent a form to a blank frame shows in the form's own history,
     [site + query, undefined, [], []], [site + "/session", undefined, [], []], [site + "/done", undefined, [], []], [blank, undefined, [], []], [site + "/session", "bogus", [], []],
     // GET for a moment, then POST again.
     [site + query, "post", ["get", "post"], []], [site + "/session", "post", ["get", "post"], []], [site + "/done", "post", ["get", "post"], []], [blank, "post", ["get", "post"], []], [site + "/done", undefined, ["post", undefined, "post"], []],
-    // Made a POST, before or after it was sent.
-    [site + query, undefined, ["post"], []], [site + "/session", undefined, ["post"], ann], [site + "/done", undefined, ["post"], ann], [site + "/done?ok=1", undefined, ["post"], null], [blank, undefined, ["post"], null],
-    // The action's own query is no sign of a GET.
-    [site + "/session?step=1", undefined, ["post"], ann, site + "/session?step=1"], [site + "/session?step=1", undefined, [], [], site + "/session?step=1"],
+    // Made a POST, before or after it was sent. No address tells which, because a redirect takes the query away.
+    [site + query, undefined, ["post"], []], [site + "/session", undefined, ["post"], []], [site + "/done", undefined, ["post"], []], [site + "/done?ok=1", undefined, ["post"], []], [blank, undefined, ["post"], []],
+    [site + "/session?step=1", undefined, ["post"], [], site + "/session?step=1"], [site + "/session?step=1", undefined, [], [], site + "/session?step=1"], [site + "/session?step=1", "post", [], ann, site + "/session?step=1"],
   ];
   await Promise.all(cases.map(async ([address, method, changes, sent, action = site + "/session"]) => {
     const p = step1Page({form: {method, action, target: "sink"}, frames: [{name: "sink", blank: true}]}), name = `${address}, ${method}, ${changes}`; p.type("ann@example.com"); p.children.sink.location.href = blank;
     p.on.submit = event => { event.preventDefault(); for (const change of changes) p.form.method = change; showStep2(p); p.children.sink.location.href = address; }; p.enter();
     for (let i = 0; i < 4; i++) { p.inspect(); await pause(); }
-    assert.deepEqual(p.sent(), sent ?? [], name); goOn(p); assert.deepEqual(p.sent(), sent ?? ann, `${name}, over`); p.scope.__vaultInline.dispose();
+    assert.deepEqual(p.sent(), sent, name); goOn(p); p.click(p.node({tag: "button", type: "button", textContent: "Help"})); await pause(); p.unload(); p.leave(); await pause();
+    assert.deepEqual(p.sent(), sent, `${name}, over`); p.scope.__vaultInline.dispose();
   }));
 });
 for (const safari of [false, true]) test(`step 1 is recorded before the first request of step 2, wherever that appears (${safari ? "Safari" : "Chrome"})`, async () => {
@@ -939,4 +939,36 @@ for (const safari of [false, true]) test(`step 1 is recorded before the first re
     assert.ok(actions.length > sent.length, `${name}: step 2 opens`); assert.equal(actions.indexOf("remember-step1-username"), sent.length ? 0 : -1, `${name}, later=${later}`);
     p.scope.__vaultInline.dispose();
   })));
+});
+test("a form that turns into a POST only after a script sent it by GET into a blank frame is not recorded", async () => {
+  const frames = [{name: "sink", blank: true}];
+  await Promise.all(["enter", "click"].flatMap(act => [showStep2, p => { p.input.isConnected = false; }].map(async show => {
+    const p = step1Page({form: {method: undefined, target: "sink"}, frames}); p.type("ann@example.com");
+    p.on.submit = event => { event.preventDefault(); setTimeout(() => { // The frame has loaded: 303 to /done.
+      p.children.sink.location.href = "https://example.com/done"; p.form.method = "post"; show(p);
+      const password = p.field({type: "password", autocomplete: "current-password"}); p.inputs.push(password); p.scope.document.activeElement = password; p.dispatch("focusin", password);
+    }, 3); };
+    p[act](); for (let i = 0; i < 4; i++) { await pause(); p.inspect(); }
+    goOn(p); p.navigate("/account"); await pause(); p.expire(); p.unload(); p.leave(); await pause(); assert.deepEqual(p.sent(), []); p.scope.__vaultInline.dispose();
+  })));
+});
+test("a button that a handler turns into a GET sends no POST into a blank frame", async () => {
+  for (const [attrs, sent] of [[{formmethod: "get"}, []], [{formmethod: "bogus"}, []], [{formmethod: "post"}, ["ann@example.com"]], [{}, ["ann@example.com"]]]) for (const cancelled of [false, true]) {
+    const p = step1Page({form: {target: "sink"}, frames: [{name: "sink", blank: true}], quiet: true}); p.type("ann@example.com");
+    p.on.submit = event => { Object.assign(p.next.attrs, attrs); if (cancelled) { event.preventDefault(); showStep2(p); } }; p.enter();
+    assert.deepEqual(await linger(p), sent, `${JSON.stringify(attrs)}, cancelled=${cancelled}`); p.scope.__vaultInline.dispose();
+  }
+});
+test("a card field is no step 2: it opens its suggestions and records nothing", async () => {
+  const card = {type: "text", autocomplete: "cc-number", name: "cardnumber"}, code = {type: "text", autocomplete: "cc-csc", name: "cvc"};
+  const acts = {"prevented Enter": p => { p.on.keydown = event => event.preventDefault(); p.enter(); }, "no-op Enter": p => { p.next.type = "button"; p.enter(); }, "no-op press": p => { p.next.type = "button"; p.click(); }, "cancelled submit": p => { p.on.submit = event => event.preventDefault(); p.enter(); }};
+  await Promise.all(Object.entries(acts).flatMap(([name, act]) => [[card], [card, code]].flatMap(extra => [false, true].map(async safari => {
+    const p = step1Page({extra, safari}); p.type("ann@example.com"); act(p); await pause();
+    const number = p.inputs[1]; p.scope.document.activeElement = number;
+    p.dispatch("pointerdown", number); p.dispatch("focusin", number); p.dispatch("click", number, {detail: 1}); await pause(); p.inspect(); await pause();
+    assert.deepEqual(p.sent(), [], name);
+    // The fixture grants no picker, so the press and the focus can both ask for one.
+    assert.equal(p.requests.some(r => r.action === "open-inline" && r.mode === "card"), !safari, `${name}: card suggestions`);
+    p.dispatch("input", number); goOn(p); p.expire(); p.unload(); p.leave(); await pause(); assert.deepEqual(p.sent(), [], name); p.scope.__vaultInline.dispose();
+  }))));
 });

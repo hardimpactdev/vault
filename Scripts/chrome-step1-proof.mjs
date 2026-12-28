@@ -24,6 +24,7 @@ const scripted = then => `f.addEventListener("submit", e => { e.preventDefault()
 const beyond = then => `${then} side.contentDocument.body.innerHTML = '<input type="password" autocomplete="current-password" style="width:150px;height:30px">'; side.contentDocument.querySelector("input").focus();`;
 const framed = (attributes, address = "") => `<iframe width="500" height="200" ${address} data-form='${form(attributes)}'></iframe>`, page = `src="/frame"`;
 const sink = (address = "") => `<iframe name="sink" ${address} hidden></iframe>`, side = `<iframe name="side" src="/frame" width="200" height="60"></iframe>`;
+const card = `<input name="cardnumber" autocomplete="cc-number" style="display:block;width:300px">`;
 const agree = `<label><input type="checkbox" name="agree" required>I agree</label>`;
 // Another visible frame changes its own route again and again, and shows its own password field.
 const busy = `setInterval(() => side.contentWindow.history.replaceState({}, "", "/frame?" + Date.now()), 150); side.contentDocument.body.innerHTML = '<input type="hidden">';`;
@@ -160,6 +161,15 @@ export const cases = [
   ["handled without a method, username gone, password in another frame", side + form(""), handled(beyond("f.remove();")), "enter", "", true],
   ["handled POST, username stays, password in another frame", side + form(post), handled(beyond("")), "enter", "", false],
   ["handled POST, password in a section that is still opening", form(post), handled(`i.remove(); f.insertAdjacentHTML("beforeend", '<div style="height:0;overflow:hidden;transition:height 1s"><input type="password" autocomplete="current-password"></div>'); f.querySelector("div input").focus(); f.querySelector("div").style.height = "40px";`), "enter", "", true],
+  // Sent by GET into a blank frame, a POST only once that has loaded: no address proves it. `prior`:
+  // an earlier step 1 of this tab stays, also when the user goes on and leaves the page.
+  ["redirected, no method, a POST only after it was sent", sink() + form(`action="/redirect" target="sink"`), `document.querySelector("iframe").onload = () => { f.method = "post"; ${cover} };` + scripted("f.submit();"), "enter", "key", false, "prior"],
+  ["redirected, no method, a POST only after it was sent, press", sink() + form(`action="/redirect" target="sink"`), `document.querySelector("iframe").onload = () => { f.method = "post"; ${cover} };` + scripted("f.submit();"), "click", "key", false, "prior"],
+  ["no method, a POST before a script sends it", form(`action="/session"`), scripted(`f.method = "post"; f.submit();`), "enter", "", true, "prior"],
+  // F13: a card field on a checkout is no step 2.
+  ["checkout, prevented Enter, press on the card number", form(post, user + card + next), consume, "enter", "card", false, "prior"],
+  ["checkout, no-op press, press on the card number", user + card + script, "", "click", "card", false, "prior"],
+  ["checkout, cancelled submit, press on the card number", form(post, user + card + next), handled(""), "enter", "card", false, "prior"],
   // F7: a form in an open shadow root. Its submit event loses its target after dispatch.
   ["shadow root, native POST", shadow(post), "", "enter", "", true],
   ["shadow root, native POST, press, page hides its form when it unloads", shadow(post), spinner, "click", "", true],
@@ -167,7 +177,7 @@ export const cases = [
   ["shadow root, no method", shadow(`action="/session"`), "", "click", "", false],
   ["shadow root, cancelled submit, Reload", shadow(post), handled(""), "enter", "reload", false],
   ["shadow root, handled submit, step 2", shadow(post), handled("step2();"), "enter", "", true],
-].map(([name, html, js, act, then, recorded]) => ({name, act, then, recorded, lists: /password (when|at once|in another frame|in a section that is still)|^redirected/.test(name) && !name.startsWith("consumed"), page: `<!doctype html><title>login</title><style>input,button{height:30px}</style>${html}<script>
+].map(([name, html, js, act, then, recorded, prior]) => ({name, act, then, recorded, prior: Boolean(prior), lists: /password (when|at once|in another frame|in a section that is still)|^redirected/.test(name) && !name.startsWith("consumed"), page: `<!doctype html><title>login</title><style>input,button{height:30px}</style>${html}<script>
 let i, f, b;
 const step2 = () => { i.insertAdjacentHTML("afterend", '<input type="password" autocomplete="current-password">'); i.remove(); };
 // A frame with an address has to load before it can hold the form; a blank one is ready at once.
@@ -256,6 +266,12 @@ async function open(address) {
   await send("Page.enable", {}, session); await send("Emulation.setFocusEmulationEnabled", {enabled: true}, session);
   const page = {session, visit: async url => { await send("Page.navigate", {url}, session); await sleep(700); },
     back: async () => { const {currentIndex, entries} = await send("Page.getNavigationHistory", {}, session); await send("Page.navigateToHistoryEntry", {entryId: entries[currentIndex - 1].id}, session); await sleep(700); },
+    key: async () => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", {type, key: "z", ...(type === "keyDown" ? {text: "z"} : {})}, session); await sleep(300); },
+    card: async () => {
+      const [x, y] = await evaluate("(() => { const box = document.querySelector('[autocomplete=cc-number]').getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; })()", session);
+      for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", {type, x, y, button: "left", clickCount: 1}, session);
+      await sleep(1200);
+    },
     reload: async () => { await send("Page.reload", {}, session); await sleep(700); }, close: () => send("Target.closeTarget", {targetId}),
     async type(text) {
       await evaluate("i.focus()", session);
@@ -268,15 +284,18 @@ async function open(address) {
     }};
   await page.visit("https://a.example/start"); await page.visit(address); return page;
 }
-const passwordLists = url => fs.readFileSync(requests, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
-  .filter(one => one.mode === "list-login" && one.field === "password" && one.url === url);
+const requestsFor = (mode, url) => fs.readFileSync(requests, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(one => one.mode === mode && one.url === url);
+const passwordLists = url => requestsFor("list-login", url).filter(one => one.field === "password");
 let failed = 0;
 const report = (ok, name, detail = "") => { if (!ok) failed++; console.log(ok ? "PASS" : "FAIL", name, detail); };
 try {
   await sleep(1500); // The extension registers its page scripts.
   console.log((await send("Browser.getVersion")).product);
   const capture = async (one, index) => {
-    const text = `ann${index}x`, page = await open(`https://a.example/login/${index}`);
+    const text = `ann${index}x`, prior = `prior${index}x`, address = `https://a.example/login/${index}`, page = await open(one.prior ? `https://a.example/login/${plainPost}` : address);
+    if (one.prior) {
+      await evaluate("window.ready.then(() => 0)", page.session); await page.type(prior); await page.submit("enter"); await arrives(prior); await sleep(300); await page.visit(address);
+    }
     await evaluate("window.ready.then(() => 0)", page.session);
     await page.type(text);
     const typed = await evaluate("i.value", page.session);
@@ -284,13 +303,17 @@ try {
     if (one.recorded) await arrives(text); else await sleep(1500);
     if (one.lists) for (let i = 0; i < 30 && !passwordLists(`https://a.example/login/${index}`).length; i++) await sleep(100);
     if (one.then === "load") await page.visit("https://a.example/password"); else if (one.then) await page[one.then]();
+    if (one.then === "card") for (let i = 0; i < 30 && !requestsFor("list-card", address).length; i++) await sleep(100);
+    if (one.then === "key") await page.visit("https://a.example/account"); // The page ends without another word.
     const names = Object.values(await stored("vault-step1-username:")).map(value => value.username), found = names.filter(name => name === text).length;
     // Whatever step 2 asked for on this page has to know the recorded account, from its first list on.
-    const hints = passwordLists(`https://a.example/login/${index}`).map(list => list.usernameHint);
-    report(typed === text && found === Number(one.recorded) && hints.every(hint => hint === (one.recorded ? text : undefined)) && (!one.lists || hints.length > 0),
-      one.name, `recorded=${found === 1}${hints.length ? ` lists=${hints.length}` : ""}`);
+    const hints = passwordLists(address).map(list => list.usernameHint), kept = one.recorded ? text : one.prior ? prior : undefined;
+    const suggested = one.then !== "card" || requestsFor("list-card", address).length > 0, stays = !one.prior || names.includes(prior) === !one.recorded;
+    report(typed === text && found === Number(one.recorded) && hints.every(hint => hint === kept) && (!one.lists || hints.length > 0) && suggested && stays,
+      one.name, `recorded=${found === 1}${hints.length ? ` lists=${hints.length}` : ""}${suggested ? "" : " no card suggestions"}${stays ? "" : " earlier login changed"}`);
     await page.close();
   };
+  const plainPost = cases.findIndex(one => one.name === "native POST");
   const queue = cases.map((one, index) => () => capture(one, index));
   const captures = Promise.all(Array.from({length: 9}, async () => { for (let job; (job = queue.shift());) await job(); }));
 

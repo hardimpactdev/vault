@@ -245,6 +245,7 @@ import WebKit
         let cases: [(name: String, attributes: String, script: String, recorded: Bool)] = [
             ("POST into a blank frame, password at once", "method=post action=/session target=sink", "f.addEventListener('submit', e => { e.preventDefault(); f.submit(); \(cover) })", true),
             ("the same without a method", "action=/session target=sink", "f.addEventListener('submit', e => { e.preventDefault(); f.submit(); \(cover) })", false),
+            ("without a method, a POST only after it was sent", "action=/session target=sink", "f.addEventListener('submit', e => { e.preventDefault(); f.submit(); setTimeout(() => { f.method = 'post'; \(cover) }, 200) })", false),
             ("the same by GET, method restored", "method=post action=/session target=sink", "f.addEventListener('submit', e => { e.preventDefault(); f.method = 'get'; f.submit(); f.method = 'post'; \(cover) })", false),
             ("password in another frame", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); \(beyond) })", true),
             ("password in another frame, later", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); setTimeout(() => { \(beyond) }, 200) })", true),
@@ -272,7 +273,16 @@ import WebKit
                 let remembered = try XCTUnwrap(browser.log.dropFirst(before).firstIndex { $0.request.username == "public1" })
                 let asked = try XCTUnwrap(browser.log.dropFirst(before).firstIndex { ["continue", "list"].contains($0.request.action) && $0.request.field != "username" && $0.request.url.contains("/case-") })
                 XCTAssertLessThan(remembered, asked, one.name)
-            } else if !earlier { XCTAssertTrue(lists().allSatisfy { $0.narrowed == false && $0.suggestions?.count == 3 }, one.name) }
+            } else {
+                // An earlier step 1 stays as it was, also when the user goes on and leaves the page.
+                key("z", in: try XCTUnwrap(tab.owner?.window))
+                let after = try await passwordList(browser, tab, path: "/after-\(index)-\(earlier)")
+                for list in lists() + [after] {
+                    XCTAssertEqual(list.narrowed, earlier, one.name); XCTAssertEqual(list.suggestions?.count, earlier ? 1 : 3, one.name)
+                    if earlier { XCTAssertEqual(list.suggestions?.map(\.username), ["public3"], one.name) }
+                }
+                XCTAssertFalse(browser.log.dropFirst(before).contains { $0.request.username == "public1" }, one.name)
+            }
         } }
     }
 
