@@ -1,25 +1,28 @@
 #!/bin/bash
 # Public fixtures only. CI tests the published SDK and rebuilds it after tests
 # only when SDK build inputs change.
-# Usage: test-ci.sh [--preflight] [--mac] [--ssh] [--ios]   (default: all)
+# Usage: test-ci.sh [--preflight] [--core] [--mac] [--ssh] [--ios]   (default: all)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-preflight=false mac=false ssh=false ios=false
-[[ $# -gt 0 ]] || set -- --preflight --mac --ssh --ios
+preflight=false core=false mac=false ssh=false ios=false
+[[ $# -gt 0 ]] || set -- --preflight --core --mac --ssh --ios
 for mode in "$@"; do
     case "$mode" in
         --preflight) preflight=true ;;
+        --core) core=true ;;
         --mac) mac=true ;;
         --ssh) ssh=true ;;
         --ios) ios=true ;;
-        *) echo "Usage: $0 [--preflight] [--mac] [--ssh] [--ios]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--preflight] [--core] [--mac] [--ssh] [--ios]" >&2; exit 2 ;;
     esac
 done
 
 # The hardening tests also inspect the pinned SDK and run XcodeGen.
-if $preflight || $mac || $ios; then
+if $preflight || $core || $mac || $ios; then
     bash Scripts/fetch-bitwarden-sdk.sh --verify
+fi
+if $preflight || $mac || $ios; then
     command -v xcodegen > /dev/null || brew install xcodegen
 fi
 export VAULT_UI_DEMO=1
@@ -99,6 +102,19 @@ mac_skips=(
     -skip-testing:VaultMacTests/HostConfigurationTests/testProtectedKeychainUpdateRetainsSingleItem # Updating a protected item requires the shared Keychain group.
 )
 
+# The portable suites need no host app, simulator or signing.
+test_core() {
+    local log="$evidence/core.log" status
+    echo "Running VaultCore tests ($log)"
+    swift test --package-path Packages/VaultCore --scratch-path "$build/.build-ci-core" > "$log" 2>&1 || {
+        status=$?
+        grep -E '(^|: )error: |^Test Case .* failed ' "$log" || true
+        tail -n 60 "$log"
+        return "$status"
+    }
+    tail -n 5 "$log"
+}
+
 test_mac() {
     Scripts/build-chrome-focus-fixture.sh
     run_xcode_tests mac -project Vault.xcodeproj -scheme VaultMac -destination 'platform=macOS,arch=arm64' \
@@ -172,6 +188,7 @@ test_ios() {
 }
 
 # Do not put these calls in a condition: that would disable `set -e` inside them.
+if $core; then test_core; fi
 if $mac; then test_mac; fi
 if $ssh; then test_ssh; fi
 if $ios; then test_ios; fi

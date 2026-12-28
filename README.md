@@ -429,6 +429,18 @@ drive real Chrome in the build VM against the Debug build with public fixtures
 (`Tests/Chrome/Fixtures/`): page-overlay attacks on the picker, and the cold worker
 and passkey gesture paths. See notes 58 and 61 for how to run them.
 
+`Packages/VaultCore` holds the non-UI code every app and extension links. Its portable
+tests need no app, simulator or signing, only the SDK:
+
+```sh
+swift test --package-path Packages/VaultCore
+```
+
+`Scripts/test-vm.sh` runs them too. `Shared/` keeps the SwiftUI views and the resource that each
+target compiles in. Tests that show app views or read the host app's configuration live in
+`Tests/` and `MacTests/`. The Studio apps build the same VaultCore sources with
+`VAULT_STUDIO` as `VaultCoreStudio`.
+
 `project.yml` is the source of truth. Tests use public fixtures. Both
 simulator UDIDs must be distinct and belong to an available iPhone and iPad,
 respectively. The runner records their names, UDIDs, runtimes and device types
@@ -691,7 +703,8 @@ The `bitwarden-pm/bitwarden-license` feature is not enabled by the UniFFI build.
 Bitwarden SDK License v2 is not relied on for Vaultwarden usage. The SDK is unstable
 and unsupported for third-party password-manager clients.
 
-`Shared/SDKMemory.swift` and `Tests/SDKFixtures.swift` adapt Bitwarden's public
+`Packages/VaultCore/Sources/VaultCore/SDKMemory.swift` and
+`Packages/VaultCore/Tests/VaultCoreTests/Fixtures/SDKFixtures.swift` adapt Bitwarden's public
 integration-test code/vectors under GPL-3.0. The license is included at
 `Configuration/LICENSE_Bitwarden_GPL.txt`. Preserve notices and comply with GPL
 source/distribution obligations if sharing a compiled app beyond private use.

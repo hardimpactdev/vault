@@ -17,7 +17,8 @@ as `../design-kit`; read its `DESIGN.md` before you change UI.
 
 - `Scripts/fetch-bitwarden-sdk.sh` (or `Scripts/build-bitwarden-sdk.sh`), then
   `xcodegen generate`.
-- `Scripts/test-vm.sh`: signed Mac tests, iPhone/iPad simulator tests and
+- `swift test --package-path Packages/VaultCore`: portable tests without an app or simulator.
+- `Scripts/test-vm.sh`: those, signed Mac tests, iPhone/iPad simulator tests and
   extension tests. Set `VAULT_PHONE_SIMULATOR` and `VAULT_IPAD_SIMULATOR` to
   simulators you created.
 - Capture every changed screen in light and dark on Mac, iPad and iPhone, and

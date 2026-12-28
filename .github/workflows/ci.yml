@@ -169,6 +169,21 @@ jobs:
           done
           rm -rf "$VAULT_CI_BUILD_DIR" "${VAULT_CI_SOCKET_DIR:-}"
 
+  vault-core:
+    name: "Vault: VaultCore tests"
+    # Plain `swift test`: no app, simulator, signing or logged-in session, so it can run self-hosted.
+    runs-on: *apple-runner
+    timeout-minutes: 30
+    defaults: *vault-directory
+    steps:
+      - *checkout-vault
+      - *select-xcode
+      - *isolate-build
+      - *fetch-sdk
+      - name: Run VaultCore tests
+        run: bash Scripts/test-ci.sh --core
+      - *clean-build
+
   ssh-agent:
     name: "Vault: SSH agent tests"
     runs-on: *apple-runner
@@ -187,21 +202,23 @@ jobs:
   apple:
     name: "Vault: Apple tests"
     if: always()
-    needs: [apple-mac, apple-ios, ssh-agent]
+    needs: [vault-core, apple-mac, apple-ios, ssh-agent]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Verify Apple jobs
         env:
+          CORE_RESULT: ${{ needs.vault-core.result }}
           MAC_RESULT: ${{ needs.apple-mac.result }}
           IOS_RESULT: ${{ needs.apple-ios.result }}
           SSH_RESULT: ${{ needs.ssh-agent.result }}
         run: |
+          echo "vault-core: $CORE_RESULT"
           echo "apple-mac: $MAC_RESULT"
           echo "apple-ios: $IOS_RESULT"
           echo "ssh-agent: $SSH_RESULT"
-          if [[ "$MAC_RESULT" != success || "$IOS_RESULT" != success || "$SSH_RESULT" != success ]]; then
-            echo "::error::Apple tests failed (apple-mac=$MAC_RESULT, apple-ios=$IOS_RESULT, ssh-agent=$SSH_RESULT)"
+          if [[ "$CORE_RESULT" != success || "$MAC_RESULT" != success || "$IOS_RESULT" != success || "$SSH_RESULT" != success ]]; then
+            echo "::error::Apple tests failed (vault-core=$CORE_RESULT, apple-mac=$MAC_RESULT, apple-ios=$IOS_RESULT, ssh-agent=$SSH_RESULT)"
             exit 1
           fi
 
