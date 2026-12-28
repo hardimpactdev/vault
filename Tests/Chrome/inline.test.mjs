@@ -553,3 +553,16 @@ test("the alarm of an expired username ends it, and other alarms do nothing", as
   } finally { Date.now = now; }
   const p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined, "gone, not merely expired"); p.value.disconnect(); reset();
 });
+
+test("a pick whose fill already took the tab to another site does not wait for the user to come back", async () => {
+  for (const gone of [false, true]) {
+    reset(); fillOutcome = {filled: true, loginStage: "username"};
+    chrome.action.onClicked.emit({...tab}); await pause();
+    const native = nativePorts.at(-1), get = chrome.tabs.get; let calls = 0;
+    // The tab is still there when the reply is checked, and elsewhere (or closed) after the fill.
+    chrome.tabs.get = async id => { if (++calls < 2) return get(id); if (gone) throw new Error("No tab"); return {...tab, id, url: "https://sso.example/"}; };
+    native.onMessage.emit(delivered(native.messages[0])); await pause(); chrome.tabs.get = get; fillOutcome = {filled: true};
+    const p = await passwordPicker(); assert.deepEqual(step(p.request), ["password", undefined, true, null]); p.value.disconnect();
+  }
+  reset();
+});

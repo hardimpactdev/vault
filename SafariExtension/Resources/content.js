@@ -49,9 +49,15 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     if (c) { try { return c.call(scope, el); } catch {} }
     return typeof scope.contains === "function" ? scope.contains(el) : false;
   };
+  // `account`: true also accepts a field the user cannot edit; "rendered" accepts every field
+  // the user can see, whatever the page says about it, and no other.
   function visible(el, account = false) {
-    if (!el?.getClientRects || (!account && (el.disabled || el.readOnly)) || el.type === "hidden" ||
-        attr(el, "aria-hidden") === "true" || !el.getClientRects().length) return false;
+    if (account === "rendered") return rendered(el);
+    return Boolean(el?.getClientRects) && (account || !(el.disabled || el.readOnly)) &&
+      attr(el, "aria-hidden") !== "true" && shown(el);
+  }
+  function shown(el) {
+    if (el.type === "hidden" || !el.getClientRects().length) return false;
     const css = style(el);
     if (css.visibility !== "visible" || css.display === "none" || (Number(css.opacity) === 0 && !otpOverlay(el))) return false;
     for (let node = nodeParent(el); node; node = nodeParent(node)) {
@@ -62,6 +68,34 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     }
     const frame = el.ownerDocument?.defaultView?.frameElement;
     return !frame || visible(frame, true);
+  }
+  // Not tiny (1px "sr-only"), clipped away, or placed outside the page (left:-9999px).
+  function placed(el) {
+    const box = el.getBoundingClientRect?.();
+    if (!box) return true;
+    if (box.width < 4 || box.height < 4) return false;
+    const view = el.ownerDocument?.defaultView ?? globalThis, page = el.ownerDocument?.documentElement;
+    const x = view.scrollX ?? 0, y = view.scrollY ?? 0;
+    if (box.right + x <= 0 || box.bottom + y <= 0) return false;
+    const width = Math.max(page?.scrollWidth ?? 0, view.innerWidth ?? 0), height = Math.max(page?.scrollHeight ?? 0, view.innerHeight ?? 0);
+    if ((width && box.left + x >= width) || (height && box.top + y >= height)) return false;
+    const css = (view.getComputedStyle ?? globalThis.getComputedStyle)?.(el);
+    return !(css && /^inset\(\s*50%|^rect\(\s*0(px)?[ ,]+0(px)?[ ,]+0(px)?[ ,]+0(px)?\s*\)/.test(`${css.clipPath ?? ""}${css.clip ?? ""}`.replace(/^none/, "")));
+  }
+  function rendered(el) {
+    if (!el?.getClientRects || !shown(el) || !placed(el)) return false;
+    // A collapsed section or the next slide of a form: an ancestor cuts the field off.
+    let {left, top, right, bottom} = el.getBoundingClientRect?.() ?? {};
+    for (let node = nodeParent(el); node; node = nodeParent(node)) {
+      if (["BODY", "HTML"].includes(node.tagName)) break; // The page itself scrolls.
+      const css = style(node), cuts = value => ["hidden", "clip"].includes(value);
+      if (["inline", "contents"].includes(css.display) || !(cuts(css.overflowX) || cuts(css.overflowY))) continue;
+      const box = node.getBoundingClientRect();
+      if (cuts(css.overflowX)) { left = Math.max(left, box.left); right = Math.min(right, box.right); }
+      if (cuts(css.overflowY)) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.bottom); }
+      if (right - left < 4 || bottom - top < 4) return false;
+    }
+    return true;
   }
   function labelText(el) {
     const scope = el.getRootNode?.() ?? el.ownerDocument ?? document;
@@ -212,7 +246,7 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     return el.maxLength === 1 || el.autocomplete === "one-time-code" || !!splitCodeGroup(el);
   }
   const unrelatedField = el => el.type === "search" || unrelatedCode(tokens(`${el.name} ${el.id}`));
-  if (root === "helpers") return {classify, visible, cardRole, passwordForm, codeBox, unrelatedField, nodeParent, nodeContains};
+  if (root === "helpers") return {classify, visible, placed, cardRole, passwordForm, codeBox, unrelatedField, nodeParent, nodeContains};
   const roots = [], allInputs = [], allSelects = [], seen = new Set();
   function collect(scope) {
     if (seen.has(scope)) return;
@@ -646,22 +680,9 @@ globalThis.__vaultCardPlan = (() => {
     // Sites reformat card values as they are typed, so compare digits where they matter.
     const same = (el, value) => el.tagName === "SELECT" || ["cc-number", "cc-exp", "cc-exp-month", "cc-exp-year", "cc-csc"].includes(cardRole(el))
       ? digits(el.value) === digits(value) && (el.tagName !== "SELECT" || el.value === value) : el.value === value;
-    // Never write card data into a field the user cannot see: tiny (1px "sr-only"),
-    // clipped away, or placed outside the page (left:-9999px). Such fields are
-    // skipped; a hidden number field refuses the fill.
-    const seen = el => {
-      const box = el.getBoundingClientRect?.();
-      if (!box) return true;
-      if (box.width < 4 || box.height < 4) return false;
-      const view = el.ownerDocument?.defaultView ?? globalThis, page = el.ownerDocument?.documentElement;
-      const x = view.scrollX ?? 0, y = view.scrollY ?? 0;
-      if (box.right + x <= 0 || box.bottom + y <= 0) return false;
-      const width = Math.max(page?.scrollWidth ?? 0, view.innerWidth ?? 0), height = Math.max(page?.scrollHeight ?? 0, view.innerHeight ?? 0);
-      if ((width && box.left + x >= width) || (height && box.top + y >= height)) return false;
-      const css = (view.getComputedStyle ?? globalThis.getComputedStyle)?.(el);
-      if (css && /^inset\(\s*50%|^rect\(\s*0(px)?[ ,]+0(px)?[ ,]+0(px)?[ ,]+0(px)?\s*\)/.test(`${css.clipPath ?? ""}${css.clip ?? ""}`.replace(/^none/, ""))) return false;
-      return true;
-    };
+    // Never write card data into a field the user cannot see. Such fields are skipped;
+    // a hidden number field refuses the fill.
+    const {placed: seen} = globalThis.__vaultDetectFields("helpers");
     if (targets.some(el => cardRole(el) === "cc-number" && !seen(el))) return {error: "The card number field is hidden. Fill this form manually."};
     targets = targets.filter(seen);
     const roles = targets.map(el => cardRole(el));

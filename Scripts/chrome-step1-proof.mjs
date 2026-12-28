@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+// Real-Chrome proof for security-review/70 (public fixtures only, no Vault app needed).
+// Loads an unpacked copy of the extension in a temporary profile, types and submits with
+// trusted input events and reads what the worker stored for the tab.
+//
+//   CHROME=<binary> node Scripts/chrome-step1-proof.mjs [ChromeExtension dir]
+//   node Scripts/chrome-step1-proof.mjs --cases    (the capture cases as JSON, for another engine)
+//
+// Page.reload and history navigation over DevTools start in the browser, like its own buttons.
+import {spawn, execFileSync} from "node:child_process";
+import fs from "node:fs"; import http from "node:http"; import https from "node:https"; import os from "node:os"; import path from "node:path";
+
+const user = `<input name="email" autocomplete="username">`, next = `<button>Next</button>`, script = `<button type="button">Next</button>`;
+const form = (attributes, inner = user + next) => `<form ${attributes}>${inner}</form>`, post = `method="post" action="/session"`;
+const consume = `i.addEventListener("keydown", e => { if (e.key === "Enter") e.preventDefault(); });`;
+const enter = then => `i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); setTimeout(() => { ${then} }, 300); } });`;
+const handled = then => `f.addEventListener("submit", e => { e.preventDefault(); setTimeout(() => { ${then} }, 300); });`;
+const spinner = `addEventListener("beforeunload", () => { i.style.display = "none"; });`;
+const shadow = (attributes, inner) => `<x-login><template shadowrootmode="open">${form(attributes, inner)}</template></x-login>`;
+const beside = (extra, inner = user) => form(post, inner + extra + next);
+// [name, html, page script, key or press, what the user does next, recorded]. `step2()` swaps
+// the username for a password field. i, f and b are the username field, form and button.
+export const cases = [
+  // F1: only the page's own submission or navigation counts.
+  ["no-op Enter, Reload", user + script, "", "enter", "reload", false],
+  ["no-op Enter, Reload, page hides its form when it unloads", user + script, spinner, "enter", "reload", false],
+  ["consumed Enter, Reload", form(post), consume, "enter", "reload", false],
+  ["consumed Enter, Back, page hides its form when it unloads", form(post), consume + spinner, "enter", "back", false],
+  ["consumed Enter, address bar", form(post), consume, "enter", "load", false],
+  ["no-op Enter, Back within the page", user + script, `history.pushState({}, "", "?b"); addEventListener("popstate", () => step2());`, "enter", "back", false],
+  ["no-op press, Reload", user + script, "", "click", "reload", false],
+  ["cancelled default click, Reload", form(post), `b.addEventListener("click", e => e.preventDefault());`, "enter", "reload", false],
+  ["cancelled submit, Reload", form(post), handled(""), "enter", "reload", false],
+  ["consumed Enter, script navigates", form(post), enter(`location.href = "/password";`), "enter", "", true],
+  ["consumed Enter, script navigates, page hides its form when it unloads", form(post), spinner + enter(`location.href = "/password";`), "enter", "", true],
+  ["consumed Enter, script reloads", form(post), enter("location.reload();"), "enter", "", true],
+  ["handled submit, new route", form(post), handled(`history.pushState({}, "", "/password"); step2();`), "enter", "", true],
+  ["press, hash route", user + script, `b.addEventListener("click", () => setTimeout(() => { location.hash = "#/password"; }, 300));`, "click", "", true],
+  // F2: an effective GET is not recorded.
+  ["native POST", form(post), "", "enter", "", true],
+  ["native, no method", form(`action="/session"`), "", "enter", "", false],
+  ["native, invalid method", form(`method="put" action="/session"`), "", "click", "", false],
+  ["native, no method, page hides its form when it unloads", form(`action="/session"`), spinner, "click", "", false],
+  ["POST changed to GET late", form(post), `f.addEventListener("submit", () => { f.method = "get"; });`, "enter", "", false],
+  ["no method changed to POST late", form(`action="/session"`), `f.addEventListener("submit", () => { f.method = "post"; });`, "enter", "", true],
+  ["no method, handled", form(`action="/session"`), handled("step2();"), "enter", "", true],
+  ["no method, same address, script navigates", form(""), handled(`location.href = location.pathname + "?step=2";`), "enter", "", true],
+  ["form.submit() by GET", form(`action="/session"`, user + script), `b.addEventListener("click", () => f.submit());`, "click", "", false],
+  ["form.submit() by GET, field without a name", form(`action="/session"`, `<input autocomplete="username"><input type="hidden" name="next" value="1">` + script), `b.addEventListener("click", () => f.submit());`, "click", "", false],
+  ["form.submit() by POST", form(post, user + script), `b.addEventListener("click", () => f.submit());`, "click", "", true],
+  // F6: a secret field on screen means this is not step 1.
+  ["disabled password", beside(`<input type="password" disabled>`), handled(`document.querySelector("[type=password]").disabled = false;`), "enter", "", false],
+  ["disabled password, press", beside(`<input type="password" disabled>`), "", "click", "", false],
+  ["read-only code", beside(`<input name="code" autocomplete="one-time-code" readonly>`), "", "enter", "", false],
+  ["disabled split code", beside(`<div>${`<input inputmode="numeric" maxlength="1" style="width:30px" disabled>`.repeat(6)}</div>`), "", "enter", "", false],
+  ["password in a disabled fieldset", beside(`<fieldset disabled><input type="password"></fieldset>`), "", "enter", "", false],
+  ["aria-hidden password on screen", beside(`<input type="password" aria-hidden="true" tabindex="-1" disabled>`), "", "enter", "", false],
+  ["hidden password", beside(`<input type="password" style="display:none">`), "", "enter", "", true],
+  ["1px password", beside(`<input type="password" tabindex="-1" style="position:absolute;width:1px;height:1px;padding:0;border:0">`), "", "enter", "", true],
+  ["password outside the page", beside(`<input type="password" tabindex="-1" style="position:absolute;left:-9999px">`), "", "enter", "", true],
+  ["password in a collapsed section, which opens", beside(`<div style="height:0;overflow:hidden"><input type="password" disabled></div>`), handled(`document.querySelector("div").style.height = "auto";`), "enter", "", true],
+  // F7: a form in an open shadow root. Its submit event loses its target after dispatch.
+  ["shadow root, native POST", shadow(post), "", "enter", "", true],
+  ["shadow root, native POST, press, page hides its form when it unloads", shadow(post), spinner, "click", "", true],
+  ["shadow root, POST changed to GET late", shadow(post), `f.addEventListener("submit", () => { f.method = "get"; });`, "enter", "", false],
+  ["shadow root, no method", shadow(`action="/session"`), "", "click", "", false],
+  ["shadow root, cancelled submit, Reload", shadow(post), handled(""), "enter", "reload", false],
+  ["shadow root, handled submit, step 2", shadow(post), handled("step2();"), "enter", "", true],
+].map(([name, html, js, act, then, recorded]) => ({name, act, then, recorded, page: `<!doctype html><title>login</title><style>input,button{height:30px}</style>${html}<script>
+const root = document.querySelector("x-login")?.shadowRoot ?? document, i = root.querySelector("[autocomplete=username]"), f = root.querySelector("form"), b = root.querySelector("button");
+const step2 = () => { i.insertAdjacentHTML("afterend", '<input type="password" autocomplete="current-password">'); i.remove(); };
+window.pressed = false; b.addEventListener("click", () => { window.pressed = true; }, true);${js}</script>`}));
+if (process.argv[2] === "--cases") { process.stdout.write(JSON.stringify(cases)); process.exit(0); }
+
+const source = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, "../ChromeExtension"));
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "vault-step1-proof-")), extension = path.join(work, "extension");
+fs.cpSync(source, extension, {recursive: true});
+const manifest = JSON.parse(fs.readFileSync(path.join(extension, "manifest.json"), "utf8"));
+manifest.host_permissions = ["https://*/*"]; // Granted at install instead of through the setup page.
+fs.writeFileSync(path.join(extension, "manifest.json"), JSON.stringify(manifest));
+execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=a.example", "-days", "1", "-keyout", `${work}/key.pem`, "-out", `${work}/cert.pem`], {stdio: "ignore"});
+const serve = (req, res) => {
+  req.resume(); const [, kind, index] = new URL(req.url, "https://a.example").pathname.split("/");
+  res.writeHead(200, {"content-type": "text/html; charset=utf-8"});
+  res.end(kind === "login" ? cases[index].page : "<!doctype html><title>other</title><p>Public page");
+};
+const secure = https.createServer({key: fs.readFileSync(`${work}/key.pem`), cert: fs.readFileSync(`${work}/cert.pem`)}, serve), plain = http.createServer(serve);
+for (const server of [secure, plain]) await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const chrome = spawn(process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", ["--headless=new", `--user-data-dir=${work}/profile`,
+  "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check", "--window-size=900,700",
+  `--host-resolver-rules=MAP *.example:443 127.0.0.1:${secure.address().port}, MAP *.example:80 127.0.0.1:${plain.address().port}`, "about:blank"], {stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"]});
+let id = 0, buffer = ""; const waiting = new Map();
+chrome.stdio[4].on("data", chunk => {
+  buffer += chunk;
+  for (let end; (end = buffer.indexOf("\0")) >= 0; buffer = buffer.slice(end + 1)) {
+    const message = JSON.parse(buffer.slice(0, end)), call = waiting.get(message.id);
+    if (call) { waiting.delete(message.id); message.error ? call.reject(new Error(`${call.method}: ${message.error.message}`)) : call.resolve(message.result); }
+  }
+});
+const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+  waiting.set(++id, {resolve, reject, method}); chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + "\0");
+});
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const evaluate = async (expression, session) => {
+  const {result, exceptionDetails} = await send("Runtime.evaluate", {expression, awaitPromise: true, returnByValue: true}, session);
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+  return result.value;
+};
+const attach = async targetId => (await send("Target.attachToTarget", {targetId, flatten: true})).sessionId;
+const {id: extensionId} = await send("Extensions.loadUnpacked", {path: fs.realpathSync(extension)});
+async function worker(expression) {
+  for (let attempt = 0; attempt < 40; attempt++, await sleep(100)) {
+    const target = (await send("Target.getTargets")).targetInfos.find(t => t.type === "service_worker" && t.url.includes(extensionId));
+    if (target) { const session = await attach(target.targetId); try { return await evaluate(expression, session); } finally { send("Target.detachFromTarget", {sessionId: session}).catch(() => {}); } }
+  }
+  throw new Error("The worker is not running.");
+}
+const stored = async prefix => Object.fromEntries(Object.entries(await worker("chrome.storage.session.get()")).filter(([key]) => key.startsWith(prefix)));
+// Waits for a name that has to arrive. Where none may arrive, the callers wait a fixed time.
+async function arrives(text) {
+  for (const end = Date.now() + 5000; Date.now() < end; await sleep(100)) {
+    const found = Object.entries(await stored("vault-step1-username:")).find(([, value]) => value.username === text);
+    if (found) return found[0];
+  }
+}
+// Each page has its own window, so that all of them are visible and focused at once.
+async function open(address) {
+  const {targetId} = await send("Target.createTarget", {url: "about:blank", newWindow: true}), session = await attach(targetId);
+  await send("Page.enable", {}, session); await send("Emulation.setFocusEmulationEnabled", {enabled: true}, session);
+  const page = {session, visit: async url => { await send("Page.navigate", {url}, session); await sleep(700); },
+    back: async () => { const {currentIndex, entries} = await send("Page.getNavigationHistory", {}, session); await send("Page.navigateToHistoryEntry", {entryId: entries[currentIndex - 1].id}, session); await sleep(700); },
+    reload: async () => { await send("Page.reload", {}, session); await sleep(700); }, close: () => send("Target.closeTarget", {targetId}),
+    async type(text) {
+      await evaluate("i.focus()", session);
+      for (const key of text) { await send("Input.dispatchKeyEvent", {type: "keyDown", key, text: key}, session); await send("Input.dispatchKeyEvent", {type: "keyUp", key}, session); }
+    },
+    async submit(act) {
+      if (act === "enter") { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", {type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? {text: "\r"} : {})}, session); return; }
+      const [x, y] = await evaluate("(() => { const box = b.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; })()", session);
+      for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", {type, x, y, button: "left", clickCount: 1}, session);
+    }};
+  await page.visit("https://a.example/start"); await page.visit(address); return page;
+}
+let failed = 0;
+const report = (ok, name, detail = "") => { if (!ok) failed++; console.log(ok ? "PASS" : "FAIL", name, detail); };
+try {
+  await sleep(1500); // The extension registers its page scripts.
+  console.log((await send("Browser.getVersion")).product);
+  const capture = async (one, index) => {
+    const text = `ann${index}x`, page = await open(`https://a.example/login/${index}`);
+    await page.type(text);
+    const typed = await evaluate("i.value", page.session);
+    await page.submit(one.act);
+    if (one.recorded) await arrives(text); else await sleep(1500);
+    if (one.then === "load") await page.visit("https://a.example/password"); else if (one.then) await page[one.then]();
+    const names = Object.values(await stored("vault-step1-username:")).map(value => value.username), found = names.filter(name => name === text).length;
+    report(typed === text && found === Number(one.recorded), one.name, `recorded=${found === 1}`);
+    await page.close();
+  };
+  const queue = cases.map((one, index) => () => capture(one, index));
+  await Promise.all(Array.from({length: 6}, async () => { for (let job; (job = queue.shift());) await job(); }));
+
+  // F4: the tab leaves the site and comes back. The other tab keeps its own step 1.
+  const start = cases.findIndex(one => one.name === "native POST"), login = `https://a.example/login/${start}`;
+  const begin = async text => { const page = await open(login); await page.type(text); await page.submit("enter"); await arrives(text); return page; };
+  const keyOf = async text => Object.entries(await stored("vault-step1-username:")).find(([, value]) => value.username === text)?.[0];
+  const other = await begin("otherx"), leaving = [["another site", "https://b.example/help"], ["another port", "https://a.example:8443/help"], ["an address Chrome hides", "http://b.example/help"], ["a browser page", "chrome://version"]];
+  for (const [index, [name, away]] of leaving.entries()) {
+    const text = `leave${index}x`, page = await begin(text), key = await keyOf(text), tab = key?.split(":")[1];
+    await page.visit("https://a.example/password"); await page.reload();
+    const kept = await keyOf(text) === key && Boolean(key);
+    await page.visit(away); await page.back(); report(kept && !await keyOf(text), `typed step 1, ${name} and back`, `kept on its own site=${kept}`);
+    // A Vault pick on step 1, as the worker stores it.
+    const pick = `vault-login-next:${tab}`;
+    await worker(`chrome.storage.session.set({${JSON.stringify(pick)}: {itemID: "00000000-0000-0000-0000-000000000001", origin: "https://a.example", time: Date.now()}})`);
+    await page.visit("https://a.example/password"); const stays = pick in await stored("vault-login-next:");
+    await page.visit(away); await page.back(); report(stays && !(pick in await stored("vault-login-next:")), `picked step 1, ${name} and back`, `kept on its own site=${stays}`);
+    await page.close();
+  }
+  report(Boolean(await keyOf("otherx")), "another tab keeps its step 1");
+
+  // F5: nothing but the alarm removes an expired name after Chrome stopped the worker.
+  const key = await keyOf("otherx"), alarm = await worker(`chrome.alarms.get(${JSON.stringify(key)})`), entry = (await stored(key))[key];
+  report(Math.abs(alarm?.scheduledTime - entry.time - 300000) < 1000, "an alarm is set for five minutes after step 1");
+  await worker(`(async () => { const key = ${JSON.stringify(key)}, value = (await chrome.storage.session.get(key))[key];
+    await chrome.storage.session.set({[key]: {...value, time: Date.now() - 299000}}); await chrome.alarms.create(key, {when: Date.now() + 3000}); })()`);
+  await send("ServiceWorker.enable", {}, other.session).catch(() => {});
+  const running = async () => (await send("Target.getTargets")).targetInfos.find(t => t.type === "service_worker" && t.url.includes(extensionId));
+  await send("Target.closeTarget", {targetId: (await running()).targetId}); await sleep(1000);
+  const stopped = !await running(); await sleep(4500);
+  report(stopped && !(key in await stored(key)), "the alarm removes the expired name after the worker stopped", `stopped=${stopped}`);
+} finally {
+  chrome.kill(); secure.close(); plain.close(); await sleep(300); fs.rmSync(work, {recursive: true, force: true, maxRetries: 5});
+}
+console.log(failed ? `${failed} failed` : "All passed"); process.exit(failed ? 1 : 0);

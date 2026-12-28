@@ -10,19 +10,26 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
   script. A script `input` event, an empty field, a Vault fill, `pagehide` and disposal
   delete it. No key press is sent, stored or logged because of this feature.
 - A page is step 1 only if it is HTTPS, has no password, new-password or code field on
-  screen, and has one filled, valid username field whose text is exactly what was typed. A
-  disabled or read-only secret field on screen counts; a hidden one does not. The form and
+  screen, and has one filled, valid username field whose text is exactly what was typed.
+  What counts is whether the user can see the secret field, also when it is disabled,
+  read-only or `aria-hidden`. One that is tiny, off the page, clipped or in a collapsed
+  section does not count. The form and
   all its submit buttons must pass `allowedAction`: same origin, HTTPS, no explicit GET.
 - A trusted submit, a trusted click on the button Vault itself would press, or a trusted
   plain Enter starts a submission. It is sent only when one of these proves it real:
   - The browser sends the form: the submit was not cancelled, and after the page's handlers
     the form goes to this origin by POST (`safeSubmission`). A missing or invalid method, or
     one changed to GET at the last moment, is a GET and is not recorded.
-  - The page starts a navigation of this origin (`navigate` event of the Navigation API).
-    A form that a script sends by GET is recognized by its address and not recorded.
+  - The page starts a navigation of this origin (`navigate` event of the Navigation API),
+    also a reload. A form that a script sends by GET is recognized by its address, which is
+    its action with a query of its own controls, and not recorded.
   - The username field goes away, or a password or code field appears.
 - That the page goes away proves nothing. The browser's own Reload and address bar send no
-  `navigate` event; `reload` and `traverse` (Back) end the attempt.
+  `navigate` event, and a step through the history (`traverse`) ends the attempt. It is
+  decided at `beforeunload`, so a page that then hides its form behind a spinner does not
+  look like step 2.
+- A submit event from an open shadow root loses its target after dispatch, so the form and
+  button are kept from the capture phase.
 - It is dropped after 10 seconds, when its click was cancelled, when the user types, presses
   another key or uses another control, or when a script puts other text in the field.
   Enter makes the browser click the default button, so a cancelled click covers Enter too.
@@ -44,7 +51,10 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
   if the user comes back. The workers follow `tabs.onUpdated`. An address the browser hides
   from the extension counts as another origin. Safari's worker keeps the tab, document and
   origin of the login in session storage (permission `storage`), never the username, so
-  this also works after Safari stopped it.
+  this also works after Safari stopped it. That mark stays until Vault confirms that it
+  forgot; until then neither a list nor a password is asked for in that tab.
+- A page can use a filled username at once and take the tab elsewhere. Both workers check the
+  tab again after they stored the pick.
 - The message can arrive after the submission replaced the page. The workers then rely on the
   browser's own sender tab and origin, and require the tab to still be on that origin.
 - A Vault pick and a typed username replace each other. A typed one also drops the recent
@@ -70,14 +80,18 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
 
 - Same tab and exact origin only. A sign-in that continues on another origin is not narrowed.
 - A page that cancels the click itself and then moves on without a submit is not recorded.
-- A page that handles Enter and then reloads itself with `location.reload()` is not
-  recorded, because that looks like the browser's Reload.
-- A script-started navigation to a GET form's own address with the username in the query is
-  taken for that form and not recorded.
+- A page that handles the submission and then goes back with `history.back()` is not
+  recorded, because that looks like the user's Back.
+- A script-started navigation to a GET form's own address, with only that form's controls in
+  the query, is taken for that form and not recorded.
 - A page can measure the picker's height (note 58), so it can tell a short list from a long one.
 
 ## Tests
 
 `Tests/Chrome` (`inline-viewport`, `inline`, `picker`, `recent-account`, `login-submit`,
 `inline-activation`), `Tests/Safari` (`background`, `packaging`), `MacTests/ChromeProtocolTests`
-and `Tests/SafariBrokerTests`. Not tested here: live Chrome and Safari.
+and `Tests/SafariBrokerTests`. `Scripts/chrome-step1-proof.mjs` runs the extension in real
+Chrome with trusted input: 41 capture cases, leaving a site and coming back, and the alarm
+after the worker stopped. It needs no Vault app. The same capture cases passed in a
+`WKWebView` with Safari's packaged scripts. Not tested here: the live Safari extension, and
+Vault's lists in a live browser.

@@ -164,7 +164,10 @@ globalThis.chrome ??= globalThis.browser;
       send({action: "filter-inline", token, edit, query: anchor.value});
     }, filterDelay);
   }
-  function discardStep1() { step1 = null; clearTimeout(step1Timer); }
+  function discardStep1() {
+    step1 = null; clearTimeout(step1Timer);
+    removeEventListener("beforeunload", onBeforeUnload);
+  }
   function forgetStep1() { discardStep1(); trustedValues = new WeakMap(); typedUsername = false; }
   function trackTyped(event) {
     const el = event.composedPath()[0];
@@ -174,8 +177,8 @@ globalThis.chrome ??= globalThis.browser;
     if (!event.isTrusted || el.tagName !== "INPUT" || !el.value || classify(el) !== "username") { trustedValues.delete(el); return; }
     trustedValues.set(el, el.value); typedUsername = true;
   }
-  // On screen counts, also while the page keeps the field disabled or read-only.
-  const secretField = el => visible(el, true) && (el.type === "password" || ["password", "new-password", "code"].includes(classify(el, true)));
+  // On screen counts, also while the page keeps the field disabled, read-only or aria-hidden.
+  const secretField = el => visible(el, "rendered") && (el.type === "password" || ["password", "new-password", "code"].includes(classify(el, "rendered")));
   // The username of a page that asks for nothing else, while it is exactly what the user typed.
   function typedStep1() {
     const policy = globalThis.__vaultFormPolicy;
@@ -194,6 +197,7 @@ globalThis.chrome ??= globalThis.browser;
     const {el, value, username} = typed;
     step1 = {el, value, username, url: location.href, ...how};
     step1Timer = setTimeout(discardStep1, step1Window);
+    addEventListener("beforeunload", onBeforeUnload);
   }
   function sendStep1() {
     const {username} = step1;
@@ -207,18 +211,24 @@ globalThis.chrome ??= globalThis.browser;
     // A redraw can replace the field with a copy of itself; that is still step 1.
     return (!el.isConnected || !visible(el, true)) && !fields.usernames.some(other => other !== el && other.value === value);
   }
-  // A navigation that the page started to another address of this origin. True, false, or null
-  // if it does not decide anything. A form that is sent by GET is no login step, also when a
-  // script sends it without a submit event.
-  function step1Moved({el, value, url}, {destination, defaultPrevented}) {
+  // Whether `to` is what the browser makes of this form when it sends it by GET: the action
+  // with a query of the form's own controls. A script can send it without a submit event.
+  function sentByGet(form, {el, value}, to) {
+    const {safeSubmission, formProperty} = globalThis.__vaultFormPolicy;
+    if (!form || safeSubmission(form, null)) return false;
+    const names = new Set([...formProperty(form, "elements")].map(control => control.name).filter(Boolean));
+    return to.pathname === new URL(formProperty(form, "action"), location.href).pathname && to.href.includes("?") &&
+      [...to.searchParams.keys()].every(name => names.has(name)) && (!el.name || to.searchParams.get(el.name) === value);
+  }
+  // A navigation that the page started. True for another page of this origin, also at the same
+  // address; false if it is no login step; null if it does not decide anything.
+  function step1Moved(current, {destination, defaultPrevented}) {
     if (defaultPrevented) return null;
     // A lone "#" is a link without a target.
-    const address = value => value.replace(/#$/, ""), to = new URL(destination.url), {form} = el;
+    const address = value => value.replace(/#$/, ""), to = new URL(destination.url);
     if (to.origin !== location.origin) return false;
-    if (destination.sameDocument && address(to.href) === address(url)) return null;
-    const {safeSubmission, formProperty} = globalThis.__vaultFormPolicy;
-    return !form || safeSubmission(form, null) || to.pathname !== new URL(formProperty(form, "action"), location.href).pathname ||
-      to.searchParams.get(el.name) !== value;
+    if (destination.sameDocument && address(to.href) === address(current.url)) return null;
+    return !sentByGet(current.el.form, current, to);
   }
   // Runs before anything that can open or fill step 2, so the worker hears of step 1 first.
   // That the page goes away proves nothing: the user can reload it or go back.
@@ -226,10 +236,10 @@ globalThis.chrome ??= globalThis.browser;
     if (!step1) return;
     const {el, value, click, submit, move} = step1;
     if (click?.defaultPrevented || (el.value && el.value !== value)) return discardStep1();
-    if (submit && !submit.defaultPrevented && submit.target.isConnected !== false) {
+    if (submit && !submit.event.defaultPrevented && submit.form.isConnected !== false) {
       // The browser sends the form as the page's handlers leave it: a method they changed counts.
-      const safe = globalThis.__vaultFormPolicy.safeSubmission(submit.target, submit.submitter);
-      if (!submit.eventPhase) return safe && el.value === value ? sendStep1() : discardStep1();
+      const safe = globalThis.__vaultFormPolicy.safeSubmission(submit.form, submit.submitter);
+      if (!submit.event.eventPhase) return safe && el.value === value ? sendStep1() : discardStep1();
       if (!safe) return; // A handler can still cancel it.
     }
     if (move && !move.eventPhase) {
@@ -239,10 +249,14 @@ globalThis.chrome ??= globalThis.browser;
     }
     if (!leaving && step1Passed(step1)) sendStep1();
   }
-  // The browser reports reloads and history steps as such, and its own address bar not at all.
+  // The page is about to go. Decide now: what its own handlers do to the form from here on, such
+  // as hiding it behind a spinner, says nothing about step 1.
+  function onBeforeUnload() { settleStep1(true); discardStep1(); }
+  // The browser's own Reload and address bar send no such event, so a reload here is the page's.
+  // A step through the history can be the user's Back.
   function onNavigate(event) {
     if (!step1 || event.downloadRequest != null) return;
-    if (["reload", "traverse"].includes(event.navigationType)) return discardStep1();
+    if (event.navigationType === "traverse") return discardStep1();
     step1.move = event;
     setTimeout(settleStep1, 0);
   }
@@ -254,7 +268,8 @@ globalThis.chrome ??= globalThis.browser;
     const typed = armed ?? typedStep1();
     if (!typed || typed.el.form !== form || !globalThis.__vaultFormPolicy.allowedAction(typed.el) ||
         (event.submitter && globalThis.__vaultAutoSubmit.decoy(event.submitter))) return discardStep1();
-    armStep1(typed, {submit: event});
+    // After dispatch, an event from inside a shadow root no longer has its target.
+    armStep1(typed, {submit: {event, form, submitter: event.submitter}});
     // Decided after the page's handlers. A cancelled submit waits for the page to move on.
     setTimeout(settleStep1, 0);
   }

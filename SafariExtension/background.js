@@ -113,13 +113,39 @@ async function rememberStep1(message, sender) {
   await setStep1Mark(source);
   await native(source, "remember-username", {username});
 }
+// Null for an address that Safari hides because Vault has no access to that site.
+function originOf(url) { try { return new URL(url).origin; } catch { return null; } }
 // The tab closed, or shows another origin: that login is over, also if the user comes back.
+// The mark stays, as `left`, until Vault has confirmed that it forgot.
 async function leaveStep1(tabId, origin = null) {
-  const key = step1Mark(tabId), source = (await api.storage.session.get(key))[key];
-  if (!source || new URL(source.url).origin === origin) return;
+  const key = step1Mark(tabId), mark = (await api.storage.session.get(key))[key];
+  if (!mark || (!mark.left && originOf(mark.url) === origin)) return;
+  if (!mark.left) await api.storage.session.set({[key]: {...mark, left: true}});
+  // Without a username, Vault forgets the step 1 it has for this tab. "locked" comes from the
+  // extension's own transport: Vault is not running, so there is nothing to forget.
+  const {status} = await native(mark, "remember-username");
+  if (!["forgotten", "locked"].includes(status)) throw new Error("Vault did not answer.");
   await api.storage.session.remove(key);
-  // Without a username, Vault forgets the step 1 it has for this tab.
-  await native(source, "remember-username");
+}
+// Step 2 may ask only after every earlier change, and not while Vault can still have a login
+// that the tab left.
+async function step1Ready({tabId, url}) {
+  let ready = false;
+  await changeStep1(tabId, async () => { await leaveStep1(tabId, originOf(url)); ready = true; });
+  if (!ready) throw new Error("Vault could not connect. Open Vault and try again.");
+}
+// Commits a pick on step 1. The page can use the filled username at once and take the tab
+// elsewhere, before or after Vault has the pick.
+async function commitStep1(source, commit) {
+  let committed, failure = new Error("Filled. Continue manually; the account handoff expired.");
+  await changeStep1(source.tabId, async () => {
+    await setStep1Mark(source);
+    try { committed = await commit(); } catch (error) { failure = error; }
+    const current = await api.tabs.get(source.tabId).catch(() => null);
+    await leaveStep1(source.tabId, originOf(current?.url));
+  });
+  if (!committed) throw failure;
+  return committed;
 }
 function typed(message, sender) {
   // Synchronous: a click handled after this message must find the old rows gone. The
@@ -163,8 +189,8 @@ async function apply(source, response, automaticPassword = false, replacement = 
     if (result?.superseded) return false;
     if (!result?.filled) throw new Error(result?.error || "The form changed.");
     const stage = source.mode === "code" ? source.mode : result.loginStage;
-    const committed = await native(source, "commit", {token: response.token, stage});
-    if (stage === "username") await changeStep1(source.tabId, () => setStep1Mark(source));
+    const commit = () => native(source, "commit", {token: response.token, stage});
+    const committed = await (stage === "username" ? commitStep1(source, commit) : commit());
     if (committed.status !== "committed") throw new Error("Filled. Continue manually; the account handoff expired.");
     for (const key of attempts) if (key.startsWith(`${source.tabId}:`)) attempts.delete(key);
     // Payment forms are never submitted for the user.
@@ -180,7 +206,7 @@ async function automatic(source) {
   if (pending.has(source.tabId) || attempts.has(key)) return false;
   pending.add(source.tabId);
   try {
-    await step1Pending.get(source.tabId);
+    await step1Ready(source);
     const inspection = await fields(source, source.mode === "login" ? "inspect-password" : "inspect-code");
     if (!inspection || inspection.error) return false;
     const result = await native(source, "continue");
@@ -295,7 +321,7 @@ async function load(session, allowUnlock, filterUpdate = false) {
 }
 async function list(session, allowUnlock, filterUpdate) {
   const revision = session.queryRevision;
-  await step1Pending.get(session.tabId);
+  await step1Ready(session);
   const result = await native(session, "list", {allowUnlock, ...(session.query ? {query: session.query} : {}),
     ...(session.mode === "login" ? {field: session.field} : {}), ...(session.showAll ? {showAll: true} : {})});
   // Closed meanwhile: close() cancelled the earlier offer, this one is an orphan.
@@ -514,8 +540,5 @@ api.tabs.onRemoved.addListener(tabId => {
   for (const key of attempts) if (key.startsWith(`${tabId}:`)) attempts.delete(key);
 });
 api.tabs.onUpdated.addListener((tabId, change, tab) => {
-  // Safari hides the address of a site Vault has no access to. That is never a login's origin.
-  let origin = null;
-  try { origin = new URL(tab?.url ?? change.url).origin; } catch { /* Hidden or empty. */ }
-  changeStep1(tabId, () => leaveStep1(tabId, origin));
+  changeStep1(tabId, () => leaveStep1(tabId, originOf(tab?.url ?? change.url)));
 });

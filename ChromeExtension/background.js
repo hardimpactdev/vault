@@ -13,6 +13,8 @@ const step1Username = step1Usernames(chrome.storage?.session, chrome.alarms);
 // Changes to step 1 run in the order of their events, and step 2 waits for those before it.
 let step1Recorded = Promise.resolve();
 function changeStep1(change) { return step1Recorded = step1Recorded.then(change).catch(() => {}); }
+// Null for an address that Chrome hides because Vault has no access to that site.
+function originOf(url) { try { return new URL(url).origin; } catch { return null; } }
 // The tab shows another origin, so the login that began on the earlier one is over, also if the
 // user comes back. A pick that never reached its password takes its recent account along.
 async function leaveStep1(tabId, origin) {
@@ -88,7 +90,7 @@ chrome.commands.onCommand.addListener(async command => {
   const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
   if (tab) fill(tab, command === "fill-code" ? "code" : "login", command === "choose-login");
 });
-chrome.tabs.onRemoved.addListener(id => { recent.delete(id); nextPassword.delete(id); step1Username.delete(id); });
+chrome.tabs.onRemoved.addListener(id => { recent.delete(id); nextPassword.delete(id); changeStep1(() => leaveStep1(id, null)); });
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (!["status.html", "inline-setup.html"].some(page => sender.url === chrome.runtime.getURL(page)) || message?.action !== "retry") return;
   chrome.tabs.query({active: true, currentWindow: true}).then(([tab]) => { if (tab) fill(tab); });
@@ -194,8 +196,13 @@ async function applyCredential(source, response, automaticPassword = false, repl
     const hint = {origin: new URL(source.url).origin, itemID: response.itemID, time: Date.now()};
     await recent.set(source.tabId, hint);
     if (outcome.loginStage === "username") {
-      await nextPassword.set(source.tabId, hint);
-      await step1Username.delete(source.tabId);
+      await changeStep1(async () => {
+        await nextPassword.set(source.tabId, hint);
+        await step1Username.delete(source.tabId);
+        // The page can use the filled username at once and take the tab elsewhere.
+        const current = await chrome.tabs.get(source.tabId).catch(() => null);
+        await leaveStep1(source.tabId, originOf(current?.url));
+      });
       await chrome.storage?.session.remove(`vault-login-attempt:${source.tabId}`);
       for (const key of automaticAttempts) if (key.startsWith(`login:${source.tabId}:`)) automaticAttempts.delete(key);
     } else if (outcome.loginStage === "password") await nextPassword.delete(source.tabId);
@@ -763,10 +770,7 @@ chrome.tabs.onActivated?.addListener(info => {
 });
 chrome.tabs.onUpdated?.addListener((tabId, change, tab) => {
   if (change.status === "loading" || change.url) { closeInline(tabId); report(tabId, ""); }
-  // Chrome hides the address of a site Vault has no access to. That is never a login's origin.
-  let origin = null;
-  try { origin = new URL(tab?.url ?? change.url).origin; } catch { /* Hidden or empty. */ }
-  changeStep1(() => leaveStep1(tabId, origin));
+  changeStep1(() => leaveStep1(tabId, originOf(tab?.url ?? change.url)));
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   closeInline(tabId); frameTabs.delete(tabId);

@@ -93,22 +93,9 @@ globalThis.__vaultCardPlan = (() => {
     // Sites reformat card values as they are typed, so compare digits where they matter.
     const same = (el, value) => el.tagName === "SELECT" || ["cc-number", "cc-exp", "cc-exp-month", "cc-exp-year", "cc-csc"].includes(cardRole(el))
       ? digits(el.value) === digits(value) && (el.tagName !== "SELECT" || el.value === value) : el.value === value;
-    // Never write card data into a field the user cannot see: tiny (1px "sr-only"),
-    // clipped away, or placed outside the page (left:-9999px). Such fields are
-    // skipped; a hidden number field refuses the fill.
-    const seen = el => {
-      const box = el.getBoundingClientRect?.();
-      if (!box) return true;
-      if (box.width < 4 || box.height < 4) return false;
-      const view = el.ownerDocument?.defaultView ?? globalThis, page = el.ownerDocument?.documentElement;
-      const x = view.scrollX ?? 0, y = view.scrollY ?? 0;
-      if (box.right + x <= 0 || box.bottom + y <= 0) return false;
-      const width = Math.max(page?.scrollWidth ?? 0, view.innerWidth ?? 0), height = Math.max(page?.scrollHeight ?? 0, view.innerHeight ?? 0);
-      if ((width && box.left + x >= width) || (height && box.top + y >= height)) return false;
-      const css = (view.getComputedStyle ?? globalThis.getComputedStyle)?.(el);
-      if (css && /^inset\(\s*50%|^rect\(\s*0(px)?[ ,]+0(px)?[ ,]+0(px)?[ ,]+0(px)?\s*\)/.test(`${css.clipPath ?? ""}${css.clip ?? ""}`.replace(/^none/, ""))) return false;
-      return true;
-    };
+    // Never write card data into a field the user cannot see. Such fields are skipped;
+    // a hidden number field refuses the fill.
+    const {placed: seen} = globalThis.__vaultDetectFields("helpers");
     if (targets.some(el => cardRole(el) === "cc-number" && !seen(el))) return {error: "The card number field is hidden. Fill this form manually."};
     targets = targets.filter(seen);
     const roles = targets.map(el => cardRole(el));

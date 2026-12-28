@@ -21,6 +21,7 @@ function fixture() {
         if (r.action === 'continue') return {id:r.id,status:nativeStatus === 'ok' ? 'ok':'none',token:'receipt',itemID:'second',credential:{mode:r.mode,password:'public-password',code:'123456',expiresAt:Date.now()+30000}};
         if (r.action === 'select') return {id:r.id,status:'ok',token:'receipt',itemID:'second',credential:{mode:r.mode,password:'public-password'}};
         if (r.action === 'commit') return {id:r.id,status:'committed'};
+        if (r.action === 'remember-username') return {id:r.id,status:r.username ? 'remembered' : 'forgotten'};
         return {id:r.id,status:'unlocked'};
       }},
     tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener:f=>onRemoved=f},onUpdated:{addListener:f=>onUpdated=f}},
@@ -472,6 +473,47 @@ test('leaving the origin ends step 1 in Vault, typed or picked, also after the b
       assert.equal(ends().length,1,`${name}, ${away}`);assert.deepEqual([ends()[0].tab,ends()[0].url],[7,'https://id.laravel.com/']);
       assert.ok(f.requests.indexOf(ends()[0])<f.requests.findLastIndex(r=>r.action==='list'));
       assert.deepEqual(f.stored,{});f.visit(away);f.closeTab(7);await tick();assert.equal(ends().length,1,'once');
+    } finally {f.dispose()}
+  }
+});
+
+test('a login the tab left stays marked until Vault confirms that it forgot, and step 2 waits for that',async()=>{
+  for(const failure of ['transport','error'])for(const stopped of [false,true]) {
+    const f=fixture();try {
+      const ends=()=>f.requests.filter(r=>r.action==='remember-username'&&!('username' in r)).length;
+      await f.send({action:'remember-step1-username',username:'ann@example.com'});
+      let down=true;f.setNative(r=>{if(!down||r.action!=='remember-username')return null;if(failure==='transport')throw new Error('test transport failure');return {status:'error'};});
+      f.visit('https://laravel.com/docs');await tick();assert.equal(ends(),1);assert.equal(Object.values(f.stored)[0].left,true);
+      if(stopped)f.restart();
+      f.visit('https://id.laravel.com/password');await tick();
+      // Vault may still have the old account: neither a list nor a password for it.
+      const {token}=await f.send({action:'open-inline',mode:'login',field:'password'}),port=f.connect(token);port.send({action:'load'});await tick();
+      assert.equal(f.requests.some(r=>r.action==='list'),false);assert.equal(f.replies.at(-1).status,'error');
+      assert.equal((await f.send({action:'automatic-login'})).filled,undefined);assert.equal(f.requests.some(r=>r.action==='continue'),false);
+      down=false;port.send({action:'load'});await tick();
+      const forgot=f.requests.findLastIndex(r=>r.action==='remember-username'),list=f.requests.findIndex(r=>r.action==='list');
+      assert.ok(forgot>=0&&forgot<list);assert.deepEqual(f.stored,{});assert.equal(f.replies.at(-1).status,'suggestions');
+    } finally {f.dispose()}
+  }
+  // Vault is not running, so it has nothing to forget. A new step 1 replaces the old mark.
+  const f=fixture();try {
+    await f.send({action:'remember-step1-username',username:'ann@example.com'});f.setNative(r=>r.action==='remember-username'&&!('username' in r)?{status:'locked'}:null);
+    f.visit('https://laravel.com/docs');await tick();assert.deepEqual(f.stored,{});
+    f.setNative(r=>r.action==='remember-username'&&!('username' in r)?{status:'error'}:null);f.visit('https://id.laravel.com/login');
+    await f.send({action:'remember-step1-username',username:'ann@example.com'});f.visit('https://laravel.com/docs');await tick();
+    f.visit('https://id.laravel.com/login');await f.send({action:'remember-step1-username',username:'ben@example.com'});
+    assert.equal('left' in Object.values(f.stored)[0],false);const before=f.requests.length;f.visit('https://id.laravel.com/password');await tick();assert.equal(f.requests.length,before);
+  } finally {f.dispose()}
+});
+test('a pick whose page leaves the site around the commit is forgotten after it',async()=>{
+  for(const when of ['before','during']) {
+    const f=fixture();try {
+      f.setNative(r=>{if(r.action==='commit'&&when==='during')f.visit('https://sso.example/');return null;});
+      const {token}=await f.send({action:'open-inline',mode:'login',field:'username'}),port=f.connect(token);port.send({action:'load'});await tick();
+      if(when==='before'){const send=f.injections.push.bind(f.injections);f.injections.push=args=>{if(args[1]==='login')queueMicrotask(()=>f.visit('https://sso.example/'));return send(args);};}
+      port.send({action:'select',itemID:'second'});await tick();
+      const commit=f.requests.findIndex(r=>r.action==='commit'),forget=f.requests.findLastIndex(r=>r.action==='remember-username'&&!('username' in r));
+      assert.ok(commit>=0&&forget>commit,when);assert.deepEqual(f.stored,{});
     } finally {f.dispose()}
   }
 });
