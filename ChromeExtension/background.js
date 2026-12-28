@@ -770,7 +770,7 @@ chrome.tabs.onActivated?.addListener(info => {
 });
 chrome.tabs.onUpdated?.addListener((tabId, change, tab) => {
   if (change.status === "loading" || change.url) { closeInline(tabId); report(tabId, ""); }
-  changeStep1(() => leaveStep1(tabId, originOf(tab?.url ?? change.url)));
+  changeStep1(() => leaveStep1(tabId, originOf(tab?.url || change.url)));
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   closeInline(tabId); frameTabs.delete(tabId);

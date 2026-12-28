@@ -17,6 +17,8 @@ const enter = then => `i.addEventListener("keydown", e => { if (e.key === "Enter
 const handled = then => `f.addEventListener("submit", e => { e.preventDefault(); setTimeout(() => { ${then} }, 300); });`;
 const spinner = `addEventListener("beforeunload", () => { i.style.display = "none"; });`;
 const shadow = (attributes, inner) => `<x-login><template shadowrootmode="open">${form(attributes, inner)}</template></x-login>`;
+// Shows and focuses a password field while the username stays in the form, hidden.
+const cover = `i.style.display = "none"; i.insertAdjacentHTML("afterend", '<input type="password">'); i.nextElementSibling.focus();`;
 const beside = (extra, inner = user) => form(post, inner + extra + next);
 // [name, html, page script, key or press, what the user does next, recorded]. `step2()` swaps
 // the username for a password field. i, f and b are the username field, form and button.
@@ -34,6 +36,10 @@ export const cases = [
   ["consumed Enter, script navigates", form(post), enter(`location.href = "/password";`), "enter", "", true],
   ["consumed Enter, script navigates, page hides its form when it unloads", form(post), spinner + enter(`location.href = "/password";`), "enter", "", true],
   ["consumed Enter, script reloads", form(post), enter("location.reload();"), "enter", "", true],
+  ["press, script navigates at once", user + script, `b.addEventListener("click", () => { location.href = "/password"; });`, "click", "", true],
+  ["consumed Enter, script navigates at once, page hides its form when it unloads", form(post), spinner + `i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); location.href = "/password"; } });`, "enter", "", true],
+  ["handled submit, script navigates at once", form(""), `f.addEventListener("submit", e => { e.preventDefault(); location.href = "/password"; });`, "enter", "", true],
+  ["press, router announces the route itself", user + script, `b.addEventListener("click", () => { history.pushState({}, "", "/password"); step2(); dispatchEvent(new PopStateEvent("popstate")); });`, "click", "", true],
   ["handled submit, new route", form(post), handled(`history.pushState({}, "", "/password"); step2();`), "enter", "", true],
   ["press, hash route", user + script, `b.addEventListener("click", () => setTimeout(() => { location.hash = "#/password"; }, 300));`, "click", "", true],
   // F2: an effective GET is not recorded.
@@ -47,6 +53,17 @@ export const cases = [
   ["no method, same address, script navigates", form(""), handled(`location.href = location.pathname + "?step=2";`), "enter", "", true],
   ["form.submit() by GET", form(`action="/session"`, user + script), `b.addEventListener("click", () => f.submit());`, "click", "", false],
   ["form.submit() by GET, field without a name", form(`action="/session"`, `<input autocomplete="username"><input type="hidden" name="next" value="1">` + script), `b.addEventListener("click", () => f.submit());`, "click", "", false],
+  ["no method, the submit handler shows step 2 but does not cancel", form(`action="/session"`), `f.addEventListener("submit", () => { ${cover} });`, "enter", "", false],
+  ["no method, the click handler shows step 2 but does not cancel", form(`action="/session"`), `b.addEventListener("click", () => { ${cover} });`, "click", "", false],
+  ["no method, the key handler shows step 2 but does not cancel", form(`action="/session"`), `i.addEventListener("keydown", e => { if (e.key === "Enter") { ${cover} } });`, "enter", "", false],
+  ["POST changed to GET after the handler showed step 2", form(post), `f.addEventListener("submit", () => { ${cover} f.method = "get"; });`, "enter", "", false],
+  ["no method, the submit handler shows step 2 and cancels last", form(`action="/session"`), `f.addEventListener("submit", e => { ${cover} e.preventDefault(); });`, "enter", "", true],
+  ["the name is copied and sent by form.submit() by GET", form(`action="/session"`, user + `<input type="hidden" name="login">` + next), `f.addEventListener("submit", e => { e.preventDefault(); f.login.value = i.value; i.disabled = true; f.submit(); });`, "enter", "", false],
+  ["GET only while form.submit() runs", form(post, user + script), `b.addEventListener("click", () => { f.method = "get"; f.submit(); f.method = "post"; });`, "click", "", false],
+  ["POST to an address with a query of a control's name", form(`method="post" action="/session?next=1"`, user + `<input type="hidden" name="next" value="1">` + next), "", "enter", "", true],
+  ["another form sends the name by GET", form(post, user + script), `b.addEventListener("click", () => { const g = document.createElement("form"); g.action = "/other"; g.innerHTML = '<input type="hidden" name="q">'; g.q.value = i.value; document.body.append(g); g.submit(); });`, "click", "", false],
+  ["no method, the page stops the submit event before Vault sees it", form(`action="/session"`), `addEventListener("submit", e => e.stopImmediatePropagation(), true);`, "enter", "", false],
+  ["POST, the page stops the submit event before Vault sees it", form(post), `addEventListener("submit", e => e.stopImmediatePropagation(), true);`, "enter", "", true],
   ["form.submit() by POST", form(post, user + script), `b.addEventListener("click", () => f.submit());`, "click", "", true],
   // F6: a secret field on screen means this is not step 1.
   ["disabled password", beside(`<input type="password" disabled>`), handled(`document.querySelector("[type=password]").disabled = false;`), "enter", "", false],

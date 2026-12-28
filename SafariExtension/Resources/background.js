@@ -540,5 +540,5 @@ api.tabs.onRemoved.addListener(tabId => {
   for (const key of attempts) if (key.startsWith(`${tabId}:`)) attempts.delete(key);
 });
 api.tabs.onUpdated.addListener((tabId, change, tab) => {
-  changeStep1(tabId, () => leaveStep1(tabId, originOf(tab?.url ?? change.url)));
+  changeStep1(tabId, () => leaveStep1(tabId, originOf(tab?.url || change.url)));
 });

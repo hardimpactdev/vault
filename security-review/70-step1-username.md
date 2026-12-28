@@ -19,10 +19,13 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
   plain Enter starts a submission. It is sent only when one of these proves it real:
   - The browser sends the form: the submit was not cancelled, and after the page's handlers
     the form goes to this origin by POST (`safeSubmission`). A missing or invalid method, or
-    one changed to GET at the last moment, is a GET and is not recorded.
+    one changed to GET at the last moment, is a GET and is not recorded. Nothing is decided
+    while a key, press, submit or navigation is still with the page's handlers, even if they
+    already show step 2. Opening and filling step 2 wait for that decision.
   - The page starts a navigation of this origin (`navigate` event of the Navigation API),
-    also a reload. A form that a script sends by GET is recognized by its address, which is
-    its action with a query of its own controls, and not recorded.
+    also a reload. A form that a script sends by GET is recognized by the address, which is
+    its action with a query of its own controls, whatever its method says before or after.
+    For another form the event names the element (`sourceElement`) and has no form data.
   - The username field goes away, or a password or code field appears.
 - That the page goes away proves nothing. The browser's own Reload and address bar send no
   `navigate` event, and a step through the history (`traverse`) ends the attempt. It is
@@ -91,7 +94,9 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
 `Tests/Chrome` (`inline-viewport`, `inline`, `picker`, `recent-account`, `login-submit`,
 `inline-activation`), `Tests/Safari` (`background`, `packaging`), `MacTests/ChromeProtocolTests`
 and `Tests/SafariBrokerTests`. `Scripts/chrome-step1-proof.mjs` runs the extension in real
-Chrome with trusted input: 41 capture cases, leaving a site and coming back, and the alarm
+Chrome with trusted input: the capture cases, leaving a site and coming back, and the alarm
 after the worker stopped. It needs no Vault app. The same capture cases passed in a
-`WKWebView` with Safari's packaged scripts. Not tested here: the live Safari extension, and
-Vault's lists in a live browser.
+`WKWebView` with Safari's packaged scripts. `MacTests/SafariExtensionTests` loads the
+packaged Safari extension in WebKit's extension runtime, with the real broker: typed names
+and picks from the picker, leaving a site and coming back, and what counts as a submission.
+Not tested here: Safari itself, and Vault's lists in a live Chrome.

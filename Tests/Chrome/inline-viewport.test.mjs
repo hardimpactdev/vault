@@ -393,7 +393,7 @@ function step1Page({safari = false, button = {}, form: formValues = {}, extra = 
   // a Back to another document leave the page without such an event.
   const navigate = (path, {sameDocument = false, type = "push", cancel = false, ...init} = {}) => {
     const url = new URL(path, location.href).href;
-    const event = {navigationType: type, destination: {url, sameDocument}, downloadRequest: null, defaultPrevented: false, eventPhase: 2, ...init};
+    const event = {navigationType: type, destination: {url, sameDocument}, downloadRequest: null, formData: null, sourceElement: null, defaultPrevented: false, eventPhase: 2, ...init};
     windowEvents.get("navigate")?.(event); event.defaultPrevented = cancel; event.eventPhase = 0;
     if (sameDocument && !cancel) location.href = url;
   };
@@ -619,4 +619,55 @@ for (const safari of [false, true]) test(`a form in an open shadow root is recor
   }
   const p = step1Page({safari, shadow: true}); await pause(); p.type("ann@example.com"); cancel(p); p.enter(); await pause(); p.passwordStep(); p.inspect(); await pause();
   assert.deepEqual(p.sent(), ["ann@example.com"], "a cancelled submit that leads to step 2"); p.scope.__vaultInline.dispose();
+});
+
+test("step 2 that a handler shows is judged only after the browser had its turn with the form", async () => {
+  // The handler hides the username, shows and focuses a password field, and may still do more.
+  const cover = p => { p.input.style = {...p.input.style, display: "none"}; const password = p.field({type: "password", autocomplete: "current-password"});
+    p.inputs.push(password); p.scope.document.activeElement = password; p.dispatch("focusin", password); };
+  const cases = {
+    "submit, no method": [{form: {method: undefined}}, "submit", () => {}, []], "submit, POST": [{}, "submit", () => {}, ["ann@example.com"]],
+    "submit, then GET": [{}, "submit", p => { p.form.method = "get"; }, []], "submit, cancelled last": [{form: {method: undefined}}, "submit", (p, event) => event.preventDefault(), ["ann@example.com"]],
+    "click, no method": [{form: {method: undefined}}, "click", () => {}, []], "click, POST": [{}, "click", () => {}, ["ann@example.com"]],
+    "click, cancelled last": [{}, "click", (p, event) => event.preventDefault(), []],
+    "script button": [{button: {type: "button"}}, "click", () => {}, ["ann@example.com"]],
+    "keydown, no method": [{form: {method: undefined}}, "keydown", () => {}, []], "keydown, POST": [{}, "keydown", () => {}, ["ann@example.com"]],
+    "keydown, cancelled last": [{}, "keydown", (p, event) => event.preventDefault(), ["ann@example.com"]],
+  };
+  for (const [name, [options, type, then, sent]] of Object.entries(cases)) for (const act of {keydown: ["enter"], click: ["click", "enter"], submit: ["click", "enter", "submit"]}[type]) {
+    if (options.button && act === "enter") continue;
+    const p = step1Page(options); p.type("ann@example.com"); p.on[type] = event => { cover(p); p.inspect(); assert.deepEqual(p.sent(), [], "not while the handler runs"); then(p, event); };
+    p[act](); await pause(); p.leave(); await pause();
+    assert.deepEqual(p.sent(), sent, `${name}, ${act}`);
+    const actions = p.requests.map(r => r.action).filter(action => ["remember-step1-username", "automatic-login", "open-inline"].includes(action));
+    if (sent.length) assert.equal(actions[0], "remember-step1-username", `${name}, ${act}: step 2 waits for step 1`);
+    p.scope.__vaultInline.dispose();
+  }
+});
+test("a handler that navigates at once is recorded, though the page unloads while it runs", async () => {
+  for (const type of ["keydown", "click", "submit"]) for (const [to, sent] of [["/password", ["ann@example.com"]], ["https://attacker.invalid/", []]]) {
+    const p = step1Page({button: {type: type === "submit" ? "submit" : "button"}}); p.type("ann@example.com");
+    p.on[type] = event => { if (type !== "click") event.preventDefault(); p.navigate(to); p.unload(); p.input.style = {...p.input.style, display: "none"}; };
+    p[type === "click" ? "click" : "enter"](); await pause(); p.leave(); await pause();
+    assert.deepEqual(p.sent(), sent, `${type}, ${to}`); p.scope.__vaultInline.dispose();
+  }
+  // A Reload while a handler still runs proves nothing.
+  const p = step1Page({button: {type: "button"}}); p.type("ann@example.com"); p.on.click = () => { p.unload(); p.input.style = {...p.input.style, display: "none"}; };
+  p.click(); p.inspect(); await pause(); p.inspect(); p.leave(); await pause(); assert.deepEqual(p.sent(), []); p.scope.__vaultInline.dispose();
+});
+test("a script that sends a form by GET is recognized by the navigation, not by the form's method or the event's data", async () => {
+  const other = {tagName: "FORM"}, button = {tagName: "BUTTON", form: other}, data = {};
+  const cases = [
+    ["the name in another control", {extra: [{type: "hidden", name: "login"}]}, "/session?login=ann%40example.com", {}, []],
+    ["the method restored in between", {}, "/session?email=ann%40example.com", {formData: data}, []],
+    ["another form", {}, "/other?q=ann%40example.com", {sourceElement: other}, []], ["a button of another form", {}, "/other?q=ann%40example.com", {sourceElement: button}, []],
+    ["another form by POST", {}, "/other", {sourceElement: other, formData: data}, ["ann@example.com"]],
+    ["POST", {}, "/session", {formData: data}, ["ann@example.com"]],
+    ["POST to an address with a query of a control's name", {form: {action: "https://example.com/session?next=1"}, extra: [{type: "hidden", name: "next"}]}, "/session?next=1", {formData: data}, ["ann@example.com"]],
+    ["a script's own address", {}, "/session?step=2", {}, ["ann@example.com"]], ["a link", {}, "/password?email=ann", {sourceElement: {tagName: "A"}}, ["ann@example.com"]],
+  ];
+  for (const [name, options, to, init, sent] of cases) for (const leave of [false, true]) {
+    const p = step1Page({...options, button: {type: "button"}}); p.type("ann@example.com"); p.click(); p.navigate(to, init); if (leave) p.leave();
+    await pause(); p.leave(); await pause(); assert.deepEqual(p.sent(), sent, name); p.scope.__vaultInline.dispose();
+  }
 });

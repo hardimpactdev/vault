@@ -129,6 +129,7 @@ globalThis.chrome ??= globalThis.browser;
     }
   }
   async function show(el, feedback, saveToken) {
+    if (step1Running()) await nextTask();
     settleStep1();
     const mode = saveToken ? "save" : kind(el);
     if (disposed || document.visibilityState !== "visible" || !mode || (anchor === el && !feedback && !saveToken)) return;
@@ -211,38 +212,50 @@ globalThis.chrome ??= globalThis.browser;
     // A redraw can replace the field with a copy of itself; that is still step 1.
     return (!el.isConnected || !visible(el, true)) && !fields.usernames.some(other => other !== el && other.value === value);
   }
-  // Whether `to` is what the browser makes of this form when it sends it by GET: the action
-  // with a query of the form's own controls. A script can send it without a submit event.
-  function sentByGet(form, {el, value}, to) {
-    const {safeSubmission, formProperty} = globalThis.__vaultFormPolicy;
-    if (!form || safeSubmission(form, null)) return false;
-    const names = new Set([...formProperty(form, "elements")].map(control => control.name).filter(Boolean));
-    return to.pathname === new URL(formProperty(form, "action"), location.href).pathname && to.href.includes("?") &&
-      [...to.searchParams.keys()].every(name => names.has(name)) && (!el.name || to.searchParams.get(el.name) === value);
+  // Whether the browser sends a form by GET with this navigation. The address shows it: the
+  // form's action, with a query of its own controls instead of the action's own. The event's
+  // form data does not, because a script can restore the method in between. For another form
+  // than the username's, the event names the element that started it.
+  function sentByGet(form, {destination, formData, sourceElement}) {
+    if (form) {
+      const {formProperty} = globalThis.__vaultFormPolicy;
+      const to = new URL(destination.url), action = new URL(formProperty(form, "action"), location.href);
+      const names = new Set([...formProperty(form, "elements")].map(control => control.name).filter(Boolean));
+      if (to.pathname === action.pathname && to.href !== action.href && to.href.includes("?") &&
+          [...to.searchParams.keys()].every(name => names.has(name))) return true;
+    }
+    return !formData && Boolean(sourceElement?.form || sourceElement?.tagName === "FORM");
   }
   // A navigation that the page started. True for another page of this origin, also at the same
   // address; false if it is no login step; null if it does not decide anything.
-  function step1Moved(current, {destination, defaultPrevented}) {
+  function step1Moved({url}, {event: {destination, defaultPrevented}, byGet}) {
     if (defaultPrevented) return null;
     // A lone "#" is a link without a target.
     const address = value => value.replace(/#$/, ""), to = new URL(destination.url);
     if (to.origin !== location.origin) return false;
-    if (destination.sameDocument && address(to.href) === address(current.url)) return null;
-    return !sentByGet(current.el.form, current, to);
+    if (destination.sameDocument && address(to.href) === address(url)) return null;
+    return !byGet;
   }
+  // While the key, press, submit or navigation is still with the page's handlers, they can
+  // cancel it or change the form, and only then does the browser act on it.
+  function step1Running() {
+    return Boolean(step1) && [step1.key, step1.click, step1.submit?.event, step1.move?.event].some(event => event?.eventPhase);
+  }
+  // A handler can show step 2, and focus it or announce a new route, before it is known what
+  // becomes of step 1. Opening and filling step 2 wait until it is.
+  const nextTask = () => new Promise(resolve => setTimeout(resolve, 0));
   // Runs before anything that can open or fill step 2, so the worker hears of step 1 first.
   // That the page goes away proves nothing: the user can reload it or go back.
-  function settleStep1(leaving = false) {
-    if (!step1) return;
-    const {el, value, click, submit, move} = step1;
+  function settleStep1() {
+    if (!step1 || step1Running()) return;
+    const {el, value, click, submit, move, leaving} = step1;
     if (click?.defaultPrevented || (el.value && el.value !== value)) return discardStep1();
     if (submit && !submit.event.defaultPrevented && submit.form.isConnected !== false) {
       // The browser sends the form as the page's handlers leave it: a method they changed counts.
-      const safe = globalThis.__vaultFormPolicy.safeSubmission(submit.form, submit.submitter);
-      if (!submit.event.eventPhase) return safe && el.value === value ? sendStep1() : discardStep1();
-      if (!safe) return; // A handler can still cancel it.
+      const sent = el.value === value && globalThis.__vaultFormPolicy.safeSubmission(submit.form, submit.submitter);
+      return sent ? sendStep1() : discardStep1();
     }
-    if (move && !move.eventPhase) {
+    if (move) {
       step1.move = null;
       const moved = step1Moved(step1, move);
       if (moved !== null) return moved ? sendStep1() : discardStep1();
@@ -250,14 +263,20 @@ globalThis.chrome ??= globalThis.browser;
     if (!leaving && step1Passed(step1)) sendStep1();
   }
   // The page is about to go. Decide now: what its own handlers do to the form from here on, such
-  // as hiding it behind a spinner, says nothing about step 1.
-  function onBeforeUnload() { settleStep1(true); discardStep1(); }
+  // as hiding it behind a spinner, says nothing about step 1. A handler that navigates at once
+  // is still running here.
+  function onBeforeUnload() {
+    if (!step1) return;
+    step1.leaving = true;
+    if (step1Running()) { setTimeout(onBeforeUnload, 0); return; }
+    settleStep1(); discardStep1();
+  }
   // The browser's own Reload and address bar send no such event, so a reload here is the page's.
   // A step through the history can be the user's Back.
   function onNavigate(event) {
     if (!step1 || event.downloadRequest != null) return;
     if (event.navigationType === "traverse") return discardStep1();
-    step1.move = event;
+    step1.move = {event, byGet: sentByGet(step1.el.form, event)};
     setTimeout(settleStep1, 0);
   }
   function onSubmit(event) {
@@ -278,7 +297,7 @@ globalThis.chrome ??= globalThis.browser;
     const path = event.composedPath();
     const control = path.find(node => node.matches?.("a,button,input,select,textarea,label,summary,[role=button],[role=link]"));
     // Enter clicks the form's default button. If the page cancels that click, nothing was submitted.
-    if (step1?.enter && event.detail === 0 && control?.form && control.form === step1.el.form && ["submit", "image"].includes(control.type)) {
+    if (step1?.key && event.detail === 0 && control?.form && control.form === step1.el.form && ["submit", "image"].includes(control.type)) {
       step1.click = event; return;
     }
     const typed = typedStep1();
@@ -291,7 +310,7 @@ globalThis.chrome ??= globalThis.browser;
     if (!passiveKeys.includes(event.key)) discardStep1();
     if (event.key !== "Enter" || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     const typed = typedStep1();
-    armStep1(typed?.el === event.composedPath()[0] ? typed : null, {enter: true});
+    armStep1(typed?.el === event.composedPath()[0] ? typed : null, {key: event});
   }
   function onInput(event) {
     trackTyped(event);
@@ -408,7 +427,10 @@ globalThis.chrome ??= globalThis.browser;
       event.preventDefault(); frame.focus();
     }
   }
-  function onPageHide() { settleStep1(true); forgetStep1(); close(); }
+  function onPageHide() {
+    if (step1) step1.leaving = true;
+    settleStep1(); forgetStep1(); close();
+  }
   function onPickerMessage(event) {
     // Only the current protected extension frame can resize/reconnect itself.
     // No token, account label, or credential travels through page messages.
@@ -553,6 +575,7 @@ globalThis.chrome ??= globalThis.browser;
     return focused;
   }
   async function inspectCode() {
+    if (step1Running()) await nextTask();
     settleStep1();
     if (disposed || unlocking || document.visibilityState !== "visible") return;
     const fields = detector();
