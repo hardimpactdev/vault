@@ -765,6 +765,10 @@ globalThis.__vaultAutoSubmit = (() => {
   const {formProperty, formControls, controls, queryAll, listen, unlisten,
     destination, allowedAction} = globalThis.__vaultFormPolicy;
 
+  const label = button => `${button.textContent ?? ""} ${button.value ?? ""} ${button.getAttribute("aria-label") ?? ""}`.toLowerCase();
+  // A control beside the login that leads somewhere else.
+  const decoy = button => /forgot|sign\s*up|register|create\s+account|use\s+another|another\s+method|\bsso\b|single.sign.on|social|(?:sign\s*in|log\s*in|continue)\s+with(?!\s+e?mail\b)/.test(label(button));
+
   function submissionPlan(targets, detection, expectedURL) {
     const {inputs, classify, visible} = detection;
     const {nodeContains, nodeParent: parent} = globalThis.__vaultDetectFields("helpers");
@@ -772,9 +776,7 @@ globalThis.__vaultAutoSubmit = (() => {
     const form = targets[0]?.form ?? null;
     if (targets.some(el => (el.form ?? null) !== form)) return null;
     const score = button => {
-      if (!visible(button, true) || button.getAttribute("aria-hidden") === "true") return 0;
-      const label = `${button.textContent ?? ""} ${button.value ?? ""} ${button.getAttribute("aria-label") ?? ""}`.toLowerCase();
-      if (/forgot|sign\s*up|register|create\s+account|use\s+another|another\s+method|\bsso\b|single.sign.on|social|(?:sign\s*in|log\s*in|continue)\s+with(?!\s+e?mail\b)/.test(label)) return 0;
+      if (!visible(button, true) || button.getAttribute("aria-hidden") === "true" || decoy(button)) return 0;
       if (button.hasAttribute?.("href")) {
         try {
           const destination = new URL(button.getAttribute("href"), expectedURL), page = new URL(expectedURL);
@@ -783,7 +785,7 @@ globalThis.__vaultAutoSubmit = (() => {
         catch { return 0; }
       }
       return (["submit", "image"].includes(button.type) ? 20 : 0) +
-        (/\b(sign\s*in|log\s*in|continue|next|verify|submit|inloggen|anmelden)\b/.test(label) ? 10 : 0);
+        (/\b(sign\s*in|log\s*in|continue|next|verify|submit|inloggen|anmelden)\b/.test(label(button)) ? 10 : 0);
     };
     let scope = form ?? targets[0]?.parentElement;
     while (scope && scope !== form && !targets.every(el => nodeContains(scope, el))) scope = parent(scope);
@@ -893,7 +895,7 @@ globalThis.__vaultAutoSubmit = (() => {
     finally { pending.cleanup(); }
   }
 
-  return {observe, handled, arm, submit};
+  return {observe, handled, arm, submit, submissionPlan, decoy};
 })();
 
 // Only this module writes field values and dispatches framework events.
@@ -1024,7 +1026,10 @@ globalThis.__vaultPageFields = function pageFields(operation, expectedURL, crede
   if (plan.error) return plan;
   const executor = globalThis.__vaultFillExecutor;
   if (mode === "card") return executor.fillCard(selection, plan, expectedURL);
-  return executor.fillLogin(selection, plan, credential, expectedURL, options.submissionToken);
+  const outcome = executor.fillLogin(selection, plan, credential, expectedURL, options.submissionToken);
+  // From here the account is Vault's pick, also when it equals the text the user typed.
+  if (mode === "login" && outcome.filled) globalThis.__vaultInline?.forgetStep1?.();
+  return outcome;
 }
 ;
 // Safari isolated world only. Called again immediately before filling/capturing.

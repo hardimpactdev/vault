@@ -342,3 +342,161 @@ test("a pick is obsolete after any later edit of its field, and once its picker 
   f.listeners.get("keydown")({isTrusted: true, key: "Escape"}); assert.equal(editedSince("public-token", next.edit), true);
   f.scope.__vaultInline.dispose();
 });
+
+const helpers = (await Promise.all(["form-policy.js", "auto-submit.js"].map(file =>
+  fs.readFile(new URL(`../../ChromeExtension/${file}`, import.meta.url), "utf8")))).join("\n");
+// A username-first login page. `on` holds the page's own handlers, which run after Vault's
+// capture listeners. The helpers dispatch what a browser does for a key or a press, including
+// the click that Enter makes on the default button and the submit that an allowed click starts.
+function step1Page({safari = false, button = {}, form: formValues = {}, extra = [], outside = false} = {}) {
+  const listeners = new Map(), windowEvents = new Map(), requests = [], timers = [];
+  const style = {display: "block", visibility: "visible", opacity: "1"};
+  const node = values => ({attrs: {}, isConnected: true, disabled: false, style, getClientRects() { return this.isConnected ? [{}] : []; },
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 200, height: 30, right: 200, bottom: 30}),
+    getAttribute(name) { return this.attrs[name] ?? null; }, hasAttribute(name) { return name in this.attrs; },
+    matches(selector) { return selector.split(",").includes(this.tag); }, parentElement: root, ...values});
+  const field = values => node({tag: "input", tagName: "INPUT", name: "", id: "", autocomplete: "", maxLength: -1, value: "", valid: true, form,
+    checkValidity() { return this.valid; }, ...values});
+  const root = {style, querySelectorAll: selector => find(selector), contains: () => true, parentElement: null};
+  const form = {style, action: "https://example.com/session", method: "post", parentElement: root, ...formValues,
+    getAttribute(name) { return this[name] ?? null; }, querySelectorAll: selector => find(selector).filter(el => el.form === form), contains: el => el.form === form};
+  const input = field({type: "email", autocomplete: "username", name: "email"});
+  const next = node({tag: "button", type: "submit", textContent: "Next", form: outside ? null : form, ...button});
+  const inputs = [input, ...extra.map(field)], buttons = [next];
+  const find = selector => selector === "input" ? inputs.filter(el => el.isConnected) : selector === "*" ? [...inputs, ...buttons]
+    : selector.startsWith("button,") ? buttons : [];
+  const document = {visibilityState: "visible", activeElement: null, querySelectorAll: find, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name)};
+  const location = {href: "https://example.com/login", protocol: "https:", origin: "https://example.com"};
+  const window = {}; window.top = window;
+  const on = {};
+  const scope = {document, window, location, URL, TextEncoder, innerWidth: 1000, innerHeight: 800, getComputedStyle: el => el.style,
+    ...(safari ? {__vaultSafariDocument: "public-document"} : {}),
+    chrome: {runtime: {id: "test", getManifest: () => ({version: "fixture"}), getURL: p => `chrome-extension://test/${p}`,
+      async sendMessage(message) { requests.push(message); return {}; }, onMessage: {addListener() {}, removeListener() {}}}},
+    MutationObserver: class {observe() {} disconnect() {}}, addEventListener: (name, fn) => windowEvents.set(name, fn), removeEventListener() {},
+    setTimeout(fn, ms) { if (ms === 10000) { timers.push(fn); return -timers.length; } return setTimeout(fn, ms); },
+    clearTimeout(id) { if (id < 0) timers[-id - 1] = null; else clearTimeout(id); }, setInterval: () => 0, clearInterval() {}};
+  vm.createContext(scope); vm.runInContext([detectorSource, helpers, source].join("\n"), scope);
+  const dispatch = (type, target, init = {}) => {
+    const event = {type, target, isTrusted: true, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, composedPath: () => [target, document, window], ...init};
+    listeners.get(type)?.(event); on[type]?.(event); return event;
+  };
+  const submit = (submitter = next, init) => dispatch("submit", form, {submitter, ...init});
+  const click = (target = next, init) => {
+    const event = dispatch("click", target, {detail: 1, ...init});
+    if (event.isTrusted && !event.defaultPrevented && target.type === "submit" && target.form) submit(target);
+    return event;
+  };
+  return {scope, input, next, form, inputs, buttons, field, node, location, on, requests, dispatch, submit, click, windowEvents,
+    type(value, init) { input.value = value; dispatch("input", input, init); },
+    enter(init = {}) { const event = dispatch("keydown", input, {key: "Enter", ...init});
+      if (event.isTrusted && !event.defaultPrevented && !event.isComposing && next.form && next.type === "submit") click(next, {detail: 0}); },
+    expire: () => timers.forEach(fn => fn?.()), leave: () => windowEvents.get("pagehide")(),
+    inspect: () => windowEvents.get("popstate")(),
+    passwordStep() { input.isConnected = false; const password = field({type: "password", autocomplete: "current-password"}); inputs.push(password); return password; },
+    sent: () => requests.filter(r => r.action === "remember-step1-username").map(r => r.username)};
+}
+const settled = async p => { await pause(); p.inspect(); p.leave(); await pause(); return p.sent(); };
+for (const safari of [false, true]) test(`a typed and submitted step-1 username is recorded once (${safari ? "Safari" : "Chrome"})`, async () => {
+  for (const act of ["enter", "click", "submit"]) {
+    const p = step1Page({safari}); p.type("a"); p.type(" ann@example.com ");
+    await pause(); assert.deepEqual(p.sent(), [], "typing alone sends nothing");
+    p[act](); assert.deepEqual(p.sent(), [], "the page's handlers decide first");
+    await pause(); assert.deepEqual(p.sent(), ["ann@example.com"], act);
+    assert.deepEqual(await settled(p), ["ann@example.com"], "once");
+    const message = p.requests.find(r => r.action === "remember-step1-username");
+    assert.equal(message.documentID, safari ? "public-document" : undefined);
+    p.scope.__vaultInline.dispose();
+  }
+});
+test("a submission that the page handles itself is recorded when the page moves on, before step 2 asks for anything", async () => {
+  const moves = {route: p => { p.location.href = "https://example.com/password"; p.inspect(); }, removed: p => { p.input.isConnected = false; p.inspect(); },
+    hidden: p => { p.input.style = {...p.input.style, display: "none"}; p.inspect(); }, leaving: p => p.leave(),
+    password: p => { p.inputs.push(p.field({type: "password"})); p.inspect(); },
+    "password focused at once": p => { const password = p.passwordStep(); p.scope.document.activeElement = password; p.dispatch("focusin", password); }};
+  const acts = {
+    "cancelled submit": [{}, p => { p.on.submit = event => event.preventDefault(); p.enter(); }],
+    "script button": [{button: {type: "button"}, outside: true}, p => p.click()],
+    "script Enter": [{button: {type: "button"}, outside: true}, p => p.enter()],
+    "script button that disables and clears the field": [{button: {type: "button"}}, p => { p.on.click = () => { p.input.disabled = true; p.input.value = ""; }; p.click(); }],
+    "cancelled click that submits": [{}, p => { p.on.click = event => { event.preventDefault(); p.input.disabled = true; p.submit(null); }; p.on.submit = event => event.preventDefault(); p.click(); }],
+  };
+  for (const [name, [options, act]] of Object.entries(acts)) for (const [how, move] of Object.entries(moves)) {
+    const p = step1Page(options); p.type("ann@example.com"); act(p); await pause();
+    assert.deepEqual(p.sent(), [], `${name} is not enough`);
+    move(p); await pause();
+    assert.deepEqual(p.sent(), ["ann@example.com"], `${name}, ${how}`);
+    const actions = p.requests.map(r => r.action).filter(action => ["remember-step1-username", "automatic-login", "open-inline"].includes(action));
+    assert.equal(actions[0], "remember-step1-username", `${name}, ${how}`);
+    p.scope.__vaultInline.dispose();
+  }
+});
+test("Enter or a press that submits nothing never records", async () => {
+  const none = {
+    "Enter whose default click is cancelled": p => { p.on.click = event => event.preventDefault(); p.enter(); },
+    "press that is cancelled": p => { p.on.click = event => event.preventDefault(); p.click(); },
+    "submit that is cancelled, then nothing": p => { p.on.submit = event => event.preventDefault(); p.enter(); p.expire(); },
+    "Enter without a form action": p => { p.next.type = "button"; p.enter(); p.expire(); },
+    "typing without submitting": () => {},
+    "typing on after a cancelled submit": p => { p.on.submit = event => event.preventDefault(); p.enter(); p.type("ann@example.co"); },
+    "another key": p => { p.next.type = "button"; p.enter(); p.dispatch("keydown", p.input, {key: "Tab"}); },
+    "another control": p => { p.next.type = "button"; p.enter(); p.click(p.node({tag: "a", textContent: "Help"})); },
+    "Enter with a modifier": p => { p.next.type = "button"; p.enter({metaKey: true}); p.enter({shiftKey: true}); },
+    "Enter in a composition": p => { p.next.type = "button"; p.enter({isComposing: true}); },
+    "Enter in another field": p => { p.next.type = "button"; p.dispatch("keydown", p.next, {key: "Enter"}); },
+    "an empty link target": p => { p.next.type = "button"; p.click(); p.location.href += "#"; p.inspect(); p.expire(); },
+    "a redraw of the same field": p => { p.next.type = "button"; p.enter(); p.input.isConnected = false; p.inputs.push(p.field({type: "email", autocomplete: "username", value: p.input.value})); p.inspect(); p.expire(); },
+  };
+  for (const [name, act] of Object.entries(none)) {
+    const p = step1Page(); p.type("ann@example.com"); act(p);
+    assert.deepEqual(await settled(p), [], name); p.scope.__vaultInline.dispose();
+  }
+});
+test("only the text the user typed counts, and only from trusted events", async () => {
+  const press = p => { p.enter(); p.click(); p.submit(); };
+  const cases = {
+    "script text": p => { p.input.value = "other@example.com"; press(p); },
+    "script text with an event": p => { p.type("other@example.com", {isTrusted: false}); press(p); },
+    "script event for the same text": p => { p.dispatch("input", p.input, {isTrusted: false}); press(p); },
+    "script text while submitting": p => { p.on.submit = () => { p.input.value = "other@example.com"; }; p.enter(); },
+    "script text after a handled submit": p => { p.on.submit = event => { event.preventDefault(); p.input.value = "other@example.com"; }; p.enter(); },
+    "field emptied for a real submit": p => { p.on.submit = () => { p.input.value = ""; }; p.enter(); },
+    "untrusted events": p => { p.enter({isTrusted: false}); p.click(p.next, {isTrusted: false}); p.submit(p.next, {isTrusted: false}); },
+    "a cleared field": p => { p.type(""); press(p); },
+    "a Vault fill": p => { p.scope.__vaultInline.forgetStep1(); p.submit(); },
+    "a Vault fill during a submission": p => { p.on.submit = event => event.preventDefault(); p.enter(); p.scope.__vaultInline.forgetStep1(); },
+    "a restored page": p => { p.leave(); press(p); },
+  };
+  for (const [name, act] of Object.entries(cases)) {
+    const p = step1Page(); p.type("ann@example.com"); act(p);
+    assert.deepEqual(await settled(p), [], name); p.scope.__vaultInline.dispose();
+  }
+});
+test("only a same-site page that asks for one username is step 1", async () => {
+  const email = {type: "email", autocomplete: "username", value: "second@example.com"};
+  const cases = {
+    "password field": [{extra: [{type: "password"}]}], "new password field": [{extra: [{type: "password", autocomplete: "new-password"}]}],
+    "code field": [{extra: [{type: "text", autocomplete: "one-time-code", name: "code"}]}], "second username": [{extra: [email]}],
+    "cross-origin form": [{form: {action: "https://attacker.invalid/collect"}}], "GET form": [{form: {method: "get"}}], "HTTP form": [{form: {action: "http://example.com/session"}}],
+    "button to another site": [{button: {attrs: {formaction: "yes"}, formAction: "https://attacker.invalid"}}],
+    "invalid text": [{}, p => { p.input.valid = false; }], "too long": [{}, p => p.type("é".repeat(129))], "blank": [{}, p => p.type("  ")],
+    "no longer a username field": [{}, p => { p.input.type = "text"; p.input.autocomplete = "off"; p.input.name = "q"; }],
+  };
+  for (const label of ["Create account", "Continue with Google", "Forgot email?"]) cases[label] = [{button: {textContent: label}}];
+  for (const [name, [options, change]] of Object.entries(cases)) for (const act of ["enter", "click", "submit"]) {
+    const p = step1Page(options); p.type("ann@example.com"); change?.(p); p[act]();
+    assert.deepEqual(await settled(p), [], `${name}, ${act}`); p.scope.__vaultInline.dispose();
+  }
+  // Without a submit event, Enter alone must refuse a form that leaves the site.
+  for (const form of [{action: "https://attacker.invalid/collect"}, {method: "get"}]) {
+    const p = step1Page({form, button: {type: "button"}, outside: true}); p.type("ann@example.com"); p.enter();
+    assert.deepEqual(await settled(p), [], JSON.stringify(form)); p.scope.__vaultInline.dispose();
+  }
+  // Script buttons need a clear, usable Next.
+  for (const button of [{textContent: "Help"}, {disabled: true}, {attrs: {"aria-disabled": "true"}}, {style: {display: "none"}}]) {
+    const p = step1Page({button: {type: "button", ...button}}); p.type("ann@example.com"); p.click();
+    assert.deepEqual(await settled(p), [], JSON.stringify(button)); p.scope.__vaultInline.dispose();
+  }
+  const p = step1Page({extra: [{...email, value: ""}]}); p.type("é".repeat(128)); p.enter(); await pause();
+  assert.deepEqual(p.sent(), ["é".repeat(128)], "an empty second field and the longest text are fine"); p.scope.__vaultInline.dispose();
+});

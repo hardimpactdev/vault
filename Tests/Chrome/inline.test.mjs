@@ -424,3 +424,95 @@ test("the worker passes the full list height on and ignores numbers that are not
   finally { chrome.tabs.sendMessage = original; }
   assert.deepEqual(sent, [900, 40]); p.value.disconnect();
 });
+
+const remember = (username, from) => message({action: "remember-step1-username", username}, from);
+async function passwordPicker() {
+  const {token} = await message({action: "open-inline", mode: "login", field: "password"}); assert.ok(token);
+  const value = port(`vault-inline:${token}`, {tab, frameId: 4, documentId: "picker-document", origin, url: `${origin}/picker.html#${token}`});
+  chrome.runtime.onConnect.emit(value); value.onMessage.emit({action: "load"}); await pause();
+  const native = nativePorts.at(-1), request = native.messages[0];
+  const reply = (suggestions, extra = {}) => native.onMessage.emit({id: request.id, status: "suggestions", suggestions, totalCount: suggestions.length, narrowed: false, ...extra});
+  return {value, native, request, reply, lists: () => value.messages.filter(m => m.status === "suggestions"), click: (action, extra) => value.onMessage.emit({action, ...extra})};
+}
+const step = ({field, usernameHint, showAll, recentItemID}) => [field, usernameHint, showAll, recentItemID];
+async function pickUsername() {
+  fillOutcome = {filled: true, loginStage: "username"};
+  chrome.action.onClicked.emit({...tab, url: currentURL}); await pause();
+  const native = nativePorts.at(-1); native.onMessage.emit(delivered(native.messages[0])); await pause(); fillOutcome = {filled: true};
+}
+test("a typed step-1 username narrows the next password picker of that tab and origin, also after navigation", async () => {
+  reset(); const from = sender();
+  currentURL = "https://example.com/password"; currentDocument = "document-two"; // The submission replaced the page.
+  await remember(" public@example.com ", from);
+  let p = await passwordPicker(); assert.equal(p.request.mode, "list-login");
+  assert.deepEqual(step(p.request), ["password", "public@example.com", undefined, null]); p.value.disconnect();
+  const {request} = await usernamePicker(); assert.deepEqual(step(request), ["username", undefined, undefined, null]);
+  reset(); await remember("public@example.com"); chrome.tabs.onUpdated.emit(7, {url: "https://example.com/other"});
+  p = await passwordPicker(); assert.equal(p.request.usernameHint, "public@example.com"); p.value.disconnect();
+  chrome.tabs.onUpdated.emit(7, {url: "https://attacker.invalid/"}); await pause();
+  p = await passwordPicker(); assert.deepEqual(step(p.request), ["password", undefined, true, null]); p.value.disconnect();
+  // Another origin that opens a picker itself, another tab, and a closed tab.
+  await remember("public@example.com"); currentURL = "https://example.com:8443/login";
+  p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined); p.value.disconnect();
+  currentURL = tab.url; await remember("public@example.com", {...sender(), tab: {id: 8}});
+  p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined); p.value.disconnect();
+  await remember("public@example.com"); chrome.tabs.onRemoved.emit(7); await pause();
+  p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined); p.value.disconnect(); reset();
+});
+test("a step-1 username is accepted only from the top page of the tab's own origin, and never when it is too long", async () => {
+  for (const altered of [{frameId: 3}, {documentId: null}, {origin: "https://attacker.invalid"}, {url: "http://example.com/login", origin: "http://example.com"},
+    {url: "https://attacker.invalid/", origin: "https://attacker.invalid"}, {tab: undefined}]) {
+    reset(); await remember("public@example.com", {...sender(), ...altered});
+    const p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined, JSON.stringify(altered)); p.value.disconnect();
+  }
+  for (const text of ["", "  ", "é".repeat(129), null, {text: "x"}]) {
+    reset(); await remember(text); const p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined); p.value.disconnect();
+  }
+  reset(); const now = Date.now;
+  try {
+    await remember("public@example.com"); const start = now(); Date.now = () => start + 300001;
+    const p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined, "expired"); p.value.disconnect();
+  } finally { Date.now = now; reset(); }
+});
+test("a Vault pick and a typed username on step 1 replace each other", async () => {
+  reset(); await remember("public@example.com"); await pickUsername();
+  let p = await passwordPicker(); assert.deepEqual(step(p.request), ["password", undefined, undefined, account.id]); p.value.disconnect();
+  await remember("other@example.com"); p = await passwordPicker();
+  assert.deepEqual(step(p.request), ["password", "other@example.com", undefined, null]); p.value.disconnect();
+  // Neither the password nor the code of the earlier pick follows. Step 2 may ask right away.
+  // A late message from the page before a cross-site move leaves the pick alone.
+  await pickUsername(); await remember("late@example.com", {...sender(), url: "https://attacker.invalid/", origin: "https://attacker.invalid"});
+  p = await passwordPicker(); assert.equal(p.request.recentItemID, account.id); p.value.disconnect();
+  await pickUsername(); const ports = nativePorts.length, get = chrome.tabs.get;
+  chrome.tabs.get = async id => { chrome.tabs.get = get; await pause(); return get(id); }; // The record is slower than what follows.
+  remember("other@example.com"); await Promise.resolve(); await Promise.resolve();
+  assert.deepEqual(await message({action: "automatic-login"}), {}); assert.deepEqual(await message({action: "automatic-code"}), {});
+  assert.equal(nativePorts.length, ports);
+  // A login used here without a step 1 ranks the rows but does not narrow them.
+  reset(); await seedRecentAccount(); p = await passwordPicker();
+  assert.deepEqual(step(p.request), ["password", undefined, true, account.id]); p.value.disconnect(); reset();
+});
+for (const rows of [[account], []]) test(`Show all lists every login on the open request (${rows.length} narrowed rows)`, async () => {
+  reset(); await remember("public@example.com"); const p = await passwordPicker();
+  p.click("show-all"); await pause(); assert.equal(p.native.messages.length, 1, "nothing is narrowed yet");
+  p.reply(rows, {narrowed: true, totalCount: 2}); await pause();
+  assert.equal(p.lists()[0].narrowed, true); assert.equal(p.lists()[0].totalCount, 2);
+  p.click("select", {itemID: second.id}); await pause(); assert.equal(p.native.messages.length, 1, "not offered");
+  p.click("show-all"); p.click("show-all"); await pause();
+  assert.deepEqual(p.native.messages.slice(1), [{version: 1, id: p.request.id, url: tab.url, mode: "filter", choose: true, field: "password", showAll: true}]);
+  p.click("select", {itemID: account.id}); await pause(); assert.equal(p.native.messages.length, 2, "the narrowed rows are withdrawn");
+  p.reply([account, second]); await pause(); const shown = p.lists().at(-1);
+  assert.equal("narrowed" in shown, false); assert.equal("filterUpdate" in shown, false, "settles in full"); assert.equal(shown.suggestions.length, 2);
+  p.click("show-all"); await pause(); assert.equal(p.native.messages.length, 2);
+  p.click("select", {itemID: second.id}); await pause(); assert.equal(p.native.messages.at(-1).selectedItemID, second.id);
+  assert.equal(nativePorts.length, 1); p.value.disconnect(); reset();
+});
+test("Show all needs a visible picker, and a reconnect keeps the full list", async () => {
+  reset(); await remember("public@example.com"); let p = await passwordPicker();
+  p.reply([account], {narrowed: true, totalCount: 2}); await pause();
+  inlineVisible = false; p.click("show-all"); await pause();
+  assert.equal(p.native.messages.length, 1); assert.equal(p.value.messages.at(-1).status, "error"); p.value.disconnect(); inlineVisible = true;
+  p = await passwordPicker(); p.reply([account], {narrowed: true, totalCount: 2}); await pause();
+  p.click("show-all"); await pause(); p.native.disconnect(); p.click("load"); await pause();
+  assert.deepEqual(step(nativePorts.at(-1).messages[0]), ["password", undefined, true, null]); p.value.disconnect(); reset();
+});

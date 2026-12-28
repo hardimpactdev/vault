@@ -8,6 +8,9 @@ const captureSources = new Map();
 const attempts = new Set();
 const pending = new Set();
 const refreshedDocuments = new Map();
+// Typed step-1 usernames live in Vault's memory only. This keeps where one was sent, to end it
+// with its tab, and what is on its way, because step 2 must not overtake it.
+const step1Tabs = new Map(), step1Pending = new Map();
 const extensionURL = api.runtime.getURL("");
 const extensionOrigin = new URL(extensionURL).host;
 
@@ -86,6 +89,25 @@ function followsUsername(session) { return session.mode === "login" && session.f
 function replacementFor(session, edit) {
   return followsUsername(session) ? {replaceUsernameToken: session.token, pickedEdit: edit} : null;
 }
+// The submission may already have replaced the page, so there is no document to check. Safari
+// vouches for the sender's tab and address, and the tab must still be on that origin.
+async function rememberStep1(message, sender) {
+  const username = typeof message.username === "string" ? message.username.trim() : "", tabId = sender.tab?.id;
+  if (!Number.isInteger(tabId) || tabId < 0 || sender.frameId !== 0 || !sender.url || !message.documentID || !username ||
+      message.contentVersion !== api.runtime.getManifest().version || new TextEncoder().encode(username).length > maxQueryBytes) return;
+  const url = new URL(sender.url), current = new URL((await api.tabs.get(tabId)).url);
+  if (url.protocol !== "https:" || url.origin !== current.origin || current.username || current.password) return;
+  const source = {tabId, document: message.documentID, url: current.href};
+  step1Tabs.set(tabId, source);
+  await native(source, "remember-username", {username});
+}
+function forgetStep1(tabId) {
+  const source = step1Tabs.get(tabId);
+  if (!source) return;
+  step1Tabs.delete(tabId);
+  // Without a username, Vault forgets the one it has for this tab.
+  native(source, "remember-username").catch(() => {});
+}
 function typed(message, sender) {
   // Synchronous: a click handled after this message must find the old rows gone. The
   // session was opened by this exact document, and native requests recheck it.
@@ -144,6 +166,7 @@ async function automatic(source) {
   if (pending.has(source.tabId) || attempts.has(key)) return false;
   pending.add(source.tabId);
   try {
+    await step1Pending.get(source.tabId);
     const inspection = await fields(source, source.mode === "login" ? "inspect-password" : "inspect-code");
     if (!inspection || inspection.error) return false;
     const result = await native(source, "continue");
@@ -258,7 +281,9 @@ async function load(session, allowUnlock, filterUpdate = false) {
 }
 async function list(session, allowUnlock, filterUpdate) {
   const revision = session.queryRevision;
-  const result = await native(session, "list", {allowUnlock, ...(session.query ? {query: session.query} : {})});
+  await step1Pending.get(session.tabId);
+  const result = await native(session, "list", {allowUnlock, ...(session.query ? {query: session.query} : {}),
+    ...(session.mode === "login" ? {field: session.field} : {}), ...(session.showAll ? {showAll: true} : {})});
   // Closed meanwhile: close() cancelled the earlier offer, this one is an orphan.
   if (sessions.get(session.token) !== session) { cancelOffer(session, result.token); return; }
   // Take the new offer before cancelling the earlier one. Cancelling the last offer ends an
@@ -285,10 +310,20 @@ async function list(session, allowUnlock, filterUpdate) {
   // Rows for text the user has typed past are never shown or offered.
   if (sessions.get(session.token) !== session || session.revision !== revision) return;
   session.offered = new Set(result.suggestions.map(item => item.id));
+  session.narrowed = result.narrowed === true && session.field === "password";
   session.port.postMessage({status: "suggestions", mode: session.mode, suggestions: result.suggestions,
     ...(Number.isInteger(result.totalCount) ? {totalCount: result.totalCount} : {}), ...(filterUpdate ? {filterUpdate: true} : {}),
-    passwordTools: session.mode === "new-password", canSave: inspection?.canSave === true});
+    ...(session.narrowed ? {narrowed: true} : {}), passwordTools: session.mode === "new-password", canSave: inspection?.canSave === true});
   loadIcons(session, result.suggestions);
+}
+// Lists every exact-host login. list() takes the new offer before it cancels the narrowed one,
+// so an unlock nothing has used yet survives. A new revision makes a list on its way follow.
+async function showAll(session) {
+  await verify(session);
+  if (!session.narrowed || session.selecting) return;
+  session.showAll = true; session.narrowed = false; session.offered = null;
+  session.queryRevision = ++session.revision;
+  await load(session, false);
 }
 async function select(session, itemID) {
   const pick = session.selecting = {}, {offer, edit} = session;
@@ -335,6 +370,14 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
     native(source, "ping").then(reply).catch(() => reply({status: "error"})); return true;
   }
   if (["invalidate-inline", "filter-inline"].includes(message?.action)) { typed(message, sender); reply({}); return; }
+  if (message?.action === "remember-step1-username") {
+    const tabId = sender.tab?.id;
+    const task = Promise.resolve(step1Pending.get(tabId)).then(() => rememberStep1(message, sender)).catch(() => {}).then(() => {
+      if (step1Pending.get(tabId) === task) step1Pending.delete(tabId);
+      reply({});
+    });
+    step1Pending.set(tabId, task); return true;
+  }
   if (!["open-inline", "close-inline", "automatic-login", "automatic-code", "capture-password", "resume-save", "password-tools"].includes(message?.action)) return;
   (async () => {
     // Submit can replace the document before an executeScript probe completes.
@@ -421,6 +464,9 @@ api.runtime.onConnect.addListener(port => {
     if (["load", "unlock"].includes(message.action)) {
       load(session, message.action === "unlock").catch(error => fail(session, error)); return;
     }
+    if (message.action === "show-all" && session.narrowed && !session.selecting) {
+      showAll(session).catch(error => fail(session, error)); return;
+    }
     if (["generate", "prepare-save", "save"].includes(message.action) && !session.selecting && !session.loading) {
       session.selecting = true;
       passwordAction(session, message.action, message).catch(error => fail(session, error)).finally(() => { session.selecting = false; });
@@ -453,7 +499,7 @@ api.runtime.onConnect.addListener(port => {
   }, 2500);
 });
 api.tabs.onRemoved.addListener(tabId => {
-  forgetSave(tabId); captureSources.delete(tabId);
+  forgetSave(tabId); captureSources.delete(tabId); forgetStep1(tabId);
   refreshedDocuments.delete(tabId);
   for (const [token, session] of sessions) if (session.tabId === tabId) close(token);
   for (const key of attempts) if (key.startsWith(`${tabId}:`)) attempts.delete(key);

@@ -23,7 +23,10 @@ test("permission setup is discoverable and granting activates already-open page 
   await pause(); assert.equal(popup,"inline-setup.html"); assert.equal(injected.length,0);
   enabled=true; chrome.permissions.onAdded.emit(); await pause();
   assert.equal(popup,""); assert.equal(registered[0].id,"vault-inline");
-  assert.deepEqual(injected[0],{target:{tabId:7,frameIds:[0]},files:["detector.js","inline.js"]});
+  assert.deepEqual(injected[0],{target:{tabId:7,frameIds:[0]},files:["detector.js","form-policy.js","auto-submit.js","inline.js"]});
+  assert.deepEqual(registered[0].js,injected[0].files);
+  registered[0].js=["detector.js","inline.js"]; // Registered by an earlier version.
+  chrome.permissions.onAdded.emit(); await pause(); assert.deepEqual(registered[0].js,injected[0].files);
   const capture = registered.find(script => script.id === "vault-browser-content");
   assert.deepEqual(capture.js, ["form-policy.js", "browser-content.js"]);
   assert.equal(capture.runAt, "document_start");
@@ -45,9 +48,9 @@ test("content reinjection reuses a live version and tears down stale versions", 
     HTMLInputElement:class{},MutationObserver:class{constructor(){observers++;}observe(){}disconnect(){disconnected++;}},
     addEventListener(){},removeEventListener(){},setTimeout,clearTimeout,setInterval,clearInterval};
   context.window.top=context.window;
-  vm.createContext(context); vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,1); assert.equal(listenerSet.size,6);
+  vm.createContext(context); vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,1); assert.equal(listenerSet.size,8);
   vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,1);
-  version="two"; vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,2); assert.equal(disconnected,1); assert.equal(listenerSet.size,6);
+  version="two"; vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,2); assert.equal(disconnected,1); assert.equal(listenerSet.size,8);
   context.__vaultInline.isLive=()=>false; vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,3); assert.equal(disconnected,2);
   context.__vaultInline.dispose(); assert.equal(listenerSet.size,0);
 });

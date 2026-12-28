@@ -17,17 +17,17 @@ function picker({occlusion=false}={}) {
     getBoundingClientRect(){return {height:this.height ?? 120};}
     style={};
   }
-  const ids={status:new Element("div"),unlock:new Element("button"),retry:new Element("button"),entries:new Element("div"),panel:new Element("div"),more:new Element("div")};
+  const ids={status:new Element("div"),unlock:new Element("button"),retry:new Element("button"),entries:new Element("div"),panel:new Element("div"),more:new Element("div"),"show-all":new Element("button")};
   // The layout picker.html describes: 12px panel padding, 45px rows that scroll inside
   // #entries, a 22px hint line and 30px for any status text.
-  const {entries,panel,more,status}=ids;more.hidden=true;
+  const {entries,panel,more,status,"show-all":all}=ids;more.hidden=true;all.hidden=true;
   Object.defineProperty(entries,"scrollHeight",{get:()=>Math.max(45*entries.children.length,entries.getBoundingClientRect().height)});
   entries.getBoundingClientRect=()=>({height:Math.min(45*entries.children.length,parseFloat(entries.style.maxHeight ?? "Infinity"))});
-  panel.getBoundingClientRect=()=>({height:panel.height ?? 12+entries.getBoundingClientRect().height+(more.hidden?0:22)+(status.textContent?30:0)});
+  panel.getBoundingClientRect=()=>({height:panel.height ?? 12+entries.getBoundingClientRect().height+(all.hidden?0:35)+(more.hidden?0:22)+(status.textContent?30:0)});
   ids.retry.hidden=true;
   document.body=new Element("body");document.body.scrollHeight=120;
   document.getElementById=id=>ids[id];document.createElement=tag=>new Element(tag);document.createElementNS=(_,tag)=>new Element(tag);
-  document.querySelectorAll=()=>[ids.unlock,...ids.entries.children.filter(c=>c.tag==="button")];
+  document.querySelectorAll=()=>[ids.unlock,...ids.entries.children.filter(c=>c.tag==="button"),all];
   const scope={document,parent:{postMessage:m=>parentMessages.push(m)},location:{hash:"#public-token"},chrome:{runtime:{connect:()=>({postMessage:m=>messages.push(m),
     onMessage:{addListener(fn){receive=fn;}},onDisconnect:{addListener(fn){disconnect=fn;}}})}},
     ResizeObserver:class{observe(){}},addEventListener(name,fn){windowEvents[name]=fn;},innerWidth:300,innerHeight:100,
@@ -282,4 +282,45 @@ test("the list that follows a withdrawn pick settles in full",()=>{
   p.receive({status:"filtering"});p.receive(refine(logins(2)));p.wait(300);
   p.ids.entries.children[1].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-0"]);
   p.wait(300);p.ids.entries.children[1].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-0","public-1"]);
+});
+
+const asked=p=>p.messages.filter(m=>m.action==="show-all").length;
+test("a narrowed list offers Show all, with rows and without, and any other state does not",()=>{
+  for(const count of [2,0]){
+    const p=picker(),all=p.ids["show-all"];p.clipFrame(900);p.receive(list(logins(count),{narrowed:true,totalCount:5}));
+    assert.equal(all.hidden,false);assert.equal(p.messages.at(-1).height,12+count*45+35+(count?0:30),"its height is part of the request");
+    assert.equal(p.ids.more.hidden,true,"the total is behind Show all, not cut off");
+    assert.equal(p.ids.status.textContent,count?"":"No matching login.");
+    p.wait(600);all.events.click({isTrusted:true});assert.equal(asked(p),1);
+    // Until the full list is there, nothing can be picked or asked twice, and the rows stay.
+    all.events.click({isTrusted:true});if(count)p.ids.entries.children[0].events.click({isTrusted:true});
+    assert.equal(asked(p),1);assert.deepEqual(selected(p),[]);assert.equal(p.ids.entries.children.length,count);
+    p.receive(list(logins(5)));assert.equal(all.hidden,true);assert.equal(p.ids.entries.children.length,5);
+    p.ids.entries.children[4].events.click({isTrusted:true});assert.deepEqual(selected(p),[],"the second press of a double click picks nothing");
+    p.wait(600);p.ids.entries.children[4].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-4"]);
+  }
+  for(const next of [list(logins(1)),list(logins(1),{narrowed:false,totalCount:5}),{status:"locked"},{status:"error",message:"Public"},
+    {...list(logins(1),{narrowed:true}),mode:"card",recipient:"pay.example"}]){
+    const p=picker({occlusion:true}),all=p.ids["show-all"];assert.equal(all.hidden,true);
+    p.receive(list(logins(1),{narrowed:true,totalCount:5}));p.receive(next);assert.equal(all.hidden,true);
+    p.seen(true);p.wait(2000);all.events.click({isTrusted:true});p.wait(300);assert.equal(asked(p),0);
+  }
+  const p=picker();p.receive(list([],{narrowed:true,totalCount:5}));p.disconnect();assert.equal(p.ids["show-all"].hidden,true);
+});
+test("Show all has every clickjacking check of a row",()=>{
+  const open=()=>{const p=picker({occlusion:true});p.receive(list(logins(1),{narrowed:true,totalCount:5}));
+    return {p,press:(isTrusted=true)=>p.ids["show-all"].events.click({isTrusted})};};
+  let {p,press}=open();p.seen(true);p.wait(800);press(false);p.wait(300);assert.equal(asked(p),0,"untrusted");
+  press();assert.equal(asked(p),0,"waits one observer period");p.wait(200);assert.equal(asked(p),1);
+  ({p,press}=open());p.seen(false);p.wait(2000);press();p.wait(300);assert.equal(asked(p),0,"covered");
+  assert.match(p.ids.status.textContent,/covered or just changed/);
+  p.seen(true);p.wait(100);press();p.wait(300);assert.equal(asked(p),0,"just uncovered");
+  ({p,press}=open());p.seen(true);p.wait(200);press();p.wait(300);assert.equal(asked(p),0,"just shown");
+  ({p,press}=open());p.seen(true);p.wait(800);press();p.seen(false);p.wait(300);assert.equal(asked(p),0,"covered right after");
+  ({p,press}=open());p.seen(true);p.wait(800);press();p.receive(list(logins(1),{narrowed:true,totalCount:5}));p.wait(300);assert.equal(asked(p),0,"replaced meanwhile");
+});
+test("the keyboard reaches Show all, also when no row matches",()=>{
+  const p=picker();p.focus(true);p.receive(list([],{narrowed:true,totalCount:5}));assert.equal(p.document.activeElement,p.ids["show-all"]);
+  p.receive(list(logins(1),{narrowed:true,totalCount:5}));assert.equal(p.document.activeElement,p.ids.entries.children[0]);
+  p.windowEvents.keydown({key:"ArrowDown",preventDefault(){}});assert.equal(p.document.activeElement,p.ids["show-all"]);
 });

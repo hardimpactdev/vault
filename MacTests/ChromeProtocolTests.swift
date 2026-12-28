@@ -214,6 +214,87 @@ final class ChromeProtocolTests: XCTestCase {
             XCTAssertTrue(chrome.finished)
         }
     }
+    /// Three exact-host accounts, one of them saved twice, and a related login with the same name.
+    func stepLogins() -> [VaultItem] {
+        [(1, "Ann@Example.com", "id.example.com"), (2, " ann@example.COM ", "id.example.com"), (3, "ben@example.com", "id.example.com"),
+         (4, "ann@example.com.au", "id.example.com"), (9, "ann@example.com", "app.example.com")].map { index, username, host in
+            VaultItem(id: loginID(index), name: "Public \(index)", username: username, password: "public-password-\(index)", notes: nil,
+                uris: [LoginUriView(uri: "https://" + host, match: nil, uriChecksum: nil)], requiresMasterPassword: false, isLogin: true)
+        }
+    }
+    func passwordList(hint: String? = nil, recent: String? = nil, showAll: Bool? = nil) -> ChromeFillRequest {
+        var list = request(mode: "list-login", recent: recent)
+        list.field = "password"; list.usernameHint = hint; list.showAll = showAll
+        return list
+    }
+    @MainActor func testPasswordListNarrowsToTheStep1UsernameAndShowsAllInSession() async throws {
+        for list in [passwordList(hint: "  ANN@example.com\n"), passwordList(recent: loginID(1)), passwordList(hint: "ben@example.com", recent: loginID(2))] {
+            let chrome = session(stepLogins()); defer { chrome.close() }
+            let narrowed = try await chrome.send(list)
+            XCTAssertEqual(Set(narrowed.suggestions?.map(\.id) ?? []), [loginID(1), loginID(2)], "Exact username only, never a related login")
+            XCTAssertEqual(narrowed.narrowed, true); XCTAssertEqual(narrowed.totalCount, 4)
+            var all = filter(list, nil); all.field = "password"; all.showAll = true
+            let shown = try await chrome.send(all)
+            XCTAssertEqual(shown.id, list.id); XCTAssertEqual(shown.narrowed, false); XCTAssertEqual(shown.totalCount, 4)
+            XCTAssertEqual(Set(shown.suggestions?.map(\.id) ?? []), Set((1...4).map(loginID)), "Never a related login")
+            let filled = try await chrome.send(selection(list, loginID(3)))
+            XCTAssertEqual(filled.credential?.password, "public-password-3")
+        }
+    }
+    @MainActor func testStep1UsernameWithoutALoginOffersNothingUntilShowAll() async throws {
+        let chrome = session(stepLogins()); defer { chrome.close() }
+        let list = passwordList(hint: "ann@example")
+        let none = try await chrome.send(list)
+        XCTAssertEqual(none.status, "suggestions"); XCTAssertEqual(none.suggestions?.count, 0)
+        XCTAssertEqual(none.narrowed, true); XCTAssertEqual(none.totalCount, 4)
+        var all = filter(list, nil); all.field = "password"; all.showAll = true
+        let shown = try await chrome.send(all)
+        XCTAssertEqual(shown.suggestions?.count, 4)
+        let other = session(stepLogins()); defer { other.close() }
+        _ = try await other.send(list)
+        let refused = try await other.send(selection(list, loginID(1)))
+        XCTAssertEqual(refused.status, "cancelled"); XCTAssertNil(refused.credential)
+    }
+    @MainActor func testListsThatLeaveNothingOutAreNotNarrowed() async throws {
+        let items = stepLogins()
+        // No other exact-host login, no exact-host login at all, no step 1, an unmatched pick, a blank hint, all shown.
+        for (list, items, count) in [(passwordList(hint: "ann@example.com"), [items[0], items[1], items[4]], 2), (passwordList(hint: "ann@example.com"), [items[4]], 0),
+                                     (passwordList(), items, 4), (passwordList(recent: loginID(9)), items, 4), (passwordList(hint: "  "), items, 4),
+                                     (passwordList(hint: "ann@example.com", showAll: true), items, 4), (passwordList(recent: loginID(1), showAll: true), items, 4)] {
+            let chrome = session(items); defer { chrome.close() }
+            let reply = try await chrome.send(list)
+            XCTAssertEqual(reply.narrowed, false); XCTAssertEqual(reply.suggestions?.count, count); XCTAssertEqual(reply.totalCount, count)
+        }
+        // A username picker is never narrowed: the recent login only ranks first.
+        var username = request(mode: "list-login", recent: loginID(3)); username.field = "username"
+        let chrome = session(items); defer { chrome.close() }
+        let reply = try await chrome.send(username)
+        XCTAssertNil(reply.narrowed); XCTAssertEqual(reply.suggestions?.count, 4); XCTAssertEqual(reply.suggestions?.first?.id, loginID(3))
+    }
+    @MainActor func testStep1FieldsAreBoundedAndOnlyForPasswordLists() async throws {
+        XCTAssertTrue(passwordList(hint: String(repeating: "é", count: 128), showAll: true).isValid)
+        XCTAssertFalse(passwordList(hint: String(repeating: "é", count: 129)).isValid)
+        for field in ["code", "", "Password"] { var bad = request(mode: "list-login"); bad.field = field; XCTAssertFalse(bad.isValid, field) }
+        for field in ["username", nil] {
+            var bad = request(mode: "list-login"); bad.field = field; bad.usernameHint = "ann"; XCTAssertFalse(bad.isValid)
+            bad.usernameHint = nil; bad.showAll = true; XCTAssertFalse(bad.isValid)
+        }
+        var searching = passwordList(); searching.query = "ann"; XCTAssertFalse(searching.isValid)
+        for mode in ["login", "list-code", "list-card", "status", "ping"] {
+            var other = request(mode: mode); XCTAssertTrue(other.isValid, mode)
+            other.field = "password"; XCTAssertFalse(other.isValid, mode)
+        }
+        // Show all belongs to the password list it was opened from.
+        var username = request(mode: "list-login"); username.field = "username"
+        for list in [request(mode: "list-login"), username] {
+            var all = filter(list, nil); all.field = "password"; all.showAll = true
+            XCTAssertTrue(all.isValid); XCTAssertFalse(list.acceptsFilter(all))
+        }
+        XCTAssertFalse(passwordList().acceptsFilter(filter(passwordList(), "ann")))
+        let chrome = session(stepLogins()); defer { chrome.close() }
+        let refused = try await chrome.send(passwordList(hint: String(repeating: "a", count: 257)))
+        XCTAssertNotEqual(refused.status, "suggestions"); XCTAssertNil(refused.suggestions)
+    }
     @MainActor func testMisplacedFiltersEndTheRequest() async throws {
         let first = session(manyLogins()); defer { first.close() }
         let opening = try await first.send(filter(request(mode: "list-login"), "needle"))

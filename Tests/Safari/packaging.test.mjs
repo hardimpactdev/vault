@@ -13,6 +13,9 @@ test('packaged Safari content keeps both field helpers callable and initializes 
   assert.equal(typeof context.__vaultPageFields,'function');
   assert.equal(typeof context.__vaultPasswordFields,'function');
   assert.equal(typeof context.__vaultPasswordCaptureDispose,'function');
+  // The shared inline script reads these for step 1; content.js is loaded before it.
+  assert.equal(typeof context.__vaultFormPolicy.allowedAction,'function');
+  assert.equal(typeof context.__vaultAutoSubmit.submissionPlan,'function'); assert.equal(typeof context.__vaultAutoSubmit.decoy,'function');
   assert.ok(events.includes('submit')); assert.ok(events.includes('input'));
 });
 

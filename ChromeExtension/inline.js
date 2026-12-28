@@ -20,6 +20,12 @@
   // Counts the user's edits of that field. A pick is made for one edit; see editedSince.
   let edit = 0;
   const filterDelay = 150;
+  // Step 1 of a login (security-review/70). `trustedValues` holds the text the user last typed
+  // in each username field. `step1` is a submission the user started, until the page proves it
+  // by moving on. Both stay here; only a submitted username is sent, once.
+  let trustedValues = new WeakMap(), typedUsername = false, step1 = null, step1Timer;
+  const step1Window = 10000, maxUsernameBytes = 256;
+  const passiveKeys = ["Enter", "Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"];
   // A card field inside a payment provider's frame (security-review/64): the anchor is
   // that frame's element here, and frameInner the field's box inside it, measured by
   // the frame and relayed by the worker. Only geometry; never page data.
@@ -122,6 +128,7 @@
     }
   }
   async function show(el, feedback, saveToken) {
+    settleStep1();
     const mode = saveToken ? "save" : kind(el);
     if (disposed || document.visibilityState !== "visible" || !mode || (anchor === el && !feedback && !saveToken)) return;
     if (mode === "card" && cardGesture !== el) return;
@@ -156,7 +163,95 @@
       send({action: "filter-inline", token, edit, query: anchor.value});
     }, filterDelay);
   }
+  function discardStep1() { step1 = null; clearTimeout(step1Timer); }
+  function forgetStep1() { discardStep1(); trustedValues = new WeakMap(); typedUsername = false; }
+  function trackTyped(event) {
+    const el = event.composedPath()[0];
+    // Typing on, or a script that puts other text in the field, ends a submission in progress.
+    // A page may clear the field while it moves on.
+    if (step1?.el === el && (event.isTrusted || (el.value && el.value !== step1.value))) discardStep1();
+    if (!event.isTrusted || el.tagName !== "INPUT" || !el.value || classify(el) !== "username") { trustedValues.delete(el); return; }
+    trustedValues.set(el, el.value); typedUsername = true;
+  }
+  const secretField = el => el.type === "password" || classify(el) === "new-password";
+  // The username of a page that asks for nothing else, while it is exactly what the user typed.
+  function typedStep1() {
+    const policy = globalThis.__vaultFormPolicy;
+    if (!typedUsername || !policy || !globalThis.__vaultAutoSubmit) return null;
+    const fields = detector();
+    if (fields.passwords.length || fields.codeFields.length || fields.inputs.some(secretField)) return null;
+    const filled = fields.usernames.filter(el => el.value), el = filled[0];
+    if (filled.length !== 1 || el.value !== trustedValues.get(el) || !el.checkValidity() || !policy.allowedAction(el)) return null;
+    const username = el.value.trim();
+    if (!username || new TextEncoder().encode(username).length > maxUsernameBytes) return null;
+    return {el, value: el.value, username, fields};
+  }
+  function armStep1(typed, how = {}) {
+    discardStep1();
+    if (!typed) return null;
+    const {el, value, username} = typed;
+    step1 = {el, value, username, url: location.href, ...how};
+    step1Timer = setTimeout(discardStep1, step1Window);
+    return step1;
+  }
+  function sendStep1() {
+    const {username} = step1;
+    discardStep1();
+    send({action: "remember-step1-username", username});
+  }
+  // Whether the page moved on from the submitted username. A lone "#" is a link without a target.
+  function step1Passed({el, value, url}) {
+    const address = value => value.replace(/#$/, "");
+    if (address(location.href) !== address(url)) return true;
+    const fields = detector();
+    if (fields.inputs.some(secretField)) return true;
+    // A redraw can replace the field with a copy of itself; that is still step 1.
+    return (!el.isConnected || !visible(el, true)) && !fields.usernames.some(other => other !== el && other.value === value);
+  }
+  // Runs before anything that can open or fill step 2, so the worker hears of step 1 first.
+  function settleStep1(leaving = false) {
+    if (!step1) return;
+    const {el, value, click} = step1;
+    if (click?.defaultPrevented || (el.value && el.value !== value)) discardStep1();
+    else if (leaving || step1Passed(step1)) sendStep1();
+  }
+  function onSubmit(event) {
+    if (!event.isTrusted) return;
+    const form = event.target;
+    // A click handler can disable the field before it submits. Its text still counts.
+    const armed = step1 && step1.el.form === form && step1.el.value === step1.value ? step1 : null;
+    const typed = armed ?? typedStep1();
+    if (!typed || typed.el.form !== form || !globalThis.__vaultFormPolicy.allowedAction(typed.el) ||
+        (event.submitter && globalThis.__vaultAutoSubmit.decoy(event.submitter))) return discardStep1();
+    const current = armStep1(typed);
+    // Decided after the page's handlers. A cancelled submit waits for the page to move on.
+    setTimeout(() => {
+      if (step1 !== current || event.defaultPrevented) return;
+      if (current.el.value === current.value) sendStep1(); else discardStep1();
+    }, 0);
+  }
+  function onClick(event) {
+    if (!event.isTrusted || !typedUsername) return;
+    const path = event.composedPath();
+    const control = path.find(node => node.matches?.("a,button,input,select,textarea,label,summary,[role=button],[role=link]"));
+    // Enter clicks the form's default button. If the page cancels that click, nothing was submitted.
+    if (step1?.enter && event.detail === 0 && control?.form && control.form === step1.el.form && ["submit", "image"].includes(control.type)) {
+      step1.click = event; return;
+    }
+    const typed = typedStep1();
+    const button = typed && globalThis.__vaultAutoSubmit.submissionPlan([typed.el], typed.fields, location.href)?.submitter;
+    if (button && path.includes(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true") armStep1(typed, {click: event});
+    else if (control) discardStep1();
+  }
+  function onStep1Key(event) {
+    if (!event.isTrusted) return;
+    if (!passiveKeys.includes(event.key)) discardStep1();
+    if (event.key !== "Enter" || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    const typed = typedStep1();
+    armStep1(typed?.el === event.composedPath()[0] ? typed : null, {enter: true});
+  }
   function onInput(event) {
+    trackTyped(event);
     if (!event.isTrusted || anchorRole !== "username" || event.composedPath()[0] !== anchor) return;
     edit++;
     if (classify(anchor) !== "username") return close();
@@ -263,13 +358,14 @@
     if (kind(el)) show(el); else if (el !== host && el !== frame) close();
   }
   function onKey(event) {
+    onStep1Key(event);
     if (event.isTrusted && event.key === "Tab") { lastTab = {event, time: Date.now()}; reportFrameTab(event); }
     if (event.key === "Escape") close();
     if (event.isTrusted && event.key === "ArrowDown" && frame && focusedInput() === anchor) {
       event.preventDefault(); frame.focus();
     }
   }
-  function onPageHide() { close(); }
+  function onPageHide() { settleStep1(true); forgetStep1(); close(); }
   function onPickerMessage(event) {
     // Only the current protected extension frame can resize/reconnect itself.
     // No token, account label, or credential travels through page messages.
@@ -385,6 +481,8 @@
   document.addEventListener("pointerdown", onPointer, true);
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("input", onInput, true);
+  document.addEventListener("click", onClick, true);
+  document.addEventListener("submit", onSubmit, true);
   addEventListener("scroll", position, true); addEventListener("resize", position);
   globalThis.visualViewport?.addEventListener("resize", position);
   globalThis.visualViewport?.addEventListener("scroll", position);
@@ -411,6 +509,7 @@
     return focused;
   }
   async function inspectCode() {
+    settleStep1();
     if (disposed || unlocking || document.visibilityState !== "visible") return;
     const fields = detector();
     for (const scope of fields.roots) {
@@ -424,7 +523,10 @@
         scope.addEventListener("pointerdown", onPointer, true);
         scope.addEventListener("keydown", onKey, true);
         scope.addEventListener("input", onInput, true);
+        scope.addEventListener("click", onClick, true);
       }
+      // Submit does not leave a shadow root.
+      if (scope !== document) scope.addEventListener("submit", onSubmit, true);
     }
     const field = fields.codeTargets.find(el => !el.value) ?? fields.passwords.find(el => !el.value);
     if (field && !attemptedFields.has(field)) {
@@ -449,19 +551,22 @@
     inspectCode();
   }
   function dispose() {
-    disposed = true; close(); clearTimeout(timer); clearInterval(routeTimer); observer.disconnect();
+    disposed = true; forgetStep1(); close(); clearTimeout(timer); clearInterval(routeTimer); observer.disconnect();
     removeEventListener("popstate", inspectCode); removeEventListener("hashchange", inspectCode);
     for (const scope of observedRoots) if (scope !== document && scope.nodeType === 9) {
       scope.removeEventListener("focusin", onFocus, true); scope.removeEventListener("focusout", onFocusOut, true);
       scope.removeEventListener("pointerdown", onPointer, true); scope.removeEventListener("keydown", onKey, true);
-      scope.removeEventListener("input", onInput, true);
+      scope.removeEventListener("input", onInput, true); scope.removeEventListener("click", onClick, true);
     }
+    for (const scope of observedRoots) if (scope !== document) scope.removeEventListener("submit", onSubmit, true);
     observedRoots.clear();
     document.removeEventListener("focusin", onFocus, true);
     document.removeEventListener("focusout", onFocusOut, true);
     document.removeEventListener("pointerdown", onPointer, true);
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("input", onInput, true);
+    document.removeEventListener("click", onClick, true);
+    document.removeEventListener("submit", onSubmit, true);
     removeEventListener("scroll", position, true); removeEventListener("resize", position);
     globalThis.visualViewport?.removeEventListener("resize", position);
     globalThis.visualViewport?.removeEventListener("scroll", position);
@@ -477,7 +582,7 @@
   // rows it was made from. The fill asks this in the same step that writes, so an edit whose
   // message is still on its way to the worker counts too.
   const editedSince = (expected, picked) => !token || expected !== token || picked !== edit;
-  globalThis.__vaultInline = {version, dispose, inspectFocused, frameAnchor, loginAnchor, editedSince, isLive: () => {
+  globalThis.__vaultInline = {version, dispose, inspectFocused, frameAnchor, loginAnchor, editedSince, forgetStep1, isLive: () => {
     try { return !disposed && Boolean(chrome.runtime.id); } catch { return false; }
   }};
   inspectFocused();

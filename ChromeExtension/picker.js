@@ -5,6 +5,7 @@ const entries = document.getElementById("entries");
 const more = document.getElementById("more");
 const panel = document.getElementById("panel");
 const retry = document.getElementById("retry");
+const showAll = document.getElementById("show-all");
 const port = chrome.runtime.connect({name: `vault-inline:${token}`});
 let active = true, connected = true;
 // Rows withdrawn because the user typed on; they stay on screen until the next list.
@@ -118,6 +119,15 @@ unlock.addEventListener("click", event => {
     port.postMessage({action: "unlock"});
   });
 });
+// Step 1 named an account, so this list has only its logins. The rows stay on screen, but
+// cannot be picked, until the full list replaces them.
+showAll.addEventListener("click", event => {
+  if (!event.isTrusted || !active || withdrawn || showAll.hidden) return;
+  confirmVisible(() => {
+    active = false; showAll.disabled = true;
+    port.postMessage({action: "show-all"});
+  });
+});
 addEventListener("keydown", event => {
   if (event.key === "Escape") { event.preventDefault(); port.postMessage({action: "close"}); }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -159,7 +169,9 @@ port.onMessage.addListener(message => {
   const refinement = message.status === "suggestions" && message.mode === "login" && message.filterUpdate === true &&
     refinable && settled(Date.now());
   if (message.status !== "icon") { generation++; if (!refinement) shownAt = Date.now(); }
-  if (!["icon", "tools"].includes(message.status)) { withdrawn = false; refinable = false; countRows(0); }
+  if (!["icon", "tools"].includes(message.status)) {
+    withdrawn = false; refinable = false; countRows(0); showAll.hidden = true; showAll.disabled = false;
+  }
   status.classList.toggle("error", message.status === "error");
   retry.hidden = message.status !== "error";
   if (message.status === "tools") {
@@ -207,7 +219,9 @@ port.onMessage.addListener(message => {
       active = false; status.textContent = "Card filling is unavailable here."; resize(); return;
     }
     refinable = message.mode === "login";
-    countRows(message.suggestions.length, message.totalCount, cards ? "cards" : "logins");
+    showAll.hidden = cards || message.narrowed !== true;
+    // The total of a narrowed list counts the logins behind Show all, not rows that did not fit.
+    countRows(message.suggestions.length, showAll.hidden ? message.totalCount : undefined, cards ? "cards" : "logins");
     const destination = cards ? `Fills into ${message.recipient}` : "";
     status.textContent = message.suggestions.length || message.passwordTools ? "" : cards ? "No card in Vault." : "No matching login.";
     for (const item of message.suggestions) {
@@ -234,7 +248,7 @@ port.onMessage.addListener(message => {
       });
       entries.append(button);
     }
-    if (hadFocus) entries.querySelector("button")?.focus();
+    if (hadFocus) (entries.querySelector("button") ?? (showAll.hidden ? null : showAll))?.focus();
   } else if (message.status === "icon") {
     const icon = icons.get(message.itemID);
     if (icon && typeof message.data === "string" && message.data.length <= 16000 && /^[A-Za-z0-9+/]+={0,2}$/.test(message.data)) {
@@ -252,7 +266,7 @@ port.onMessage.addListener(message => {
   resize();
 });
 port.onDisconnect.addListener(() => {
-  connected = false; active = false; refinable = false; countRows(0); icons.clear(); tools.replaceChildren(); entries.replaceChildren(); unlock.hidden = true;
+  connected = false; active = false; refinable = false; countRows(0); icons.clear(); tools.replaceChildren(); entries.replaceChildren(); unlock.hidden = true; showAll.hidden = true;
   generation++; shownAt = Date.now();
   status.textContent = "Connection interrupted."; status.classList.add("error"); retry.hidden = false;
   // Fixed text only: this height says nothing about rows or lock state.

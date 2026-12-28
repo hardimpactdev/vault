@@ -6,7 +6,7 @@ import {webcrypto} from 'node:crypto';
 
 function fixture() {
   const tab = {id: 7, active: true, url: 'https://id.laravel.com/login'};
-  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, onNative, visible = true, outcome = null;
+  let documentID = 'public-document', onMessage, onConnect, onRemoved, nativeStatus = 'suggestions', nativeFails = false, poll, onNative, visible = true, outcome = null;
   const requests = [], injections = [], replies = [], refreshed = [], messages = [], timers = new Set();
   const api = {
     runtime: {getManifest:()=>({version:'fixture'}),getURL:p=>`safari-web-extension://vault/${p}`,onMessage:{addListener:f=>onMessage=f},onConnect:{addListener:f=>onConnect=f},
@@ -23,7 +23,7 @@ function fixture() {
         if (r.action === 'commit') return {id:r.id,status:'committed'};
         return {id:r.id,status:'unlocked'};
       }},
-    tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener(){}}},
+    tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener:f=>onRemoved=f}},
     scripting:{async executeScript({func,args,files,target}) {
       if (files) {refreshed.push({files,target});return [];}
       if (!args) return [{result:{document:documentID,url:tab.url,visible:true}}];
@@ -46,7 +46,7 @@ function fixture() {
     onConnect(port);return {send:m=>message?.(m),drop:()=>disconnect(),disconnected:()=>disconnected};
   }
   return {tab,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
-    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),
+    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),closeTab:id=>onRemoved(id),
     dispose(){for(const id of timers)clearTimeout(id)}};
 }
 const tick = () => new Promise(r=>setTimeout(r,20));
@@ -393,4 +393,58 @@ test('the picker height is passed on without a fixed limit, and only real height
     for(const height of [900,-5,NaN,Infinity,'80',undefined])f.port.send({action:'resize',height});await tick();
     assert.deepEqual(f.messages.filter(m=>m.action==='resize-inline').map(m=>m.height),[900,40]);
   } finally {f.dispose()}
+});
+
+const remembered=f=>f.requests.filter(r=>r.action==='remember-username');
+test('a typed step-1 username goes to Vault memory only, also when the page is already gone',async()=>{
+  const f=fixture();try {
+    const sender={tab:{id:7},frameId:0,url:f.tab.url},send=(username,s=sender,extra={})=>f.send({action:'remember-step1-username',username,...extra},s);
+    f.setDocument('landing');f.tab.url='https://id.laravel.com/password';
+    await send(' ann@example.com ',sender,{documentID:'public-document'});
+    const [first]=remembered(f);assert.deepEqual([first.username,first.tab,first.document,first.allowUnlock],['ann@example.com',7,'public-document',false]);
+    assert.equal(new URL(first.url).origin,'https://id.laravel.com');assert.equal(f.injections.length,0);
+    for(const [username,s,extra] of [['x',{...sender,frameId:1}],['x',{...sender,url:'https://attacker.invalid/'}],['x',{...sender,url:'http://id.laravel.com/'}],
+      ['x',{...sender,tab:undefined}],['x',sender,{contentVersion:'old'}],['x',sender,{documentID:undefined}],['  '],['é'.repeat(129)],[null]])await send(username,s,extra);
+    f.tab.url='https://forge.laravel.com/';await send('x');
+    assert.equal(remembered(f).length,1);
+    f.closeTab(8);await tick();assert.equal(remembered(f).length,1);
+    f.closeTab(7);f.closeTab(7);await tick();assert.equal(remembered(f).length,2);assert.equal('username' in remembered(f)[1],false);
+  } finally {f.dispose()}
+});
+test('step 2 waits until Vault has the typed step 1',async()=>{
+  const f=fixture();try {
+    let release;f.setNative(r=>r.action==='remember-username'?new Promise(resolve=>{release=()=>resolve({status:'remembered'});}):null);
+    f.send({action:'remember-step1-username',username:'ann@example.com'});await tick();
+    const automatic=f.send({action:'automatic-login'}),{token}=await f.send({action:'open-inline',mode:'login',field:'password'});
+    f.connect(token).send({action:'load'});await tick();
+    assert.deepEqual(f.requests.map(r=>r.action),['remember-username']);
+    release();await automatic;await tick();
+    assert.ok(f.requests.some(r=>r.action==='continue'));assert.ok(f.requests.some(r=>r.action==='list'));
+  } finally {f.dispose()}
+});
+test('Show all takes the full offer before the narrowed one goes, with rows and without',async()=>{
+  for(const ids of [['one'],[]]) {
+    const f=await listing('',{field:'password'});try {
+      const lists=()=>f.requests.filter(r=>r.action==='list').map(r=>[r.field,r.showAll]);
+      f.port.send({action:'show-all'});await tick();assert.deepEqual(lists(),[['password',undefined]],'nothing is narrowed yet');
+      const first=f.lists[0].reply(ids,{narrowed:true,totalCount:3});await tick();
+      assert.equal(f.shown()[0].narrowed,true);assert.equal(f.shown()[0].totalCount,3);
+      f.port.send({action:'show-all'});f.port.send({action:'show-all'});await tick();
+      assert.deepEqual(lists(),[['password',undefined],['password',true]]);assert.equal(f.lists[1].allowUnlock,false);
+      assert.deepEqual([...f.held],[first],'the narrowed offer keeps an unused unlock alive');
+      f.port.send({action:'select',itemID:'one'});await tick();assert.deepEqual(f.selects(),[],'the narrowed rows are withdrawn');
+      const second=f.lists[1].reply(['one','two','three'],{narrowed:false});await tick();
+      assert.deepEqual([...f.held],[second]);assert.equal(f.relocked(),false);
+      assert.equal('narrowed' in f.shown()[1],false);assert.equal('filterUpdate' in f.shown()[1],false,'settles in full');assert.equal(f.shown()[1].suggestions.length,3);
+      f.port.send({action:'show-all'});await tick();assert.equal(f.lists.length,2);
+    } finally {f.dispose()}
+  }
+  const f=await listing('',{field:'password'});try {
+    f.lists[0].reply(['one'],{narrowed:true,totalCount:3});await tick();f.setVisible(false);
+    f.port.send({action:'show-all'});await tick();assert.equal(f.lists.length,1);assert.equal(f.replies.at(-1).status,'error');
+  } finally {f.dispose()}
+  const g=await listing();try {
+    g.lists[0].reply(['one'],{narrowed:true});await tick();assert.equal(g.requests.find(r=>r.action==='list').field,'username');
+    assert.equal('narrowed' in g.shown()[0],false,'only a password picker is narrowed');g.port.send({action:'show-all'});await tick();assert.equal(g.lists.length,1);
+  } finally {g.dispose()}
 });

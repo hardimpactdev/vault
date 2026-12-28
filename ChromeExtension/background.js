@@ -1,11 +1,17 @@
 import {pageFields} from "./fields.js";
 import {recentAccounts} from "./recent-account.js";
+import {step1Usernames} from "./step1-username.js";
 import {bounded, diagnostics} from "./diagnostics.js";
 
 // Memory only. Session storage holds only expiring account references and
-// attempt document IDs; never passwords, codes, names, keys or OTP seeds.
+// attempt document IDs; never passwords, codes, names, keys or OTP seeds. The one
+// exception is step1-username.js: the username the user typed on step 1, for five minutes.
 const recent = recentAccounts(chrome.storage?.session);
 const nextPassword = recentAccounts(chrome.storage?.session, "vault-login-next");
+// Step 1 of a login leaves a Vault pick (nextPassword) or a typed username, never both.
+const step1Username = step1Usernames(chrome.storage?.session);
+// Messages are handled in parallel. Step 2 waits until a step 1 that was sent before it counts.
+let step1Recorded = Promise.resolve();
 const log = diagnostics(chrome.storage?.session);
 globalThis.addEventListener?.("error", event => log.record("worker", event.error ?? event.message));
 globalThis.addEventListener?.("unhandledrejection", event => log.record("worker", event.reason));
@@ -70,7 +76,7 @@ chrome.commands.onCommand.addListener(async command => {
   const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
   if (tab) fill(tab, command === "fill-code" ? "code" : "login", command === "choose-login");
 });
-chrome.tabs.onRemoved.addListener(id => { recent.delete(id); nextPassword.delete(id); });
+chrome.tabs.onRemoved.addListener(id => { recent.delete(id); nextPassword.delete(id); step1Username.delete(id); });
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (!["status.html", "inline-setup.html"].some(page => sender.url === chrome.runtime.getURL(page)) || message?.action !== "retry") return;
   chrome.tabs.query({active: true, currentWindow: true}).then(([tab]) => { if (tab) fill(tab); });
@@ -177,6 +183,7 @@ async function applyCredential(source, response, automaticPassword = false, repl
     await recent.set(source.tabId, hint);
     if (outcome.loginStage === "username") {
       await nextPassword.set(source.tabId, hint);
+      await step1Username.delete(source.tabId);
       await chrome.storage?.session.remove(`vault-login-attempt:${source.tabId}`);
       for (const key of automaticAttempts) if (key.startsWith(`login:${source.tabId}:`)) automaticAttempts.delete(key);
     } else if (outcome.loginStage === "password") await nextPassword.delete(source.tabId);
@@ -196,12 +203,42 @@ async function showFeedback(source, message) {
   else report(source.tabId, message);
 }
 
+const maxQueryBytes = 256;
+// The submission may already have replaced the page, so there is no document to check. Chrome
+// vouches for the sender's tab and origin, and the tab must still be on that origin.
+async function rememberStep1(message, sender) {
+  const tabId = sender.tab?.id, username = typeof message.username === "string" ? message.username.trim() : "";
+  if (!await inlineReady() || !tabId || sender.frameId !== 0 || !sender.documentId || !sender.url || !username ||
+      new TextEncoder().encode(username).length > maxQueryBytes) return;
+  const {origin, protocol} = new URL(sender.url), current = new URL((await chrome.tabs.get(tabId)).url);
+  if (protocol !== "https:" || sender.origin !== origin || current.origin !== origin || current.username || current.password) return;
+  // Whatever Vault filled here before belongs to another attempt: neither its password nor its
+  // verification code may follow the account the user typed.
+  await nextPassword.delete(tabId); await recent.delete(tabId);
+  await step1Username.set(tabId, {origin, username});
+}
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message?.action !== "remember-step1-username") return;
+  step1Recorded = step1Recorded.then(() => rememberStep1(message, sender)).catch(() => {});
+  step1Recorded.then(() => reply({}));
+  return true;
+});
+// What the host narrows a password picker by. Null without a step 1 in this tab and origin.
+async function step1Account(session) {
+  const {origin} = new URL(session.url);
+  const typed = await step1Username.get(session.tabId, origin);
+  if (typed) return {recentItemID: null, usernameHint: typed.username};
+  const picked = await nextPassword.get(session.tabId);
+  return picked?.origin === origin ? {recentItemID: picked.itemID} : null;
+}
+
 // Inline account labels are returned only to an extension-origin iframe.
 // Tokens contain no metadata and bind a single iframe to the original top document.
 const inlineSessions = new Map();
 const automaticAttempts = new Set();
 const pendingAutomatic = new Set();
 const extensionOrigin = chrome.runtime.getURL("").replace(/\/$/, "");
+const inlineScripts = ["detector.js", "form-policy.js", "auto-submit.js", "inline.js"];
 let inlineConfiguration;
 function configureInline() {
   if (!inlineConfiguration) inlineConfiguration = performInlineConfiguration().finally(() => { inlineConfiguration = null; });
@@ -214,11 +251,11 @@ async function performInlineConfiguration() {
     const registered = await chrome.scripting.getRegisteredContentScripts({ids: ["vault-inline"]});
     if (!enabled && registered.length) await chrome.scripting.unregisterContentScripts({ids: ["vault-inline"]});
     if (enabled && !registered.length) await chrome.scripting.registerContentScripts([{
-      id: "vault-inline", matches: ["https://*/*"], js: ["detector.js", "inline.js"], runAt: "document_idle", allFrames: false,
+      id: "vault-inline", matches: ["https://*/*"], js: inlineScripts, runAt: "document_idle", allFrames: false,
       persistAcrossSessions: true
     }]);
-    if (enabled && registered.length && registered[0].js?.join(",") !== "detector.js,inline.js") {
-      await chrome.scripting.updateContentScripts?.([{id: "vault-inline", js: ["detector.js", "inline.js"]}]);
+    if (enabled && registered.length && registered[0].js?.join(",") !== inlineScripts.join(",")) {
+      await chrome.scripting.updateContentScripts?.([{id: "vault-inline", js: inlineScripts}]);
     }
     await configureCardFrames(enabled);
     await configureBrowserFeatures(enabled);
@@ -256,7 +293,7 @@ async function activateInline(tabId) {
   if (!await inlineReady()) return;
   const tab = await chrome.tabs.get(tabId);
   if (!tab.active || !tab.url?.startsWith("https://")) return;
-  try { await pageScript({target: {tabId, frameIds: [0]}, files: ["detector.js", "inline.js"]}); } catch {}
+  try { await pageScript({target: {tabId, frameIds: [0]}, files: inlineScripts}); } catch {}
   try { await pageScript({target: {tabId, allFrames: true}, files: ["detector.js", "frame.js"]}); } catch {}
   try {
     await pageScript({target: {tabId, frameIds: [0]}, files: browserScripts});
@@ -337,6 +374,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     }
     if (message.action === "automatic-code" || message.action === "automatic-login") {
       if (interactiveInline(source.tabId)) return reply({});
+      await step1Recorded;
       const isLogin = message.action === "automatic-login";
       const mode = isLogin ? "login" : "code";
       const key = `${mode}:${source.tabId}:${source.documentId}:${source.url}`;
@@ -385,7 +423,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 // `listing` is that request until its reply: one at a time, then only the newest text.
 // Rows can be offered only while all three revisions are equal. `edit` is the content
 // script's own number for the text; a pick carries it back to the page.
-const maxQueryBytes = 256;
 function boundedQuery(value) {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) return "";
@@ -442,12 +479,21 @@ function sendFilter(session) {
   if (!session.native || session.listing || session.selected || session.queryRevision !== session.revision ||
       session.listRevision === session.revision) return;
   const port = session.native;
-  session.listing = true; session.listRevision = session.revision; session.filtered = true;
+  const typing = followsUsername(session);
+  session.listing = true; session.listRevision = session.revision; session.filtered = typing;
   clearTimeout(session.nativeTimer);
   session.nativeTimer = setTimeout(() => {
     if (session.native === port) reconnectInline(session, new Error("Vault's browser host did not respond. Reconnecting…"));
   }, 12000);
-  port.postMessage({version: 1, id: session.requestID, url: session.url, mode: "filter", choose: true, query: session.query});
+  port.postMessage({version: 1, id: session.requestID, url: session.url, mode: "filter", choose: true,
+    ...(typing ? {query: session.query} : {field: "password", showAll: true})});
+}
+// Every exact-host login on the open request. The user's click changes the rows, not their
+// typing, so the new list settles in full. A request that ended meanwhile lists again by itself.
+function showAllInline(session) {
+  session.showAll = true; session.narrowed = false; session.offered = null;
+  session.queryRevision = ++session.revision;
+  sendFilter(session);
 }
 chrome.runtime.onConnect?.addListener(port => {
   if (!port.name.startsWith("vault-inline:")) return;
@@ -504,6 +550,10 @@ chrome.runtime.onConnect?.addListener(port => {
         offer.panel?.refresh();
       }).catch(error => inlineError(session, error))
         .finally(() => { session.starting = false; });
+    }
+    if (message?.action === "show-all" && session.narrowed && !session.selected) {
+      verifyInline(session).then(() => { if (session.narrowed && !session.selected) showAllInline(session); })
+        .catch(error => inlineError(session, error));
     }
     if (message?.action === "select" && session.offered?.has(message.itemID) && session.native && !session.selected) {
       setInteractive(session, true);
@@ -588,6 +638,8 @@ async function startInline(session, allowUnlock = false, tryRecent = true) {
   clearTimeout(session.lockPoll);
   await verifyInline(session);
   closeInline(session.tabId, session.token, true);
+  await step1Recorded;
+  const step1 = session.field === "password" && !session.showAll ? await step1Account(session) : null;
   const selected = await recent.get(session.tabId);
   if (inlineSessions.get(session.token) !== session) return;
   const last = session.mode !== "card" && selected?.origin === new URL(session.url).origin && Date.now() - selected.time < 300000 ? selected.itemID : null;
@@ -667,10 +719,11 @@ async function startInline(session, allowUnlock = false, tryRecent = true) {
         setInteractive(session, false);
         session.reconnectCount = 0;
         session.offered = new Set(response.suggestions.map(item => item.id));
+        session.narrowed = response.narrowed === true && session.field === "password";
         const recipient = session.mode === "card" ? new URL(session.frame?.origin ?? session.url).host : undefined;
         session.picker.postMessage({status: "suggestions", mode: session.mode, recipient, suggestions: response.suggestions,
           ...(Number.isInteger(response.totalCount) ? {totalCount: response.totalCount} : {}),
-          ...(session.filtered ? {filterUpdate: true} : {})});
+          ...(session.narrowed ? {narrowed: true} : {}), ...(session.filtered ? {filterUpdate: true} : {})});
       } else if (response.status === "ok" && session.selected && session.offered?.has(response.itemID) && response.itemID === session.selectedID) {
         // Detach before the host's normal EOF so it cannot replace success with an error.
         session.native = null;
@@ -688,7 +741,10 @@ async function startInline(session, allowUnlock = false, tryRecent = true) {
   port.postMessage({version: 1, id: session.requestID, url: session.url,
     mode: session.automaticItemID ? "automatic-code" : `list-${session.mode}`,
     recentItemID: last, choose: !session.automaticItemID, allowUnlock,
-    ...(followsUsername(session) && session.query ? {query: session.query} : {})});
+    ...(session.mode === "login" ? {field: session.field} : {}),
+    ...(followsUsername(session) && session.query ? {query: session.query} : {}),
+    // `recentItemID` alone only ranks rows, so without a step 1 the host is told to show all.
+    ...(session.field === "password" ? step1 ?? {showAll: true} : {})});
 }
 chrome.tabs.onActivated?.addListener(info => {
   activateInline(info.tabId).catch(() => {});
@@ -696,6 +752,8 @@ chrome.tabs.onActivated?.addListener(info => {
 });
 chrome.tabs.onUpdated?.addListener((tabId, change) => {
   if (change.status === "loading" || change.url) { closeInline(tabId); report(tabId, ""); }
+  // Reading a typed step 1 for another origin drops it.
+  if (change.url) { try { step1Username.get(tabId, new URL(change.url).origin).catch(() => {}); } catch { /* No origin. */ } }
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   closeInline(tabId); frameTabs.delete(tabId);

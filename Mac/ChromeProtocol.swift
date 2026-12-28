@@ -17,6 +17,12 @@ struct ChromeFillRequest: Codable, Sendable {
     var confirmation: String? = nil
     /// Narrows the exact-host logins of `list-login`, or of the open list with `filter`.
     var query: String? = nil
+    /// The login field a `list-login` or `filter` is for: `username` or `password`.
+    var field: String? = nil
+    /// For a password field: the username the user typed and submitted on step 1.
+    var usernameHint: String? = nil
+    /// For a password field: list every exact-host login, whatever step 1 was.
+    var showAll: Bool? = nil
 
     var fillMode: String { mode.contains("code") ? "code" : mode.contains("card") ? "card" : "login" }
     var isList: Bool { ["list-login", "list-code", "list-card"].contains(mode) }
@@ -29,6 +35,7 @@ struct ChromeFillRequest: Codable, Sendable {
               parts.url != nil else { return false }
         if fillMode == "card", recipient == nil { return false }
         if let query, !["list-login", "filter"].contains(mode) || !InlineLoginSearch.isValid(query) { return false }
+        guard hasValidStep else { return false }
         if let panel, !panel.isValid { return false }
         if mode == "panel-state" { return panel != nil && confirmation == nil }
         if mode == "panel-confirm" { return confirmation.flatMap(UUID.init(uuidString:)) != nil && panel != nil }
@@ -44,6 +51,13 @@ struct ChromeFillRequest: Codable, Sendable {
         else if save != nil { return false }
         return mode == "select" ? selectedItemID.flatMap(UUID.init(uuidString:)) != nil : selectedItemID == nil
     }
+    /// Only a password picker has a step 1, and it has no text to search for.
+    private var hasValidStep: Bool {
+        guard field != nil || usernameHint != nil || showAll != nil else { return true }
+        guard ["list-login", "filter"].contains(mode), let field else { return false }
+        if field == "username" { return usernameHint == nil && showAll == nil }
+        return field == "password" && query == nil && InlineLoginSearch.isValid(usernameHint ?? "")
+    }
     func acceptsSelection(_ selection: ChromeFillRequest, offeredIDs: Set<String>) -> Bool {
         isList && selection.isValid && selection.mode == "select" &&
         selection.id == id && selection.url == url &&
@@ -51,7 +65,22 @@ struct ChromeFillRequest: Codable, Sendable {
     }
     /// A filter only narrows the login list this request opened. It never starts one.
     func acceptsFilter(_ filter: ChromeFillRequest) -> Bool {
-        mode == "list-login" && filter.isValid && filter.mode == "filter" && filter.id == id && filter.url == url
+        mode == "list-login" && filter.isValid && filter.mode == "filter" && filter.id == id && filter.url == url &&
+        (filter.field == field || (filter.field == nil && field == "username"))
+    }
+    /// The open list as `filter` changes it. Step 1 stays what the list was opened with.
+    func filtered(by filter: ChromeFillRequest) -> ChromeFillRequest {
+        var list = self
+        list.query = filter.query; list.showAll = filter.showAll
+        list.usernameHint = filter.usernameHint ?? usernameHint
+        return list
+    }
+    /// The logins of the step-1 account among `exact`, or nil to list all of them. A login
+    /// Vault filled on step 1 decides before a typed username; the extension sends only one.
+    func narrowed(_ exact: [VaultItem]) -> [VaultItem]? {
+        guard mode == "list-login", field == "password", showAll != true else { return nil }
+        let picked = recentItemID.flatMap { id in exact.first { $0.id == id }?.username }
+        return InlineLoginSearch.narrow(exact, to: picked ?? usernameHint)
     }
     var host: String { URLComponents(string: url)?.host ?? "Website" }
 
@@ -366,7 +395,11 @@ struct ChromeFillResponse: Codable, Sendable {
     var suggestions: [Suggestion]? = nil
     /// Chrome's `list-login` and `filter` only: every exact-host match, including those
     /// that did not fit in `suggestions`.
+    /// In a narrowed list: every exact-host login, so the count behind Show all.
     var totalCount: Int? = nil
+    /// Lists for a password field only: whether other exact-host logins were left out
+    /// because step 1 named another account.
+    var narrowed: Bool? = nil
     var iconItemID: String? = nil
     var iconData: String? = nil
     var passkey: String? = nil

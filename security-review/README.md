@@ -84,6 +84,7 @@ updated rows.
 | [67](67-ssh-grace.md) | SSH grace: one approval lets a verified client use one key for 60 s, forwarded signatures wait 5 s for a Cancel. Supersedes the per-signature approval in 44 and 56 |
 | [68](68-inline-login-search.md) | Inline search across every exact-host login in Chrome and Safari: `query`, `totalCount`, Chrome `filter` frames, one-frame row budget |
 | [69](69-live-picker-filter.md) | Live filter while typing, viewport-sized picker, and replacement of typed text only in the username field an inline pick was made for. Changes the settle rule in 58 |
+| [70](70-step1-username.md) | Typed and submitted step-1 username kept in memory for one tab and origin, step-2 password list narrowed to it, and a guarded **Show all** |
 
 ## Second pass
 

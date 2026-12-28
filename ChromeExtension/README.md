@@ -28,6 +28,10 @@ password step submits and its OTP follows automatically while Vault is unlocked.
 No account is guessed, existing passwords are not replaced automatically, and
 ambiguous submit controls leave the form filled for manual submission.
 
+If you type and submit the username yourself, the password step lists only that
+account's logins for the exact website. **Show all** lists the others. It also
+appears when no saved login has that username.
+
 The toolbar button and Command-Shift-L still work without optional website
 access. Right-click editable fields for explicit login/code fill or Choose
 another account. Shortcuts can be changed at chrome://extensions/shortcuts.
@@ -116,7 +120,9 @@ No vault cryptography uses that code or library.
   from the generic recent-account hint.
   This storage stays restricted to trusted extension contexts. Tab closure clears
   the reference; extension reload/browser restart clears session storage. Names,
-  passwords, codes and OTP seeds are never stored there. Matching is rechecked
+  passwords, codes and OTP seeds are never stored there. One separate entry holds the
+  username you typed and submitted on step 1 of a login, for five minutes, in that tab
+  and exact origin only (see ../security-review/70-step1-username.md). Matching is rechecked
   after unlock. Automatic attempts also retain only the tab/document reference
   to prevent a worker restart from repeating a cancelled prompt.
 - Laravel AuthKit's transparent interactive OTP input is supported only when it

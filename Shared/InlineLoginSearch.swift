@@ -19,6 +19,16 @@ enum InlineLoginSearch {
         }
     }
 
+    /// The logins of the account that step 1 of a login named, when `logins` has others too.
+    /// Nil if there is nothing to narrow. An account without a login here gives no rows.
+    static func narrow(_ logins: [VaultItem], to username: String?) -> [VaultItem]? {
+        func trim(_ value: String?) -> String { (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        let account = trim(username)
+        guard !account.isEmpty else { return nil }
+        let matches = logins.filter { trim($0.username).compare(account, options: .caseInsensitive) == .orderedSame }
+        return matches.count < logins.count ? matches : nil
+    }
+
     /// The leading rows whose JSON fits the budget. Sizes are measured, because escaping
     /// can make a label several times longer than its text.
     static func rows<Row: Encodable>(_ items: [VaultItem], _ row: (VaultItem) -> Row) throws -> [Row] {

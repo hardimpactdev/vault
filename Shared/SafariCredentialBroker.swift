@@ -32,11 +32,15 @@ import UniformTypeIdentifiers
         }
     }
     private var passwords: [String: PasswordProposal] = [:]
-    private var passwordExpiry: Task<Void, Never>?
+    private var typedExpiry: Task<Void, Never>?
     private var wasUnlocked = false
     private var account: String { [vault.cache?.server ?? "", vault.cache?.email ?? "", vault.cache?.encryptedKey ?? ""].joined(separator: "\n") }
     private var offers: [String: Offer] = [:]
     private var recent: [String: Recent] = [:]
+    /// The username typed and submitted on step 1, per profile and tab. In memory only.
+    /// A Vault pick on step 1 is in `recent` with `nextPassword`; a tab never has both.
+    private struct Step1User { let origin: String, username: String, until: Date }
+    private var step1Users: [String: Step1User] = [:]
     private var offerRevision: UUID?
     private var vault: VaultSession
     private let ownsSession: Bool
@@ -70,7 +74,7 @@ import UniformTypeIdentifiers
     }
     func invalidate() {
         generation = UUID(); offers.removeAll(); recent.removeAll(); expiryTask?.cancel()
-        passwords.removeAll(); passwordExpiry?.cancel(); passwordExpiry = nil
+        passwords.removeAll(); step1Users.removeAll(); typedExpiry?.cancel(); typedExpiry = nil
         provisional = false
         if let owner = unlockRequest {
             unlockRequest = nil
@@ -94,6 +98,26 @@ import UniformTypeIdentifiers
             self?.invalidate()
         }
     }
+    /// The timer removes what the user typed even if Safari never sends another message.
+    private func expireTypedValues() {
+        guard typedExpiry == nil else { return }
+        typedExpiry = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self else { return }
+                self.passwords = self.passwords.filter { Date.now < $0.value.until }
+                self.step1Users = self.step1Users.filter { Date.now < $0.value.until }
+                if self.passwords.isEmpty && self.step1Users.isEmpty { self.typedExpiry = nil; return }
+            }
+        }
+    }
+    /// The account step 1 named in this tab and origin: Vault's own pick, or a typed username.
+    private func step1Username(for r: SafariFillRequest, in exact: [VaultItem]) -> String? {
+        if let hint = recent[r.scope], hint.nextPassword, hint.origin == r.origin {
+            return exact.first { $0.id == hint.itemID }?.username
+        }
+        return step1Users[r.scope]?.username
+    }
     private func adoptSnapshot() {
         guard offerRevision != vault.authorizationGeneration else { return }
         offers.removeAll(); recent.removeAll(); passwords.removeAll()
@@ -114,7 +138,7 @@ import UniformTypeIdentifiers
         if !vault.isUnlocked {
             if let owner = unlockRequest { unlockRequest = nil; provisional = false; vault.stopObservingLock(for: owner) }
             offers.removeAll(); recent.removeAll()
-            if wasUnlocked { passwords.removeAll() }
+            if wasUnlocked { passwords.removeAll(); step1Users.removeAll() }
         }
         wasUnlocked = vault.isUnlocked
         passwords = passwords.filter { now < $0.value.until && $0.value.account == account }
@@ -126,18 +150,25 @@ import UniformTypeIdentifiers
             let token = UUID().uuidString
             passwords[token] = PasswordProposal(scope: r.scope, origin: r.origin!, account: account,
                 password: password, until: now.addingTimeInterval(120), username: username, authorization: vault.authorizationGeneration)
-            // The timer removes secrets even if Safari never sends another message.
-            if passwordExpiry == nil {
-                passwordExpiry = Task { [weak self] in
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(5))
-                        guard !Task.isCancelled, let self else { return }
-                        self.passwords = self.passwords.filter { Date.now < $0.value.until }
-                        if self.passwords.isEmpty { self.passwordExpiry = nil; return }
-                    }
-                }
-            }
+            expireTypedValues()
             var result = reply("staged"); result.token = token; return result
+        }
+        step1Users = step1Users.filter { now < $0.value.until }
+        if r.action == "remember-username" {
+            let username = (r.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            // No username: the tab closed.
+            guard !username.isEmpty else { step1Users.removeValue(forKey: r.scope); return reply("forgotten") }
+            step1Users[r.scope] = Step1User(origin: r.origin!, username: username, until: now.addingTimeInterval(300))
+            // Whatever Vault filled in this tab before belongs to another attempt: neither its
+            // password nor its verification code may follow the account the user typed.
+            recent.removeValue(forKey: r.scope)
+            expireTypedValues()
+            return reply("remembered")
+        }
+        // The tab moved to another origin. Only requests from a live page count: a late cancel
+        // for the page before it does not.
+        if ["list", "continue"].contains(r.action), let step1 = step1Users[r.scope], step1.origin != r.origin {
+            step1Users.removeValue(forKey: r.scope)
         }
         if r.action == "discard-save" {
             if let token = r.token, passwords[token]?.matches(r, account: account, now: now) == true,
@@ -228,8 +259,10 @@ import UniformTypeIdentifiers
             let groups = LoginMatchGroups(items: items, services: [r.url], preferredID: preferred)
             // Exact-host matches only, as in Chrome (note 12). A login that only shares the
             // registrable domain stays in the app's chooser, where it is marked as related.
+            let narrowed = r.field == "password" && r.showAll != true
+                ? InlineLoginSearch.narrow(groups.exact, to: step1Username(for: r, in: groups.exact)) : nil
             let matches = switch r.mode {
-            case "login": InlineLoginSearch.filter(groups.exact, query: r.query)
+            case "login": narrowed ?? InlineLoginSearch.filter(groups.exact, query: r.query)
             case "new-password": [VaultItem]()
             default: Array(groups.exact.prefix(40))
             }
@@ -244,7 +277,8 @@ import UniformTypeIdentifiers
                                   ids: Set(suggestions.map(\.id)), revisions: vault.itemRevisions, until: now.addingTimeInterval(60))
             var result = reply("suggestions"); result.token = token
             result.suggestions = suggestions
-            if r.mode == "login" { result.totalCount = matches.count }
+            if r.mode == "login" { result.totalCount = (narrowed == nil ? matches : groups.exact).count }
+            if r.field == "password" { result.narrowed = narrowed != nil }
             return result
         }
         if r.action == "commit" {
@@ -255,6 +289,7 @@ import UniformTypeIdentifiers
             if r.mode == "code" { recent.removeValue(forKey: r.scope) }
             else {
                 recent[r.scope] = Recent(origin: r.origin!, itemID: id, until: now.addingTimeInterval(300), revision: vault.itemRevisions[id], nextPassword: r.stage == "username")
+                if r.stage == "username" { step1Users.removeValue(forKey: r.scope) }
             }
             if ownsSession && provisional {
                 provisional = false; sessionUntil = now.addingTimeInterval(300); expire(after: 300)

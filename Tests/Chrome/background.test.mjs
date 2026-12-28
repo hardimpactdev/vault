@@ -92,3 +92,8 @@ test("a toolbar fill never carries the right to replace typed text", async () =>
   assert.equal(fill.args[3].automaticPassword, false);
   assert.equal("replaceUsernameToken" in fill.args[3], false);
 });
+
+test("a toolbar fill is not a password picker: it carries no step 1", async () => {
+  reset(); clicked(tab); await pause();
+  for (const key of ["field", "usernameHint", "showAll"]) assert.equal(key in nativeRequests[0], false, key);
+});

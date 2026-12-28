@@ -37,5 +37,8 @@ export function pageFields(operation, expectedURL, credential, options = {}) {
   if (plan.error) return plan;
   const executor = globalThis.__vaultFillExecutor;
   if (mode === "card") return executor.fillCard(selection, plan, expectedURL);
-  return executor.fillLogin(selection, plan, credential, expectedURL, options.submissionToken);
+  const outcome = executor.fillLogin(selection, plan, credential, expectedURL, options.submissionToken);
+  // From here the account is Vault's pick, also when it equals the text the user typed.
+  if (mode === "login" && outcome.filled) globalThis.__vaultInline?.forgetStep1?.();
+  return outcome;
 }

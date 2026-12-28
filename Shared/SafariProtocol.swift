@@ -16,6 +16,10 @@ struct SafariFillRequest: Codable, Sendable {
     var password: String? = nil
     /// Narrows the exact-host logins of `list`.
     var query: String? = nil
+    /// The login field a `list` is for: `username` or `password`.
+    var field: String? = nil
+    /// For a password field: list every exact-host login, whatever step 1 was.
+    var showAll: Bool? = nil
     // Set by the native handler from SFExtensionProfileKey, never JavaScript.
     var profile: String = "default"
 
@@ -27,14 +31,25 @@ struct SafariFillRequest: Codable, Sendable {
         guard let query else { return true }
         return action == "list" && mode == "login" && InlineLoginSearch.isValid(query)
     }
+    /// Only a password picker has a step 1, and it has no text to search for.
+    private var hasValidStep: Bool {
+        guard field != nil || showAll != nil else { return true }
+        guard action == "list", mode == "login" else { return false }
+        return field == "username" ? showAll == nil : field == "password" && query == nil
+    }
+    private var hasValidUsername: Bool {
+        guard let username else { return true }
+        // A typed step-1 username has the limit of a search, a saved one that of a login.
+        if action == "remember-username" { return mode == "login" && InlineLoginSearch.isValid(username) }
+        return username.utf8.count <= 1024 && ["stage-save", "save"].contains(action)
+    }
     var isValid: Bool {
-        hasValidQuery && version == 1 && UUID(uuidString: id) != nil && UUID(uuidString: document) != nil && tab >= 0 &&
-        ["ping", "status", "list", "select", "continue", "commit", "cancel", "icon", "generate", "stage-save", "review-save", "save", "discard-save"].contains(action) &&
+        hasValidQuery && hasValidStep && hasValidUsername && version == 1 && UUID(uuidString: id) != nil && UUID(uuidString: document) != nil && tab >= 0 &&
+        ["ping", "status", "list", "select", "continue", "commit", "cancel", "icon", "generate", "stage-save", "review-save", "save", "discard-save", "remember-username"].contains(action) &&
         ["login", "code", "new-password", "save"].contains(mode) && url.utf8.count <= 8192 && origin != nil &&
         (token == nil || UUID(uuidString: token!) != nil) &&
         (itemID == nil || UUID(uuidString: itemID!) != nil) &&
         (stage == nil || ["username", "password", "code"].contains(stage!)) &&
-        (username == nil || (username!.utf8.count <= 1024 && ["stage-save", "save"].contains(action))) &&
         (password == nil || (action == "stage-save" && !password!.isEmpty && password!.utf8.count <= 4096)) &&
         (!allowUnlock || ["list", "review-save"].contains(action)) && profile.utf8.count <= 80
     }
@@ -64,8 +79,11 @@ struct SafariFillResponse: Codable, Sendable {
     var credential: Credential? = nil
     var suggestions: [Suggestion]? = nil
     /// A login `list` only: every exact-host match, including those that did not fit
-    /// in `suggestions`.
+    /// in `suggestions`. In a narrowed list: every exact-host login.
     var totalCount: Int? = nil
+    /// Lists for a password field only: whether other exact-host logins were left out
+    /// because step 1 named another account.
+    var narrowed: Bool? = nil
     var iconData: String? = nil
     var website: String? = nil
     var username: String? = nil

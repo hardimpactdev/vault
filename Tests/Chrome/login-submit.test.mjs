@@ -162,3 +162,14 @@ test("a pick that replaced partial text submits like any other explicit fill", a
     } finally { delete globalThis.__vaultInline; }
   }
 });
+
+test("a login fill replaces the typed step 1 even when it writes nothing; other fills do not",()=>{
+  let forgotten=0;globalThis.__vaultInline={forgetStep1(){forgotten++;}};
+  try {
+    let p=page("username");p.username.value=credential.username;
+    assert.equal(fill().filled,true);assert.deepEqual(p.username.events,[],"the text was already there");assert.equal(forgotten,1);
+    p=page("username");p.username.value="other@example.com";assert.ok(fill().error);assert.equal(forgotten,1);
+    p=page("username");p.username.type="text";p.username.autocomplete="one-time-code";
+    pageFields("code",location.href,{mode:"code",code:"123456",expiresAt:Date.now()+30000},{submissionToken:"public-token"});assert.equal(forgotten,1);
+  } finally {delete globalThis.__vaultInline;}
+});
