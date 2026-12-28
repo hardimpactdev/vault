@@ -6,7 +6,7 @@ VPS configuration, destination-constraint system or custom cryptography is added
 
 ## Permission boundary
 
-Each local or forwarded signature requires separate approval. An unlock can
+(Superseded by [67](67-ssh-grace.md) for verified clients.) Each local or forwarded signature requires separate approval. An unlock can
 start a guarded session and expose eligible public keys. It grants no signing
 access. Missing or restricted keys are refused before approval. Deadlines,
 cancellation, lock, sleep and session checks still apply.

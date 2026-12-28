@@ -46,7 +46,7 @@ answer revokes any unlock owned by that request. Epoch, permission,
 cancellation and session checks reject delayed completions. Concurrent calls
 cannot replace the requester.
 
-Every signature needs its own approval for the selected key. Neither unlock nor
+(Superseded by [67](67-ssh-grace.md) for verified clients.) Every signature needs its own approval for the selected key. Neither unlock nor
 public-key listing grants signing access. This applies to local and forwarded
 requests. The socket peer’s audit token identifies the process for code signature
 validation. Command names and ancestry provide display hints only.

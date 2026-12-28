@@ -220,11 +220,35 @@ import LocalAuthenticationEmbeddedUI
     func testTitlesAndUncertainTracePreserveMeaning() {
         var requester = AccessRequester(name: "Terminal", chain: ["claude.exe", "ssh"], destination: "vm", guessed: true)
         XCTAssertEqual(MacSSHAgent.title(requester: requester, key: nil), "Terminal wants to list your SSH keys")
-        XCTAssertEqual(MacSSHAgent.title(requester: requester, key: "Development key"), "Terminal wants to sign once with ‘Development key’")
+        XCTAssertEqual(MacSSHAgent.title(requester: requester, key: "Development key"), "Terminal wants to sign with ‘Development key’")
         XCTAssertTrue(AccessRequestView.detail(requester)?.contains("claude.exe › ssh · vm") == true)
         XCTAssertTrue(AccessRequestView.detail(requester)?.contains("could not trace") == true)
         requester.guessed = false; requester.chain = []; requester.destination = nil
         XCTAssertNil(AccessRequestView.detail(requester))
+        requester.forwarding = true
+        XCTAssertEqual(MacSSHAgent.title(requester: requester, key: "Development key"), "Forwarded SSH wants to sign with ‘Development key’")
+        XCTAssertEqual(MacSSHAgent.title(requester: requester, key: nil), "Forwarded SSH wants to unlock Vault")
+        XCTAssertEqual(AccessRequestView.graceNote, "Allows SSH with this key for 1 minute")
+    }
+
+    /// The note and the space above it are the only difference, so the control keeps its natural size.
+    func testGraceNoteOnlyAddsALineBelowTheControl() async throws {
+        func height(note: Bool) async throws -> CGFloat {
+            let panel = AccessRequestPanel()
+            var window: NSWindow?
+            panel.present = { window = $0 }
+            panel.startsAuthentication = false
+            let approval = SSHApproval(biometric: true, authorize: { _, _ in false }, revoke: { _ in })
+            XCTAssertTrue(panel.show(.init(requester: .conn, title: "Public request", showsGraceNote: note), approval: approval))
+            defer { panel.close() }
+            let native = try XCTUnwrap(window)
+            try await waitUntil { native.contentView?.layoutSubtreeIfNeeded(); return native.frame.height > 150 && native.frame.height != 200 }
+            XCTAssertEqual(native.frame.width, 360)
+            return native.frame.height
+        }
+        let plain = try await height(note: false), noted = try await height(note: true)
+        XCTAssertEqual(noted - plain, 14 + 15, accuracy: 1.5)
+        XCTAssertFalse(AccessRequestPanel.Request(requester: .conn, title: "").showsGraceNote)
     }
 
 }

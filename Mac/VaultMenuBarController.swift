@@ -7,10 +7,11 @@ import SwiftUI
 ///
 /// Idle and locked cost nothing: the icon changes only when the lock state or the grace fraction
 /// does, the flyout's window exists only while it is open, and there is no timer in either.
+/// `SSHGraceSurface` sets the grace hooks while a grace period runs.
 /// Only `open()` brings the desktop window forward. The flyout takes key focus for Escape, as a
 /// nonactivating panel in the same activation scope as the request panels.
 @MainActor @Observable final class VaultMenuBarController: NSObject, NSWindowDelegate {
-    enum Dismissal: Equatable, Sendable { case toggle, escape, outsideClick, focusLost, locked, opened, stopped }
+    enum Dismissal: Equatable, Sendable { case toggle, escape, outsideClick, focusLost, locked, opened, approval, stopped }
 
     static let itemWidth: CGFloat = 32
     /// Between the menu bar and the flyout, and the least space to the screen's edges.
@@ -27,10 +28,10 @@ import SwiftUI
         return !testHost && !demo
     }
 
-    // MARK: SSH grace extension points
+    // MARK: SSH grace
 
     /// How much of an SSH grace period is left, 0 to 1. Fills the shield's chamber while unlocked.
-    var graceFraction: Double? { didSet { updateItem() } }
+    var graceFraction: Double? { didSet { if graceFraction != oldValue { updateItem() } } }
     /// Draws the icon pressed even while the flyout is closed, for another panel anchored to it.
     var highlightsButton = false { didSet { updateHighlight() } }
     /// Beside the title, only while Vault is unlocked and a grace period runs.
@@ -44,15 +45,14 @@ import SwiftUI
 
     // MARK: State
 
-    enum Activity: Equatable { case locked, empty, recent([AccessEntry]) }
+    enum Activity { case locked, empty, recent([SSHRecentRequest]) }
     /// What the flyout shows under its header. Locked, it carries no entries at all.
     var activity: Activity {
         guard isUnlocked else { return .locked }
-        let entries = history.recentSSH()
-        return entries.isEmpty ? .empty : .recent(entries)
+        return agent.recent.isEmpty ? .empty : .recent(agent.recent)
     }
 
-    private let history: AccessHistory
+    private let agent: MacSSHAgent
     var isUnlocked: Bool { coordinator.vault.isUnlocked }
     private(set) var isFlyoutVisible = false
     @ObservationIgnored private(set) var statusItem: NSStatusItem?
@@ -65,10 +65,10 @@ import SwiftUI
     @ObservationIgnored private var contentHeight: CGFloat = 0
     @ObservationIgnored private var anchor: (button: NSRect, visible: NSRect)?
 
-    init(coordinator: MacVaultCoordinator, history: AccessHistory = .shared,
+    init(coordinator: MacVaultCoordinator,
          available: Bool = VaultMenuBarController.isAvailable(), openDesktop: @escaping () -> Void) {
         self.coordinator = coordinator
-        self.history = history
+        agent = coordinator.sshAgent
         self.available = available
         self.openDesktop = openDesktop
     }
@@ -126,9 +126,15 @@ import SwiftUI
 
     @objc func toggleFlyout() {
         if isFlyoutVisible { closeFlyout(.toggle); return }
+        guard let place = iconPlace else { return }
+        showFlyout(below: place.button, visibleFrame: place.visible)
+    }
+
+    /// The icon and the usable area of its screen, in screen coordinates.
+    var iconPlace: (button: NSRect, visible: NSRect)? {
         guard let button = statusItem?.button, let window = button.window,
-              let screen = window.screen ?? NSScreen.main else { return }
-        showFlyout(below: window.convertToScreen(button.convert(button.bounds, to: nil)), visibleFrame: screen.visibleFrame)
+              let screen = window.screen ?? NSScreen.main else { return nil }
+        return (window.convertToScreen(button.convert(button.bounds, to: nil)), screen.visibleFrame)
     }
 
     func showFlyout(below button: NSRect, visibleFrame: NSRect) {

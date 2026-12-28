@@ -14,7 +14,7 @@ struct VaultMenuBarFlyout: View {
         KitFlyout(fitsContent: true) {
             HStack(spacing: Kit.Space.m) {
                 KitFlyoutTitle("Vault")
-                if controller.showsGraceChip, let chip = controller.graceChip { chip }
+                GraceChipSlot(controller: controller)
             }
         } actions: {
             KitToolbarButton(Self.lockTitle(unlocked: unlocked)) {
@@ -65,18 +65,26 @@ struct VaultMenuBarFlyout: View {
     }
 }
 
+/// Reads the grace fraction on its own, so a countdown never lays out the rest of the flyout.
+private struct GraceChipSlot: View {
+    let controller: VaultMenuBarController
+    var body: some View {
+        if controller.showsGraceChip, let chip = controller.graceChip { chip }
+    }
+}
+
 private struct MenuBarSSHRow: View {
-    let entry: AccessEntry
+    let entry: SSHRecentRequest
 
     var body: some View {
-        // The time is read when the flyout opens. Nothing ticks while it is open.
+        // The time is read when the flyout opens. Nothing ticks for it while it is open.
         let time = Kit.ago(entry.date).capitalizedFirst
         let allowed = entry.outcome == .allowed
         HStack(spacing: Kit.Space.l) {
             AccessRequesterIcon(requester: entry.requester, size: 38, badge: false)
             VStack(alignment: .leading, spacing: Kit.Space.xxs) {
-                Text(verbatim: entry.name).font(.kitBody).lineLimit(1).truncationMode(.middle)
-                Text(verbatim: entry.operation.title).font(.kitDetail).foregroundStyle(.secondary).lineLimit(1)
+                Text(verbatim: entry.title).font(.kitBody).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: entry.detail).font(.kitDetail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(verbatim: time).font(.kitDetail).foregroundStyle(.secondary).lineLimit(1).fixedSize()
@@ -87,6 +95,6 @@ private struct MenuBarSSHRow: View {
         .padding(.horizontal, Kit.columnContent)
         .padding(.vertical, Kit.Space.m)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(entry.name), \(entry.operation.title), \(entry.outcome.title), \(time)"))
+        .accessibilityLabel(Text(verbatim: "\(entry.title), \(entry.detail), \(entry.outcome.title), \(time)"))
     }
 }

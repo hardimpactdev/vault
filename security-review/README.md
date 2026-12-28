@@ -81,6 +81,7 @@ updated rows.
 | [64](64-card-fill-in-provider-frames.md) | Card fill in payment provider frames (Stripe, Braintree, Adyen hosted fields) in Chrome: gesture in the frame, picker in the top frame, fill limited to the disclosed HTTPS origin (M3) |
 | [65](65-conn-bridge-passkeys.md) | Conn passkeys require fresh verification for each request |
 | [66](66-conn-login-icons.md) | Site icons in Conn's `list-login` reply: bounded PNG, exact-site matches only, cache-first with a 1.2 s wait, no server address to Conn |
+| [67](67-ssh-grace.md) | SSH grace: one approval lets a verified client use one key for 60 s, forwarded signatures wait 5 s for a Cancel. Supersedes the per-signature approval in 44 and 56 |
 
 ## Second pass
 

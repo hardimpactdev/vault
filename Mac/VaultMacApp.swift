@@ -72,6 +72,7 @@ extension Notification.Name {
     private var finishedLaunching = false
     private var connectedApps: ConnectedAppsXPC?
     var menuBar: VaultMenuBarController?
+    private var graceSurface: SSHGraceSurface?
     var openDesktop: (() -> Void)?
 
     func reopenDesktop() {
@@ -105,9 +106,12 @@ extension Notification.Name {
         }
         menuBar.start()
         self.menuBar = menuBar
+        graceSurface = SSHGraceSurface(agent: .shared, menuBar: menuBar)
     }
 
     func stopMenuBar() {
+        graceSurface?.stop()
+        graceSurface = nil
         menuBar?.stop()
         menuBar = nil
     }

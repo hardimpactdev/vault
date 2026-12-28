@@ -9,13 +9,13 @@ final class AccessRequesterTests: XCTestCase {
     @MainActor func testForwardedAttributionNamesOnlyLocalAppAndFirstHop() {
         var requester = AccessRequester(name: "Terminal", bundleIdentifier: "com.apple.Terminal",
             chain: ["git", "ssh"], destination: "first-hop.example", forwarding: true)
-        XCTAssertEqual(MacSSHAgent.title(requester: requester, key: "Fixture key"), "Forwarded SSH wants to sign once with ‘Fixture key’")
+        XCTAssertEqual(MacSSHAgent.title(requester: requester, key: "Fixture key"), "Forwarded SSH wants to sign with ‘Fixture key’")
         XCTAssertEqual(MacSSHAgent.title(requester: requester, key: nil), "Forwarded SSH wants to unlock Vault")
         let detail = AccessRequestView.detail(requester)
         XCTAssertTrue(detail?.contains("Forwarded by Terminal on this Mac") == true)
         XCTAssertTrue(detail?.contains("First hop: first-hop.example") == true)
         XCTAssertTrue(detail?.contains("Remote command and destination are unavailable") == true)
-        XCTAssertTrue(detail?.contains("this request only") == true)
+        XCTAssertFalse(detail?.contains("this request only") == true, "An approval can last for a minute")
         XCTAssertFalse(detail?.contains("git › ssh") == true, "Local ancestry cannot stand in for the remote command")
         requester.guessed = true
         XCTAssertTrue(requester.detail?.contains("Local forwarding app could not be verified") == true)
@@ -191,7 +191,7 @@ final class AccessRequesterTests: XCTestCase {
         XCTAssertNotNil(source.icon)
         XCTAssertEqual(source.signer, apple)
         XCTAssertEqual(source.detail, "Apple ssh · Codex › ssh · 192.0.2.16")
-        XCTAssertEqual(MacSSHAgent.title(requester: source, key: "SSH Key"), "Conn Server wants to sign once with ‘SSH Key’")
+        XCTAssertEqual(MacSSHAgent.title(requester: source, key: "SSH Key"), "Conn Server wants to sign with ‘SSH Key’")
         XCTAssertEqual(peer(apple, [ssh, app]).detail, "Apple ssh · 192.0.2.16")
         let headless = peer(apple, [ssh, codex])
         XCTAssertEqual(headless.name, "Apple ssh")
