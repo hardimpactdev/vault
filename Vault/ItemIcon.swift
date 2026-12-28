@@ -1,6 +1,7 @@
 import SwiftUI
 import ImageIO
 import DesignKit
+import VaultCore
 
 extension VaultItem {
     var kitIcon: KitIcon {

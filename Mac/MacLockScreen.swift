@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// Locked, the whole window is frosted. A returning user unlocks with Touch ID or the master password;
 /// without a saved vault, Vault shows only the sign-in form.

@@ -2,6 +2,7 @@ import AppKit
 import BitwardenSdk
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Icons in Conn's `list-login` reply: bounded, optional, never blocking. Public fixtures only.
 final class ConnLoginIconsTests: XCTestCase {

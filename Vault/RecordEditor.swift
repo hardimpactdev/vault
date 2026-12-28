@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct RecordEditor: View {
     let vault: VaultSession

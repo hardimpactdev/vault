@@ -4,6 +4,7 @@ import os
 import Security
 import ServiceManagement
 import XPC
+import VaultCore
 
 /// launchd owns the per-user Mach name. Its sandboxed job is this executable
 /// in discovery mode, with no GUI, SDK session, database or credential relay.

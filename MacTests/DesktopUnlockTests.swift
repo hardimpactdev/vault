@@ -3,6 +3,7 @@ import AppKit
 import SwiftUI
 import LocalAuthenticationEmbeddedUI
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class DesktopUnlockTests: XCTestCase {
     func testActivationBeforeSurfaceAndAttachmentDoesNotEvaluate() async throws {

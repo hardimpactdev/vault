@@ -1,6 +1,7 @@
 import os
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 struct ActivityCounter: Sendable {
     private let counts = OSAllocatedUnfairLock(initialState: (started: 0, active: 0))

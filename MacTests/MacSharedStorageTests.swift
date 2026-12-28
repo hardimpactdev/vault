@@ -1,6 +1,7 @@
 import XCTest
 import Security
 @testable import Vault
+@testable import VaultCore
 
 final class MacSharedStorageTests: XCTestCase {
     func testSharedContainerIsProvisioned() throws {

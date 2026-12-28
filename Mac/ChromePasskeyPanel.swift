@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// Extension-owned geometry. It is presentation state, never signing authority.
 struct ChromePanelState: Codable, Equatable, Sendable {

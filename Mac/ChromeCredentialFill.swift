@@ -1,4 +1,5 @@
 import AppKit
+import VaultCore
 
 extension ChromeFillController {
     func fill(_ item: VaultItem, userInitiated: Bool = true) {

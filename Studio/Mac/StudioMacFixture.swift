@@ -3,6 +3,7 @@ import AppKit
 import WebKit
 import DesignKit
 import BitwardenSdk
+import VaultCore
 
 extension StudioFixture {
     func prepareMac() {

@@ -1,6 +1,7 @@
 import SwiftUI
 import ImageIO
 import CoreGraphics
+import VaultCore
 
 struct AttachmentPreview: View {
     let vault: VaultSession

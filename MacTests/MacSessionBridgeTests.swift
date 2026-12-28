@@ -4,6 +4,7 @@ import DesignKit
 import Darwin
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 final class MacSessionBridgeTests: XCTestCase {
     func testSignedSandboxSocketAuthenticatesBothEndpoints() async throws {

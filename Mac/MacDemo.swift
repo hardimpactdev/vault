@@ -1,4 +1,5 @@
 #if DEBUG
+import VaultCore
 import SwiftUI
 import AppKit
 import ScreenCaptureKit

@@ -1,6 +1,7 @@
 import AppKit
 import os
 import XPC
+import VaultCore
 
 /// The LaunchAgent only publishes this listener's endpoint. Each external app
 /// opens one session per API call, using the existing version-1 JSON payload.

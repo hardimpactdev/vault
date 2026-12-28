@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct TagManagementView: View {
     let vault: VaultSession

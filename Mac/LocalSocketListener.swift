@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import VaultCore
 
 /// The streaming controller owns its handle until completion. Single-request
 /// providers instead use serve(), which closes it after writing one reply.

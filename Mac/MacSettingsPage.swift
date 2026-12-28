@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import DesignKit
+import VaultCore
 
 /// Settings as a page in the main window, as in other native Mac apps: the title at the left, the groups in a
 /// centred column.

@@ -1,4 +1,5 @@
 import Foundation
+import VaultCore
 
 /// Deliberately separate from Conn's payload, which includes item and SSH metadata.
 struct ConnectedDatabaseFields: Codable, Sendable {

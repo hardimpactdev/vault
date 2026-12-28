@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct DuplicateEntryExplanation: View {
     static let text = "All fields and attachments are copied. The original stays unchanged."

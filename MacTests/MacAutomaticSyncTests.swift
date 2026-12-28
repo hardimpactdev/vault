@@ -1,6 +1,7 @@
 import XCTest
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class MacAutomaticSyncTests: XCTestCase {
     private static let itemID = "00000000-0000-0000-0000-000000000081"

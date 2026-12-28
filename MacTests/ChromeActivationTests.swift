@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class ChromeActivationTests: XCTestCase {
     func testRequestActivationDoesNotActivateDesktopThroughAnyConsumer() async throws {

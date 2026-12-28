@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 #if os(iOS)
 import UIKit
 #endif

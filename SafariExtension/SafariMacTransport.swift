@@ -1,4 +1,5 @@
 #if os(macOS)
+import VaultCore
 import AppKit
 
 enum SafariMacTransport {

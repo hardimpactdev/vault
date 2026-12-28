@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// Unlocked, on the Mac and iPad: the sidebar on the frosted shell; the list and the detail, or a
 /// page in their place, in the shell's rounded container. Each platform brings its Settings page.

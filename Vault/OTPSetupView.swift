@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct OTPSetupView: View {
     @Bindable var vault: VaultSession

@@ -96,7 +96,7 @@ mac_skips=(
     -skip-testing:VaultMacTests/MacSDKTests/testMacProtectedKeychainRoundTrip # Requires the protected Mac Keychain group.
     -skip-testing:VaultMacTests/MacSessionBridgeTests/testSignedSandboxSocketAuthenticatesBothEndpoints # Both socket endpoints must have the Vault team signature.
     -skip-testing:VaultMacTests/MacSharedStorageTests/testLegacyKeychainMigrationAndDeletionWithPublicFixture # Migration requires both legacy and shared Keychain groups.
-    -skip-testing:VaultMacTests/SecurityRegressionTests/testProtectedKeychainUpdateRetainsSingleItem # Updating a protected item requires the shared Keychain group.
+    -skip-testing:VaultMacTests/HostConfigurationTests/testProtectedKeychainUpdateRetainsSingleItem # Updating a protected item requires the shared Keychain group.
 )
 
 test_mac() {

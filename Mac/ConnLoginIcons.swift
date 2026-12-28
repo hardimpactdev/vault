@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import VaultCore
 
 /// Small website icons for Conn's `list-login` reply.
 ///

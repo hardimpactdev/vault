@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// Holds a revealed PEM only for this field's lifetime. Copy decrypts on demand
 /// without opening the reveal, and always uses Vault's sensitive clipboard policy.

@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct ContentView: View {
     @State private var vault: VaultSession

@@ -1,6 +1,7 @@
 import XCTest
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 extension AuthenticatedConnection {
     static var chromeFixture: Self { .init(verifiedIdentity: .bundledChromeHelper) }

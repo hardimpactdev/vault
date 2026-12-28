@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// Creates or edits a personal Database entry: a secure note whose custom fields follow
 /// `DatabaseConnection`, optionally reached through SSH with a key from Vault's SSH agent.

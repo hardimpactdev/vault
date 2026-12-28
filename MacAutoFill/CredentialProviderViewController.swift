@@ -3,6 +3,7 @@ import AuthenticationServices
 import os
 import SwiftUI
 import DesignKit
+import VaultCore
 
 @MainActor final class MacCredentialProviderViewController: ASCredentialProviderViewController {
     override init(nibName nibNameOrNil: NSNib.Name?, bundle nibBundleOrNil: Bundle?) {

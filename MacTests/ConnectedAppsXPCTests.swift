@@ -4,6 +4,7 @@ import BitwardenSdk
 import XCTest
 import XPC
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class ConnectedAppsXPCTests: XCTestCase {
     typealias Frame = ConnectedAppsXPC.Frame

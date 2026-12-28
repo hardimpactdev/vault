@@ -2,6 +2,7 @@ import XCTest
 import SwiftUI
 import UIKit
 @testable import Vault
+@testable import VaultCore
 
 /// A lock keeps the place on iPhone and iPad: unlocking returns to the same entry.
 /// The iPhone locks at every app switch, so this is what a paste into another app needs.

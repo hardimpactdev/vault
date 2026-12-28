@@ -2,6 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 @testable import Vault
+@testable import VaultCore
 
 final class ChromePanelLayoutTests: XCTestCase {
     @MainActor func testEmptyPasskeyPanelFitsAndResizesWithErrors() async throws {

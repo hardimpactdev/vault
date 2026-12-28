@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import BitwardenSdk
 import DesignKit
+import VaultCore
 
 struct SSHKeyEditor: View {
     enum Mode: String, CaseIterable, Identifiable {

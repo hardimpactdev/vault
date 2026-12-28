@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Darwin
+import VaultCore
 
 @MainActor final class MacSessionBridge {
     static let shared = MacSessionBridge()

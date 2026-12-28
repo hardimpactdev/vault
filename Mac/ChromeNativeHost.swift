@@ -1,4 +1,5 @@
 import AppKit
+import VaultCore
 
 // Chrome or Conn launches a signed relay. The desktop app alone owns the SDK session.
 // An authenticated local socket transports selected fields, never vault keys.

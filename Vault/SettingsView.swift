@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// Settings on iPhone, in a sheet. The iPad shows the same groups as a page.
 struct SettingsView: View {

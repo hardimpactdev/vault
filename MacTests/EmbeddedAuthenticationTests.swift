@@ -4,6 +4,7 @@ import LocalAuthenticationEmbeddedUI
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class EmbeddedAuthenticationTests: XCTestCase {
     func testOverlappingNativeHostsRetireOutgoingControlBeforeIncomingAttachment() async throws {

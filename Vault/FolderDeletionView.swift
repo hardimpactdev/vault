@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct FolderDeletionView: View {
     let vault: VaultSession
@@ -80,7 +81,7 @@ struct PendingFolderDeletionRows: View {
                 let item = (vault.items + vault.trash).first { $0.id == member.id }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: item.flatMap { ($0.canViewSecrets || $0.deletedAt != nil) && !$0.requiresMasterPassword ? $0.name : nil } ?? "Unavailable entry").font(.kitBody)
-                    Text(member.alreadyTrashed ? "Stays in Trash" : member.completed ? "Moved to \(pending.job.destination.rawValue)" : member.state.submitted ? "Write not confirmed · sync to check" : "Not changed by this operation")
+                    Text(member.alreadyTrashed ? "Stays in Trash" : member.completed ? "Moved to \(pending.job.destination.rawValue)" : member.submitted ? "Write not confirmed · sync to check" : "Not changed by this operation")
                         .font(.kitDetail).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(Kit.rowInset)
             }

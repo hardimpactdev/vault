@@ -4,6 +4,7 @@ import SwiftUI
 import AppKit
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 final class MacSDKTests: XCTestCase {
     @MainActor func testMacLayoutWithPublicFixture() throws {

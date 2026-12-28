@@ -3,6 +3,7 @@ import SwiftUI
 import AppKit
 import DesignKit
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class ItemContextMenuTests: XCTestCase {
     func testDatabaseHandoffSeparatesURLAndExpiringClipboard() {

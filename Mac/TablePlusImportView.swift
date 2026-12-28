@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// Imports chosen TablePlus connections as personal Database entries. The user picks TablePlus's
 /// `Connections.plist`; each password comes from TablePlus's keychain item, which macOS asks the

@@ -1,6 +1,7 @@
 import SwiftUI
 import VisionKit
 import AVFoundation
+import VaultCore
 
 struct OTPScanner: View {
     let onScan: (String) -> Void

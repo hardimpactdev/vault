@@ -1,6 +1,7 @@
 import AuthenticationServices
 import SwiftUI
 import DesignKit
+import VaultCore
 
 @MainActor
 final class CredentialProviderViewController: ASCredentialProviderViewController {

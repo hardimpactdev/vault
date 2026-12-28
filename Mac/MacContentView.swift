@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import DesignKit
+import VaultCore
 
 /// The window. Locked, it shows the frosted lock screen. Unlocked, a frosted sidebar with the item
 /// list and detail next to it, or a page (Settings, Trash, Password health) in their place.

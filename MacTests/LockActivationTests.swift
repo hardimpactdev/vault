@@ -4,6 +4,7 @@ import LocalAuthentication
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Build 134 (2026-11-11): with Vault's locked window open behind Chrome, a
 /// closing passkey panel activated the lock screen, which started a Touch ID

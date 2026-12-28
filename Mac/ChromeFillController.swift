@@ -2,6 +2,7 @@ import AppKit
 import LocalAuthentication
 import Observation
 import SwiftUI
+import VaultCore
 
 @MainActor @Observable
 final class ChromeFillController: NSObject, NSWindowDelegate {

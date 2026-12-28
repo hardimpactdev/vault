@@ -1,4 +1,5 @@
 import Foundation
+import VaultCore
 
 /// An in-memory, single-use offer. No credentials or OTP seeds are captured.
 struct ConnectedAppConfirmation: Equatable {

@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import LocalAuthentication
+import VaultCore
 
 /// The native agent's queue as `MacSSHAgent` uses it. Tests drive the same path with made-up requests.
 @MainActor protocol SSHAgentBridge: AnyObject {

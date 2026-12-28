@@ -3,6 +3,7 @@ import SwiftUI
 import AuthenticationServices
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 final class VaultTests: XCTestCase {
     @MainActor func testPasswordHealthLayoutWithPublicFixture() async throws {

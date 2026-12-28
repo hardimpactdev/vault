@@ -1,5 +1,6 @@
 import AppKit
 import LocalAuthentication
+import VaultCore
 
 extension ChromeFillController {
     /// Touch ID is the default here too. An unlock that was in flight when this

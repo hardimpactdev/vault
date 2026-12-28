@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 /// iPad: the Mac's window. The sidebar on the frosted shell, the list and the detail in its rounded
 /// container, and Settings as a page.

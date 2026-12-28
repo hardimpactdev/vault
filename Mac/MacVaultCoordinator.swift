@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import VaultCore
 
 enum MacLockPolicy: String, CaseIterable, Identifiable {
     case appSwitch, fiveMinutes, fifteenMinutes, oneHour, explicitOnly

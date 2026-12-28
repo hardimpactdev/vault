@@ -4,6 +4,7 @@ import LocalAuthenticationEmbeddedUI
 import SwiftUI
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Regressions for automatic lock-screen startup. Authorization
 /// is intercepted at the SDK boundary; this does not claim physical Touch ID.

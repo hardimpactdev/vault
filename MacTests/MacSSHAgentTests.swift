@@ -1,6 +1,7 @@
 import XCTest
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class MacSSHAgentTests: XCTestCase {
     func testSDKSSHItemsRemainEncryptedOnDiskAndOutOfAutofill() async throws {

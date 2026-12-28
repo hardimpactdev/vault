@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import DesignKit
+import VaultCore
 #if os(macOS)
 import AppKit
 #endif

@@ -1,6 +1,7 @@
 import SwiftUI
 import BitwardenSdk
 import Observation
+import VaultCore
 
 /// One disposable session for one catalog state. The app never creates a production coordinator.
 @MainActor @Observable final class StudioFixture {

@@ -2,6 +2,7 @@ import XCTest
 import AppKit
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 final class ChromeProtocolTests: XCTestCase {
     let itemID = "00000000-0000-0000-0000-000000000001"

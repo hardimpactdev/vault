@@ -1,6 +1,7 @@
 import BitwardenSdk
 import XCTest
 @testable import Vault
+@testable import VaultCore
 
 /// Both sessions use the same encrypted file, with independent decrypted items.
 /// The writer uses the real sync commit path and a public fixture HTTP response.

@@ -1,5 +1,6 @@
 import SwiftUI
 import DesignKit
+import VaultCore
 
 struct PasskeyRegistrationView: View {
     @Bindable var vault: VaultSession

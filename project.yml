@@ -18,6 +18,9 @@ settings:
 packages:
   BitwardenSdk:
     path: Vendor/BitwardenSdk
+  # The non-UI code every app and extension shares. Swift builds it once per platform.
+  VaultCore:
+    path: Packages/VaultCore
   # The shared design language: clone https://github.com/hardimpactdev/design-kit next to this repository.
   DesignKit:
     path: ../design-kit/DesignKit
@@ -61,6 +64,7 @@ targets:
         NSCameraUsageDescription: Scan an authenticator QR code to add it to a login.
     dependencies:
       - package: BitwardenSdk
+      - package: VaultCore
       - package: DesignKit
       - target: VaultAutoFill
         embed: true
@@ -89,6 +93,7 @@ targets:
       - Shared
     dependencies:
       - package: BitwardenSdk
+      - package: VaultCore
       - package: DesignKit
     info:
       path: Configuration/AutoFill-Info.plist
@@ -123,7 +128,7 @@ targets:
   VaultChromeBridge:
     type: tool
     platform: macOS
-    sources: [Native/ChromeBridge, Mac/LightweightPeerAuth.swift, Shared/ChromeFraming.swift, Shared/VaultLocalSocket.swift]
+    sources: [Native/ChromeBridge, Mac/LightweightPeerAuth.swift, Packages/VaultCore/Sources/VaultCore/ChromeFraming.swift, Packages/VaultCore/Sources/VaultCore/VaultLocalSocket.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.chrome-bridge
@@ -139,6 +144,24 @@ targets:
         SWIFT_PARSE_AS_LIBRARY: YES
         OTHER_SWIFT_FLAGS: ["$(inherited)", "-parse-as-library"]
         ARCHS: arm64
+  # Studio compiles the VaultCore sources with VAULT_STUDIO, which the package must never
+  # define. Its own module name keeps it apart from the VaultCore that ships.
+  VaultCoreStudio: &vault-core-studio
+    type: library.static
+    platform: macOS
+    sources: [Packages/VaultCore/Sources/VaultCore]
+    dependencies:
+      - package: BitwardenSdk
+        link: false
+    settings:
+      base:
+        PRODUCT_NAME: VaultCoreStudio
+        PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.studio.core
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG VAULT_STUDIO"
+        CODE_SIGNING_ALLOWED: NO
+  VaultCoreStudioMobile:
+    <<: *vault-core-studio
+    platform: iOS
   VaultStudio:
     type: application
     platform: macOS
@@ -184,6 +207,7 @@ targets:
         script: '"$SRCROOT/Scripts/build-ssh-agent.sh"'
         basedOnDependencyAnalysis: false
     dependencies:
+      - target: VaultCoreStudio
       - package: BitwardenSdk
       - package: DesignKit
       - framework: Native/SSHAgent/target/release/libvault_ssh_bridge.dylib
@@ -205,6 +229,7 @@ targets:
         INFOPLIST_KEY_VaultLegacyCacheMigration: false
         INFOPLIST_KEY_VaultKeychainGroup: com.nckrtl.vault.studio
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG VAULT_STUDIO"
+        OTHER_SWIFT_FLAGS: ["$(inherited)", "-module-alias", "VaultCore=VaultCoreStudio"]
         SWIFT_OBJC_BRIDGING_HEADER: Native/SSHAgent/include/VaultSSH.h
         LIBRARY_SEARCH_PATHS: ["$(inherited)", "$(SRCROOT)/Native/SSHAgent/target/release"]
         CODE_SIGN_STYLE: Manual
@@ -224,6 +249,7 @@ targets:
       - Studio/Common
       - Studio/iOS
     dependencies:
+      - target: VaultCoreStudioMobile
       - package: BitwardenSdk
       - package: DesignKit
     settings:
@@ -234,6 +260,7 @@ targets:
         INFOPLIST_KEY_VaultLegacyCacheMigration: false
         INFOPLIST_KEY_VaultKeychainGroup: com.nckrtl.vault.studio.mobile
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG VAULT_STUDIO"
+        OTHER_SWIFT_FLAGS: ["$(inherited)", "-module-alias", "VaultCore=VaultCoreStudio"]
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
@@ -302,6 +329,7 @@ targets:
         embed: true
         codeSign: true
       - package: BitwardenSdk
+      - package: VaultCore
       - package: DesignKit
       - target: VaultMacAutoFill
         embed: true
@@ -349,7 +377,6 @@ targets:
     sources:
       - MacAutoFill
       - Shared
-      - Mac/BrowserPasskeys.swift
       - Mac/BrowserRequestParts.swift
       - Mac/MacProviderView.swift
       - Mac/ContentSizedHostingController.swift
@@ -359,6 +386,7 @@ targets:
       - Vault/Assets.xcassets
     dependencies:
       - package: BitwardenSdk
+      - package: VaultCore
       - package: DesignKit
     info:
       path: Configuration/MacAutoFill-Info.plist
@@ -417,6 +445,7 @@ targets:
         basedOnDependencyAnalysis: false
     dependencies:
       - package: BitwardenSdk
+      - package: VaultCore
       - package: DesignKit
     info:
       path: Configuration/VaultSafari-Info.plist
@@ -452,13 +481,13 @@ targets:
       - Shared
       - path: SafariExtension/Resources
         buildPhase: resources
-      - Mac/BrowserPasskeys.swift
     preBuildScripts:
       - name: Package shared Safari resources
         script: 'python3 "$SRCROOT/Scripts/build-safari-resources.py"'
         basedOnDependencyAnalysis: false
     dependencies:
       - package: BitwardenSdk
+      - package: VaultCore
       - package: DesignKit
     info:
       path: Configuration/VaultSafariMac-Info.plist
@@ -496,7 +525,9 @@ targets:
   VaultMacTests:
     type: bundle.unit-test
     platform: macOS
-    sources: [MacTests, Tests/RecentPasswordSelectionTests.swift, Tests/UnlockRequestTests.swift, Tests/CacheCompatibilityTests.swift, Tests/SDKFixtures.swift, Tests/OrganizationFixtures.swift, Tests/OrganizationTests.swift, Tests/AttachmentTests.swift, Tests/SecurityRegressionTests.swift, Tests/SafariBrokerTests.swift, Tests/PasswordHealthTests.swift, Tests/RecoveryTests.swift, Tests/DuplicateTests.swift, Tests/RecordEditorTests.swift, Tests/EntryPropertiesTests.swift, Tests/SyncTests.swift, Tests/OfflineEditingTests.swift, Tests/NotificationTests.swift, Tests/PasskeyUpdateTests.swift, Tests/DatabaseEditorTests.swift, Tests/WebsiteIconCacheTests.swift, Tests/TablePlusImportTests.swift, Tests/DatabaseURLTests.swift, Tests/LoginDetectionTests.swift,
+    # VaultCoreTests runs the portable suites once, without a host app. These targets keep what needs one.
+    sources: [MacTests, Packages/VaultCore/Tests/VaultCoreTests/Fixtures,
+      {path: Tests, excludes: [Chrome, Safari, Studio, KeepPlaceTests.swift, VaultTests.swift]},
       {path: Tests/Chrome/Fixtures, type: folder},
       {path: ChromeExtension/detector.js, buildPhase: resources},
       {path: ChromeExtension/form-policy.js, buildPhase: resources},
@@ -512,6 +543,9 @@ targets:
     dependencies:
       - target: VaultMac
       - package: BitwardenSdk
+      # The host app already contains VaultCore. A second copy would split its global state.
+      - package: VaultCore
+        link: false
     postBuildScripts:
       - name: Build untrusted Chrome bridge fixture
         inputFiles:
@@ -536,6 +570,7 @@ targets:
     sources:
       - path: Tests
         excludes: [Chrome, Safari]
+      - Packages/VaultCore/Tests/VaultCoreTests/Fixtures
       - path: Tests/Chrome/Fixtures
         type: folder
       - path: ChromeExtension/detector.js
@@ -563,6 +598,9 @@ targets:
     dependencies:
       - target: Vault
       - package: BitwardenSdk
+      # The host app already contains VaultCore. A second copy would split its global state.
+      - package: VaultCore
+        link: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nckrtl.vault.tests

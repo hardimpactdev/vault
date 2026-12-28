@@ -3,6 +3,7 @@ import AppKit
 import Carbon
 import BitwardenSdk
 @testable import Vault
+@testable import VaultCore
 
 @MainActor final class SSHKeyManagementTests: XCTestCase {
     private func client() async throws -> Client {

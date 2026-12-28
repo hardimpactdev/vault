@@ -1,6 +1,7 @@
 import SwiftUI
 import BitwardenSdk
 import DesignKit
+import VaultCore
 
 extension EntryProperties {
     /// Reload the whole draft together. The section uses the revision as its
