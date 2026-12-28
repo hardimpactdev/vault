@@ -228,17 +228,23 @@ import UniformTypeIdentifiers
             let groups = LoginMatchGroups(items: items, services: [r.url], preferredID: preferred)
             // Exact-host matches only, as in Chrome (note 12). A login that only shares the
             // registrable domain stays in the app's chooser, where it is marked as related.
-            let entries = r.mode == "new-password" ? [] : Array(groups.exact.prefix(40))
+            let matches = switch r.mode {
+            case "login": InlineLoginSearch.filter(groups.exact, query: r.query)
+            case "new-password": [VaultItem]()
+            default: Array(groups.exact.prefix(40))
+            }
             guard offers.count < 80 else { return reply("error", "Close another Vault picker and try again.") }
+            guard let suggestions = try? InlineLoginSearch.rows(matches, { item in
+                SafariFillResponse.Suggestion(id: item.id, name: InlineLoginSearch.label(item.name, characters: 80),
+                    username: InlineLoginSearch.label(item.username ?? "", characters: 128),
+                    related: false, recent: item.id == preferred)
+            }) else { return reply("error", "Vault could not list these logins.") }
             let token = UUID().uuidString
             offers[token] = Offer(scope: r.scope, origin: r.origin!, document: r.document, mode: r.mode,
-                                  ids: Set(entries.map(\.id)), revisions: vault.itemRevisions, until: now.addingTimeInterval(60))
+                                  ids: Set(suggestions.map(\.id)), revisions: vault.itemRevisions, until: now.addingTimeInterval(60))
             var result = reply("suggestions"); result.token = token
-            result.suggestions = entries.map { item in
-                .init(id: item.id, name: String(item.name.prefix(80)),
-                      username: String((item.username ?? "").prefix(128)),
-                      related: groups.related.contains(where: { $0.id == item.id }), recent: item.id == preferred)
-            }
+            result.suggestions = suggestions
+            if r.mode == "login" { result.totalCount = matches.count }
             return result
         }
         if r.action == "commit" {

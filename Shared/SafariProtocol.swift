@@ -14,6 +14,8 @@ struct SafariFillRequest: Codable, Sendable {
     var stage: String? = nil
     var username: String? = nil
     var password: String? = nil
+    /// Narrows the exact-host logins of `list`.
+    var query: String? = nil
     // Set by the native handler from SFExtensionProfileKey, never JavaScript.
     var profile: String = "default"
 
@@ -21,8 +23,12 @@ struct SafariFillRequest: Codable, Sendable {
         guard url.hasPrefix("https://") else { return nil }
         return RecentPasswordSelection.origin(url)
     }
+    private var hasValidQuery: Bool {
+        guard let query else { return true }
+        return action == "list" && mode == "login" && InlineLoginSearch.isValid(query)
+    }
     var isValid: Bool {
-        version == 1 && UUID(uuidString: id) != nil && UUID(uuidString: document) != nil && tab >= 0 &&
+        hasValidQuery && version == 1 && UUID(uuidString: id) != nil && UUID(uuidString: document) != nil && tab >= 0 &&
         ["ping", "status", "list", "select", "continue", "commit", "cancel", "icon", "generate", "stage-save", "review-save", "save", "discard-save"].contains(action) &&
         ["login", "code", "new-password", "save"].contains(mode) && url.utf8.count <= 8192 && origin != nil &&
         (token == nil || UUID(uuidString: token!) != nil) &&
@@ -57,6 +63,9 @@ struct SafariFillResponse: Codable, Sendable {
     var itemID: String? = nil
     var credential: Credential? = nil
     var suggestions: [Suggestion]? = nil
+    /// A login `list` only: every exact-host match, including those that did not fit
+    /// in `suggestions`.
+    var totalCount: Int? = nil
     var iconData: String? = nil
     var website: String? = nil
     var username: String? = nil

@@ -62,11 +62,12 @@ import AppKit
     }
 
     /// Each signed client has its own protocol; Conn cannot send Chrome's browser requests.
-    static func accepts(_ frame: Data, from client: Client) -> Bool {
+    /// A filter needs an open login list, so it is never the first frame.
+    static func accepts(_ frame: Data, from client: Client, first: Bool = true) -> Bool {
         guard let kind = try? JSONDecoder().decode(VaultBridgeKind.self, from: frame) else { return false }
         switch client {
         case .chrome:
-            return kind.kind == nil && (try? JSONDecoder().decode(ChromeFillRequest.self, from: frame))?.isValid == true
+            return kind.kind == nil && !(first && kind.mode == "filter") && (try? JSONDecoder().decode(ChromeFillRequest.self, from: frame))?.isValid == true
         case .conn:
             // A passkey request is checked for its shape here. Its page URL and options are
             // checked in the app, which answers a bad one with the WebAuthn error name.
@@ -140,7 +141,7 @@ import AppKit
                             var next = try ChromeFraming.read(from: .standardInput)
                             defer { next.resetBytes(in: next.indices) }
                             guard client == .chrome, await parentAudit(parent) == audit,
-                                  await accepts(next, from: client) else { throw VaultLocalSocket.Failure.untrusted }
+                                  await accepts(next, from: client, first: false) else { throw VaultLocalSocket.Failure.untrusted }
                             try ChromeFraming.write(next, to: socketOutput)
                         }
                     } catch { shutdown(fd, SHUT_RDWR) }

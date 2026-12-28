@@ -15,17 +15,20 @@ struct ChromeFillRequest: Codable, Sendable {
     var panel: ChromePanelState? = nil
     var focusPanel: Bool? = nil
     var confirmation: String? = nil
+    /// Narrows the exact-host logins of `list-login`, or of the open list with `filter`.
+    var query: String? = nil
 
     var fillMode: String { mode.contains("code") ? "code" : mode.contains("card") ? "card" : "login" }
     var isList: Bool { ["list-login", "list-code", "list-card"].contains(mode) }
 
     var isValid: Bool {
         guard version == 1, UUID(uuidString: id) != nil,
-              ["login", "code", "card", "automatic-code", "automatic-login", "ping", "status", "list-login", "list-code", "list-card", "select", "passkey-create", "passkey-get", "save-password", "panel-state", "panel-confirm"].contains(mode), url.utf8.count <= 8192,
+              ["login", "code", "card", "automatic-code", "automatic-login", "ping", "status", "list-login", "list-code", "list-card", "filter", "select", "passkey-create", "passkey-get", "save-password", "panel-state", "panel-confirm"].contains(mode), url.utf8.count <= 8192,
               let parts = URLComponents(string: url), parts.scheme == "https",
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.url != nil else { return false }
         if fillMode == "card", recipient == nil { return false }
+        if let query, !["list-login", "filter"].contains(mode) || !InlineLoginSearch.isValid(query) { return false }
         if let panel, !panel.isValid { return false }
         if mode == "panel-state" { return panel != nil && confirmation == nil }
         if mode == "panel-confirm" { return confirmation.flatMap(UUID.init(uuidString:)) != nil && panel != nil }
@@ -45,6 +48,10 @@ struct ChromeFillRequest: Codable, Sendable {
         isList && selection.isValid && selection.mode == "select" &&
         selection.id == id && selection.url == url &&
         selection.selectedItemID.map(offeredIDs.contains) == true
+    }
+    /// A filter only narrows the login list this request opened. It never starts one.
+    func acceptsFilter(_ filter: ChromeFillRequest) -> Bool {
+        mode == "list-login" && filter.isValid && filter.mode == "filter" && filter.id == id && filter.url == url
     }
     var host: String { URLComponents(string: url)?.host ?? "Website" }
 
@@ -357,6 +364,9 @@ struct ChromeFillResponse: Codable, Sendable {
     var itemID: String? = nil
     var credential: Credential? = nil
     var suggestions: [Suggestion]? = nil
+    /// Chrome's `list-login` and `filter` only: every exact-host match, including those
+    /// that did not fit in `suggestions`.
+    var totalCount: Int? = nil
     var iconItemID: String? = nil
     var iconData: String? = nil
     var passkey: String? = nil

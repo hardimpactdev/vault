@@ -8,8 +8,8 @@ final class ChromeProtocolTests: XCTestCase {
     func request(url: String = "https://id.example.com/login", mode: String = "login", recent: String? = nil, choose: Bool = false) -> ChromeFillRequest {
         ChromeFillRequest(version: 1, id: UUID().uuidString, url: url, mode: mode, recentItemID: recent, choose: choose)
     }
-    func item(host: String = "id.example.com", reprompt: Bool = false, id: String? = nil) -> VaultItem {
-        VaultItem(id: id ?? itemID, name: "Public fixture", username: "public", password: "public",
+    func item(host: String = "id.example.com", reprompt: Bool = false, id: String? = nil, name: String = "Public fixture") -> VaultItem {
+        VaultItem(id: id ?? itemID, name: name, username: "public", password: "public",
                   notes: nil, uris: [LoginUriView(uri: "https://" + host, match: nil, uriChecksum: nil)],
                   requiresMasterPassword: reprompt, totp: "JBSWY3DPEHPK3PXP", isLogin: true)
     }
@@ -74,6 +74,212 @@ final class ChromeProtocolTests: XCTestCase {
         XCTAssertFalse(list.acceptsSelection(selection, offeredIDs: [itemID]))
         selection = ChromeFillRequest(version: 1, id: list.id, url: "https://other.example.com", mode: "select", recentItemID: nil, choose: true, selectedItemID: itemID)
         XCTAssertFalse(list.acceptsSelection(selection, offeredIDs: [itemID]))
+    }
+    func filter(_ list: ChromeFillRequest, _ query: String?, id: String? = nil, url: String? = nil) -> ChromeFillRequest {
+        ChromeFillRequest(version: 1, id: id ?? list.id, url: url ?? list.url, mode: "filter", recentItemID: nil, choose: true, query: query)
+    }
+    func testQueryIsBoundedAndOnlyForLoginLists() {
+        func valid(_ mode: String, _ query: String?) -> Bool {
+            var value = request(mode: mode, recent: mode.hasPrefix("automatic-") ? itemID : nil)
+            if mode == "select" { value.selectedItemID = itemID }
+            XCTAssertTrue(value.isValid, mode)
+            value.query = query
+            return value.isValid
+        }
+        for mode in ["list-login", "filter"] {
+            for query in [nil, "", "  ", "public", String(repeating: "a", count: 256), String(repeating: "é", count: 128)] {
+                XCTAssertTrue(valid(mode, query), mode)
+            }
+            XCTAssertFalse(valid(mode, String(repeating: "a", count: 257)))
+            XCTAssertFalse(valid(mode, String(repeating: "é", count: 129)), "The limit counts UTF-8 bytes")
+        }
+        for mode in ["login", "code", "card", "list-code", "list-card", "select", "automatic-login", "automatic-code", "ping", "status"] {
+            XCTAssertFalse(valid(mode, "public"), mode)
+            XCTAssertFalse(valid(mode, ""), mode)
+        }
+    }
+    @MainActor func testFilterBindsTheOpenLoginListAndIsNeverAFirstFrame() throws {
+        let list = request(mode: "list-login")
+        XCTAssertTrue(list.acceptsFilter(filter(list, "public")))
+        XCTAssertTrue(list.acceptsFilter(filter(list, nil)))
+        XCTAssertFalse(list.acceptsFilter(filter(list, "public", id: UUID().uuidString)))
+        XCTAssertFalse(list.acceptsFilter(filter(list, "public", url: "https://other.example.com")))
+        XCTAssertFalse(list.acceptsFilter(list))
+        for mode in ["list-code", "list-card", "login"] {
+            let other = request(mode: mode)
+            XCTAssertFalse(other.acceptsFilter(filter(other, "public")), mode)
+        }
+        let frame = try JSONEncoder().encode(filter(list, "public"))
+        XCTAssertFalse(ChromeNativeHost.accepts(frame, from: .chrome))
+        XCTAssertTrue(ChromeNativeHost.accepts(frame, from: .chrome, first: false))
+        XCTAssertFalse(ChromeNativeHost.accepts(frame, from: .conn, first: false))
+        // The extension that predates the query sends no such key.
+        let old = Data("{\"version\":1,\"id\":\"\(UUID().uuidString)\",\"url\":\"https://id.example.com\",\"mode\":\"list-login\",\"recentItemID\":null,\"choose\":true}".utf8)
+        XCTAssertTrue(ChromeNativeHost.accepts(old, from: .chrome))
+        XCTAssertNil(try JSONDecoder().decode(ChromeFillRequest.self, from: old).query)
+    }
+
+    /// 60 logins for the exact host. Number 55 alone has the searched name and email.
+    func manyLogins() -> [VaultItem] {
+        (1...60).map { index in
+            VaultItem(id: loginID(index), name: index == 55 ? "Public Needle" : String(format: "Public account %03d", index),
+                username: index == 55 ? "Person55@Example.com" : "public\(index)", password: "public-password-\(index)", notes: nil,
+                uris: [LoginUriView(uri: "https://id.example.com", match: nil, uriChecksum: nil)],
+                requiresMasterPassword: false, isLogin: true)
+        }
+    }
+    func loginID(_ index: Int) -> String { String(format: "00000000-0000-0000-0000-%012d", index) }
+    /// One Chrome connection to a real controller, with an unlocked public vault.
+    @MainActor final class ChromeSession {
+        let input = Pipe(), output = Pipe(), vault: VaultSession, controller: ChromeFillController
+        var finished = false
+        init(vault: VaultSession, items: [VaultItem]) {
+            self.vault = vault
+            vault.items = items; vault.isUnlocked = true
+            var ended: () -> Void = {}
+            controller = ChromeFillController(connection: .chromeFixture, input: input.fileHandleForReading,
+                output: output.fileHandleForWriting, vault: vault, noteActivity: {}) { ended() }
+            ended = { [weak self] in self?.finished = true }
+            controller.start()
+        }
+        func send(_ request: ChromeFillRequest) async throws -> ChromeFillResponse {
+            try input.fileHandleForWriting.write(contentsOf: ChromeFraming.frame(JSONEncoder().encode(request)))
+            return try await read()
+        }
+        func read() async throws -> ChromeFillResponse {
+            let reader = output.fileHandleForReading
+            return try await Task.detached { try VaultLocalSocket.read(ChromeFillResponse.self, from: reader) }.value
+        }
+        func close() { controller.finish(); try? input.fileHandleForWriting.close() }
+    }
+    @MainActor func session(_ items: [VaultItem]) -> ChromeSession {
+        let vault = isolatedVaultSession()
+        vault.cache = nil
+        return ChromeSession(vault: vault, items: items)
+    }
+    func selection(_ list: ChromeFillRequest, _ id: String) -> ChromeFillRequest {
+        ChromeFillRequest(version: 1, id: list.id, url: list.url, mode: "select", recentItemID: nil, choose: true, selectedItemID: id)
+    }
+
+    @MainActor func testListLoginSearchesEveryExactHostLogin() async throws {
+        let related = item(host: "app.example.com", id: loginID(99), name: "Related needle")
+        for query in ["NEEDLE", "person55@example", " needle\n"] {
+            let chrome = session(manyLogins() + [related]); defer { chrome.close() }
+            var list = request(mode: "list-login"); list.query = query
+            let reply = try await chrome.send(list)
+            XCTAssertEqual(reply.status, "suggestions")
+            XCTAssertEqual(reply.suggestions?.map(\.id), [loginID(55)], query)
+            XCTAssertEqual(reply.totalCount, 1)
+        }
+        let chrome = session(manyLogins() + [related]); defer { chrome.close() }
+        let all = try await chrome.send(request(mode: "list-login"))
+        XCTAssertEqual(all.suggestions?.count, 60, "No query lists every exact-host login")
+        XCTAssertEqual(all.totalCount, 60)
+        XCTAssertEqual(all.suggestions?.contains { $0.id == related.id }, false)
+    }
+    @MainActor func testFilterNarrowsClearsAndRecoversOnOneConnection() async throws {
+        let related = item(host: "app.example.com", id: loginID(99), name: "Related needle")
+        let chrome = session(manyLogins() + [related]); defer { chrome.close() }
+        let list = request(mode: "list-login")
+        let first = try await chrome.send(list)
+        for (query, ids) in [("needle", [loginID(55)]), ("PERSON55@", [loginID(55)]), ("related", []), ("account 01", (10...19).map(loginID))] {
+            let reply = try await chrome.send(filter(list, query))
+            XCTAssertEqual(reply.id, list.id); XCTAssertEqual(reply.status, "suggestions")
+            XCTAssertEqual(reply.suggestions?.map(\.id), ids, query)
+            XCTAssertEqual(reply.totalCount, ids.count, query)
+        }
+        for cleared in ["", " \t ", nil] {
+            let none = try await chrome.send(filter(list, "no such login"))
+            XCTAssertEqual(none.suggestions?.count, 0); XCTAssertEqual(none.totalCount, 0)
+            let all = try await chrome.send(filter(list, cleared))
+            XCTAssertEqual(all.suggestions?.map(\.id), first.suggestions?.map(\.id))
+            XCTAssertEqual(all.totalCount, 60)
+        }
+        _ = try await chrome.send(filter(list, "no such login"))
+        _ = try await chrome.send(filter(list, "needle"))
+        XCTAssertFalse(chrome.finished)
+        let filled = try await chrome.send(selection(list, loginID(55)))
+        XCTAssertEqual(filled.status, "ok"); XCTAssertEqual(filled.itemID, loginID(55))
+        XCTAssertEqual(filled.credential?.password, "public-password-55")
+    }
+    @MainActor func testSelectionOutsideTheCurrentFilterIsRefused() async throws {
+        for (query, picked) in [("needle", 1), ("no such login", 55), ("no such login", 1)] {
+            let chrome = session(manyLogins()); defer { chrome.close() }
+            let list = request(mode: "list-login")
+            let all = try await chrome.send(list)
+            XCTAssertEqual(all.suggestions?.contains { $0.id == loginID(picked) }, true)
+            _ = try await chrome.send(filter(list, query))
+            let refused = try await chrome.send(selection(list, loginID(picked)))
+            XCTAssertEqual(refused.status, "cancelled"); XCTAssertNil(refused.credential)
+            XCTAssertTrue(chrome.finished)
+        }
+    }
+    @MainActor func testMisplacedFiltersEndTheRequest() async throws {
+        let first = session(manyLogins()); defer { first.close() }
+        let opening = try await first.send(filter(request(mode: "list-login"), "needle"))
+        XCTAssertEqual(opening.status, "cancelled"); XCTAssertNil(opening.suggestions)
+        XCTAssertTrue(first.finished)
+        let list = request(mode: "list-login"), code = request(mode: "list-code")
+        for (open, bad) in [(list, filter(list, "needle", id: UUID().uuidString)), (list, filter(list, "needle", url: "https://app.example.com")),
+                            (list, filter(list, String(repeating: "a", count: 257))), (code, filter(code, "needle"))] {
+            let chrome = session(manyLogins()); defer { chrome.close() }
+            let offered = try await chrome.send(open)
+            XCTAssertEqual(offered.status, "suggestions")
+            XCTAssertEqual(offered.totalCount, open.mode == "list-login" ? 60 : nil)
+            let reply = try await chrome.send(bad)
+            XCTAssertEqual(reply.status, "cancelled"); XCTAssertNil(reply.suggestions)
+            XCTAssertTrue(chrome.finished)
+        }
+    }
+    @MainActor func testLargeListsStayInsideOneFrameAndRemainSearchable() async throws {
+        // Quotes and control characters grow when they are encoded.
+        let label = String(repeating: "\"\u{01}", count: 100)
+        let items = (1...2_000).map { index in
+            VaultItem(id: loginID(index), name: String(format: "%04d ", index) + label, username: index == 2_000 ? "last@example.com" : label, password: "public", notes: nil,
+                uris: [LoginUriView(uri: "https://id.example.com", match: nil, uriChecksum: nil)], requiresMasterPassword: false, isLogin: true)
+        }
+        let chrome = session(items); defer { chrome.close() }
+        let list = request(mode: "list-login")
+        let all = try await chrome.send(list)
+        XCTAssertEqual(all.totalCount, 2_000)
+        let rows = try XCTUnwrap(all.suggestions)
+        XCTAssertGreaterThan(rows.count, 40); XCTAssertLessThan(rows.count, 2_000)
+        XCTAssertLessThan(try JSONEncoder().encode(all).count, ChromeFraming.limit - 2_048)
+        XCTAssertFalse(rows.contains { $0.id == loginID(2_000) })
+        let found = try await chrome.send(filter(list, "LAST@"))
+        XCTAssertEqual(found.suggestions?.map(\.id), [loginID(2_000)]); XCTAssertEqual(found.totalCount, 1)
+        // A login that did not fit was never offered, so it cannot be selected.
+        _ = try await chrome.send(filter(list, ""))
+        let refused = try await chrome.send(selection(list, loginID(2_000)))
+        XCTAssertEqual(refused.status, "cancelled"); XCTAssertNil(refused.credential)
+    }
+    @MainActor func testFilterCancelsIconsOfTheEarlierRows() async throws {
+        let vault = isolatedVaultSession()
+        vault.cache = EncryptedVault(version: 1, server: "https://public.invalid", email: TEST_EMAIL,
+            kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
+            encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY, sync: Data(), syncedAt: .now)
+        let chrome = ChromeSession(vault: vault, items: manyLogins()); defer { chrome.close() }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        var loads: [CheckedContinuation<Data?, Never>] = []
+        let started = [expectation(description: "list icons"), expectation(description: "filter icons")]
+        chrome.controller.loginIconData = { _, _ in
+            await withCheckedContinuation { loads.append($0); started[loads.count - 1].fulfill() }
+        }
+        let list = request(mode: "list-login")
+        _ = try await chrome.send(list)
+        await fulfillment(of: [started[0]], timeout: 5)
+        let narrowed = try await chrome.send(filter(list, "needle"))
+        XCTAssertEqual(narrowed.suggestions?.count, 1)
+        await fulfillment(of: [started[1]], timeout: 5)
+        loads[0].resume(returning: png)
+        // The cancelled load gets every chance to write before the current one does.
+        for _ in 0..<20 { await Task.yield() }
+        loads[1].resume(returning: png)
+        let icon = try await chrome.read()
+        XCTAssertEqual(icon.status, "icon"); XCTAssertEqual(icon.iconItemID, loginID(55))
+        XCTAssertNotNil(icon.iconData)
     }
     func testAutomaticPasswordRequiresTheSelectedMatchingAccount() {
         XCTAssertFalse(request(mode: "automatic-login").isValid)
