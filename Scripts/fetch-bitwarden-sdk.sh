@@ -62,7 +62,8 @@ case "${1:-}" in
     *) echo "Usage: $0 [--verify|--force|--manifest <dir>]" >&2; exit 2 ;;
 esac
 
-work="$(mktemp -d)"
+# Without a template, macOS mktemp ignores TMPDIR.
+work="$(mktemp -d "${TMPDIR:-/tmp}/vault-sdk.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 gh release download "$TAG" --repo hardimpactdev/vault --pattern "$ASSET" --dir "$work" || {

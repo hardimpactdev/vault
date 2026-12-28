@@ -1,18 +1,45 @@
 #!/bin/bash
 # Public fixtures only. CI tests the published SDK and rebuilds it after tests
 # only when SDK build inputs change.
+# Usage: test-ci.sh [--preflight] [--mac] [--ssh] [--ios]   (default: all)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bash Scripts/fetch-bitwarden-sdk.sh --verify
+
+preflight=false mac=false ssh=false ios=false
+[[ $# -gt 0 ]] || set -- --preflight --mac --ssh --ios
+for mode in "$@"; do
+    case "$mode" in
+        --preflight) preflight=true ;;
+        --mac) mac=true ;;
+        --ssh) ssh=true ;;
+        --ios) ios=true ;;
+        *) echo "Usage: $0 [--preflight] [--mac] [--ssh] [--ios]" >&2; exit 2 ;;
+    esac
+done
+
+# The hardening tests also inspect the pinned SDK and run XcodeGen.
+if $preflight || $mac || $ios; then
+    bash Scripts/fetch-bitwarden-sdk.sh --verify
+    command -v xcodegen > /dev/null || brew install xcodegen
+fi
 export VAULT_UI_DEMO=1
 
-mkdir -p .build-ci
-evidence=$(mktemp -d .build-ci/run.XXXXXX)
-python3 Scripts/test-hardening.py
-bash Scripts/test-sdk-fetch.sh
-python3 Scripts/test-app-groups.py
-xcodegen generate
-Scripts/build-chrome-focus-fixture.sh
+# Self-hosted CI sets VAULT_CI_BUILD_DIR to a folder it deletes after the run.
+build=${VAULT_CI_BUILD_DIR:-$PWD}
+export VAULT_SSH_TEST_DIR=${VAULT_SSH_TEST_DIR:-$build/.build-ssh-tests}
+mkdir -p "$build/.build-ci"
+evidence=$(mktemp -d "$build/.build-ci/run.XXXXXX")
+
+if $preflight; then
+    python3 Scripts/test-hardening.py
+    # This test runs a copy of this script and checks where it writes output.
+    env -u VAULT_CI_BUILD_DIR bash Scripts/test-sdk-fetch.sh
+    python3 Scripts/test-app-groups.py
+fi
+
+if $mac || $ios; then
+    xcodegen generate
+fi
 
 # Keep verbose build and fixture output out of the way of XCTest failures in
 # size-limited CI logs. Retain the full log alongside the other test evidence.
@@ -71,17 +98,80 @@ mac_skips=(
     -skip-testing:VaultMacTests/MacSharedStorageTests/testLegacyKeychainMigrationAndDeletionWithPublicFixture # Migration requires both legacy and shared Keychain groups.
     -skip-testing:VaultMacTests/SecurityRegressionTests/testProtectedKeychainUpdateRetainsSingleItem # Updating a protected item requires the shared Keychain group.
 )
-run_xcode_tests mac -project Vault.xcodeproj -scheme VaultMac -destination 'platform=macOS,arch=arm64' \
-    -derivedDataPath .build-ci-mac -parallel-testing-enabled NO \
-    CODE_SIGNING_ALLOWED=NO "${mac_skips[@]}" test
 
-Scripts/test-ssh-agent.sh
-python3 Scripts/test-ssh-forwarding.py "$evidence/forwarded-openssh"
+test_mac() {
+    Scripts/build-chrome-focus-fixture.sh
+    run_xcode_tests mac -project Vault.xcodeproj -scheme VaultMac -destination 'platform=macOS,arch=arm64' \
+        -derivedDataPath "$build/.build-ci-mac" -parallel-testing-enabled NO \
+        CODE_SIGNING_ALLOWED=NO "${mac_skips[@]}" test
+}
 
-phone=$(xcrun simctl create vault-ci 'iPhone 18 Pro')
-trap 'xcrun simctl delete "$phone"' EXIT
-# The Apple credential index XPC call can hang on an empty simulator.
-run_xcode_tests iphone -project Vault.xcodeproj -scheme Vault -destination "platform=iOS Simulator,id=$phone" \
-    -derivedDataPath .build-ci-ios -parallel-testing-enabled NO \
-    CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-    -skip-testing:VaultTests/VaultTests/testAppleCodeIndexRoundTripOnEmptySimulator test
+# Runs in a subshell so the TMPDIR change stays here.
+test_ssh() (
+    Scripts/build-ssh-agent.sh
+    # These tests bind Unix sockets in TMPDIR. Socket paths are limited to 104
+    # bytes, so self-hosted CI provides a folder with a short path.
+    if [[ -n ${VAULT_CI_SOCKET_DIR:-} ]]; then export TMPDIR=$VAULT_CI_SOCKET_DIR; fi
+    Scripts/test-ssh-agent.sh
+    python3 Scripts/test-ssh-forwarding.py "$evidence/forwarded-openssh"
+)
+
+# Print the UDID of an iPhone on the newest installed iOS, preferably an iPhone 18 Pro.
+preinstalled_iphone() {
+    xcrun simctl list devices available -j | python3 -c '
+import json, re, sys
+phones = []
+for runtime, devices in json.load(sys.stdin)["devices"].items():
+    version = re.search(r"\.iOS-([\d-]+)$", runtime)
+    for device in devices if version else []:
+        if device["name"].startswith("iPhone"):
+            phones.append(([int(part) for part in version[1].split("-")],
+                           device["name"] == "iPhone 18 Pro", device["udid"]))
+if not phones:
+    sys.exit("No available iPhone simulator is installed.")
+print(max(phones)[2])
+'
+}
+
+# Only a failure to install or launch the app is transient. Once a test has
+# started, every failure counts.
+is_simulator_launch_flake() {
+    ! grep -Eq '^Test Case .* started' "$1" &&
+        grep -Eq 'IXErrorDomain|FBSOpenApplicationServiceErrorDomain|Failed to install or launch the test runner|Test runner never began executing tests' "$1"
+}
+
+test_ios() {
+    if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+        phone=$(preinstalled_iphone)
+    else
+        phone=$(xcrun simctl create vault-ci 'iPhone 18 Pro')
+        trap 'xcrun simctl delete "$phone"' EXIT
+        # Lets the workflow delete the simulator if this script is killed.
+        echo "$phone" > "$evidence/simulator"
+    fi
+    echo "Using iPhone simulator $phone"
+
+    local xcode=(-project Vault.xcodeproj -scheme Vault -destination "platform=iOS Simulator,id=$phone"
+        -derivedDataPath "$build/.build-ci-ios"
+        CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=)
+    # The Apple credential index XPC call can hang on an empty simulator.
+    local tests=("${xcode[@]}" -parallel-testing-enabled NO
+        -skip-testing:VaultTests/VaultTests/testAppleCodeIndexRoundTripOnEmptySimulator test-without-building)
+    run_xcode_tests iphone-build "${xcode[@]}" build-for-testing
+    xcrun simctl bootstatus "$phone" -b
+    local status=0
+    run_xcode_tests iphone "${tests[@]}" || status=$?
+    if [[ $status != 0 ]] && is_simulator_launch_flake "$evidence/iphone.log"; then
+        echo "The simulator could not install or launch Vault. Restarting it and retrying once."
+        xcrun simctl shutdown "$phone" || true
+        xcrun simctl bootstatus "$phone" -b
+        status=0
+        run_xcode_tests iphone-retry "${tests[@]}" || status=$?
+    fi
+    return "$status"
+}
+
+# Do not put these calls in a condition: that would disable `set -e` inside them.
+if $mac; then test_mac; fi
+if $ssh; then test_ssh; fi
+if $ios; then test_ios; fi

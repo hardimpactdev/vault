@@ -14,13 +14,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  apple:
-    name: "Vault: Apple tests"
+  apple-mac:
+    name: "Vault: macOS tests"
+    # VaultMacTests runs inside Vault.app, which needs a logged-in session
+    # (com.apple.testmanagerd.control). orbit-studio runners are background services
+    # without one, so this job always uses a GitHub-hosted runner.
     runs-on: xcode-27
     timeout-minutes: 150
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-    defaults:
+    defaults: &vault-directory
       run:
         working-directory: vault
     steps:
@@ -31,26 +32,52 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check out DesignKit
+      - &checkout-design-kit
+        name: Check out DesignKit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: hardimpactdev/design-kit
           path: design-kit
           persist-credentials: false
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - &select-xcode
+        name: Select Xcode 27
+        run: |
+          developer=/Applications/Xcode_27.2.app/Contents/Developer
+          if [[ ! -d "$developer" ]]; then
+            app=$(for app in /Applications/Xcode*.app; do
+              version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/version.plist" 2>/dev/null) || continue
+              if [[ "$version" == 27 || "$version" == 27.* ]]; then echo "$version $app"; fi
+            done | sort -V | tail -n 1 | cut -d ' ' -f 2-)
+            if [[ -z "$app" ]]; then
+              echo "::error::Xcode 27 is not installed in /Applications"
+              exit 1
+            fi
+            developer="$app/Contents/Developer"
+          fi
+          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$developer" xcodebuild -version
+
+      # ssh-agent shares this step and can run self-hosted. Skip it there: the action
+      # prunes ~/.cargo when it saves, and other jobs on that Mac share the folder.
+      - &rust-cache
+        name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: vault/Native/SSHAgent
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
-      - name: Download published Bitwarden SDK and verify ZIP checksum and file manifest
+      - &fetch-sdk
+        name: Download published Bitwarden SDK and verify ZIP checksum and file manifest
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash Scripts/fetch-bitwarden-sdk.sh --force
 
-      - name: Run Apple and SSH tests
-        run: bash Scripts/test-ci.sh
+      - name: Run preflight checks and Mac tests
+        run: bash Scripts/test-ci.sh --preflight --mac
 
       - name: Check for Bitwarden SDK build input changes
         id: sdk
@@ -74,6 +101,109 @@ jobs:
         run: |
           bash Scripts/build-bitwarden-sdk.sh
           git diff --exit-code -- Vendor/BitwardenSdk
+
+  apple-ios:
+    name: "Vault: iOS tests"
+    # Trusted same-repository runs use the Mac Studio while ORBIT_STUDIO_CI_ENABLED
+    # is 'true'. Everything else, including every fork, uses a GitHub-hosted runner.
+    # User IDs: 18613261 is the maintainer, 331678173 is the Orbit GitHub App bot
+    # and 118344674 is github-merge-queue[bot].
+    runs-on: &apple-runner >-
+      ${{
+        vars.ORBIT_STUDIO_CI_ENABLED == 'true' && (
+          (
+            github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository
+            && (
+              contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
+              || contains(fromJSON('[18613261, 331678173]'), github.event.pull_request.user.id)
+            )
+          ) || (
+            github.event_name == 'push'
+            && github.ref == 'refs/heads/main'
+            && contains(fromJSON('["18613261", "118344674"]'), github.actor_id)
+          ) || (
+            github.event_name == 'merge_group'
+            && contains(fromJSON('["18613261", "331678173"]'), github.actor_id)
+          )
+        ) && 'orbit-studio' || 'xcode-27'
+      }}
+    timeout-minutes: 60
+    defaults: *vault-directory
+    steps:
+      - &checkout-vault
+        name: Check out Vault
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: vault
+          persist-credentials: false
+      - *checkout-design-kit
+      - *select-xcode
+
+      # Self-hosted disks persist, so keep build output and temporary files in
+      # folders this run deletes. Only the SSH socket tests use the short /tmp path:
+      # one below RUNNER_TEMP can exceed the 104-byte socket path limit.
+      - &isolate-build
+        name: Isolate self-hosted build output
+        if: runner.environment != 'github-hosted'
+        run: |
+          build=$(mktemp -d "$RUNNER_TEMP/vault-ci-$GITHUB_RUN_ID.XXXXXX")
+          echo "VAULT_CI_BUILD_DIR=$build" >> "$GITHUB_ENV"
+          mkdir "$build/tmp"
+          echo "TMPDIR=$build/tmp" >> "$GITHUB_ENV"
+          sockets=$(mktemp -d /tmp/vault-ci.XXXXXX)
+          echo "VAULT_CI_SOCKET_DIR=$sockets" >> "$GITHUB_ENV"
+
+      - *fetch-sdk
+      - name: Run iOS tests
+        run: bash Scripts/test-ci.sh --ios
+
+      - &clean-build
+        name: Delete self-hosted build output
+        if: always() && runner.environment != 'github-hosted' && env.VAULT_CI_BUILD_DIR != ''
+        run: |
+          for simulator in "$VAULT_CI_BUILD_DIR"/.build-ci/run.*/simulator; do
+            [[ -f "$simulator" ]] || continue
+            # Usually already deleted by test-ci.sh.
+            xcrun simctl delete "$(cat "$simulator")" 2>/dev/null || true
+          done
+          rm -rf "$VAULT_CI_BUILD_DIR" "${VAULT_CI_SOCKET_DIR:-}"
+
+  ssh-agent:
+    name: "Vault: SSH agent tests"
+    runs-on: *apple-runner
+    timeout-minutes: 30
+    defaults: *vault-directory
+    steps:
+      - *checkout-vault
+      - *select-xcode
+      - *isolate-build
+      - *rust-cache
+      - name: Run SSH agent and forwarding tests
+        run: bash Scripts/test-ci.sh --ssh
+      - *clean-build
+
+  # Branch protection requires this exact name.
+  apple:
+    name: "Vault: Apple tests"
+    if: always()
+    needs: [apple-mac, apple-ios, ssh-agent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify Apple jobs
+        env:
+          MAC_RESULT: ${{ needs.apple-mac.result }}
+          IOS_RESULT: ${{ needs.apple-ios.result }}
+          SSH_RESULT: ${{ needs.ssh-agent.result }}
+        run: |
+          echo "apple-mac: $MAC_RESULT"
+          echo "apple-ios: $IOS_RESULT"
+          echo "ssh-agent: $SSH_RESULT"
+          if [[ "$MAC_RESULT" != success || "$IOS_RESULT" != success || "$SSH_RESULT" != success ]]; then
+            echo "::error::Apple tests failed (apple-mac=$MAC_RESULT, apple-ios=$IOS_RESULT, ssh-agent=$SSH_RESULT)"
+            exit 1
+          fi
 
   extensions:
     name: "Vault: extension tests"

@@ -2,7 +2,8 @@
 # Exercise the release download and CI guards offline, with a disposable SDK and Git history.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-work="$(mktemp -d)"
+# Without a template, macOS mktemp ignores TMPDIR.
+work="$(mktemp -d "${TMPDIR:-/tmp}/vault-sdk-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 fail() {
