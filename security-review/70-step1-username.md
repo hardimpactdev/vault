@@ -41,7 +41,12 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
     fields say nothing about this login.
   - The username field goes away, or a password or code field appears in its document. This
     counts after 50 ms, because a script can send the form and show step 2 in one go, and the
-    browser reports the navigation later. The step-2 picker waits for that.
+    browser reports the navigation later. The step-2 picker waits for that. A script can also
+    hide a form while it is busy and send it by GET after that. If the form is not a POST, a
+    field that only goes away counts when the page then asks for a password or code, when the
+    user goes on, or after the 10 seconds.
+  - None of this counts for a form without `method=post` that is aimed at a window without
+    navigation events.
 - That the page goes away proves nothing. The browser's own Reload and address bar send no
   `navigate` event, and a step through the history (`traverse`) ends the attempt. It is
   decided at `beforeunload`, so a page that then hides its form behind a spinner does not
@@ -71,6 +76,11 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
   origin of the login in session storage (permission `storage`), never the username, so
   this also works after Safari stopped it. That mark stays until Vault confirms that it
   forgot; until then neither a list nor a password is asked for in that tab.
+- A new login replaces the one before it even if its name or pick does not reach Vault.
+  Safari's worker marks the login as begun before it sends it, and as known only after Vault
+  confirmed it. If that fails, Vault has to forget everything it has for the tab before step 2
+  asks: the worker sends an empty username, which also ends a login that was complete and
+  waited for its code. The new name is not kept, so the list then shows every account.
 - A page can use a filled username at once and take the tab elsewhere. Both workers check the
   tab again after they stored the pick.
 - The message can arrive after the submission replaced the page. The workers then rely on the

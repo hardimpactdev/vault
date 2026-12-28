@@ -50,6 +50,9 @@ import WebKit
         let controller = WKWebExtensionController(configuration: .nonPersistent()), broker: SafariCredentialBroker
         var windows: [Window] = [], observations: [NSKeyValueObservation] = []
         var log: [(request: SafariFillRequest, response: SafariFillResponse)] = []
+        /// Fails the next typed name before the broker sees it: as an answer, or as no answer.
+        enum Failure { case answer, transport }
+        var failNextName: Failure?
         init(broker: SafariCredentialBroker) { self.broker = broker; super.init(); controller.delegate = self }
         func open() -> Tab {
             let configuration = WKWebViewConfiguration()
@@ -79,6 +82,14 @@ import WebKit
             // What SafariWebExtensionHandler does with the message.
             guard let data = try? JSONSerialization.data(withJSONObject: message), let request = try? JSONDecoder().decode(SafariFillRequest.self, from: data) else {
                 replyHandler(["status": "error"], nil); return
+            }
+            if let failure = failNextName, request.action == "remember-username", request.username?.isEmpty == false {
+                failNextName = nil
+                let response = SafariFillResponse(id: request.id, status: "error", message: "Public failure")
+                log.append((request, response))
+                if failure == .answer { replyHandler(try? JSONSerialization.jsonObject(with: JSONEncoder().encode(response)), nil) }
+                else { replyHandler(nil, CocoaError(.xpcConnectionInterrupted)) }
+                return
             }
             Task { @MainActor in
                 let response = await broker.handle(request)
@@ -197,6 +208,51 @@ import WebKit
         }
     }
 
+    /// Picks a row of the username picker. A press before the picker has settled is refused with
+    /// two lines of text above the rows, so every other press goes to where a row is then.
+    private func pickRow(_ browser: Browser, _ tab: Tab, after before: Int, delay: Int = 800) async throws {
+        try await visit(tab, Self.site + "/login", login())
+        tab.owner?.window.makeFirstResponder(tab.page)
+        _ = try await tab.page.evaluateJavaScript("document.querySelector('[name=email]').focus(); 0")
+        try await until("username list") { browser.log.dropFirst(before).contains { $0.request.action == "list" && $0.request.field == "username" } }
+        func picked() -> Bool { browser.log.dropFirst(before).contains { $0.request.action == "commit" && $0.request.stage == "username" && $0.response.status == "committed" } }
+        for attempt in 0..<8 where !picked() {
+            try await Task.sleep(for: .milliseconds(attempt == 0 ? delay : 800))
+            try press(NSPoint(x: 120, y: attempt.isMultiple(of: 2) ? 95 : 150), in: tab)
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        try await until("pick", picked)
+    }
+
+    /// A new login replaces the one before it, also when its name never reaches Vault.
+    func testAFailedReplacementNeverLeavesTheEarlierAccount() async throws {
+        let vault = isolatedVaultSession(); defer { vault.lock() }
+        let browser = try await browser(vault); defer { browser.close() }
+        let tab = browser.open(), moves = "document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => e.target.remove(), 100))"
+        for (index, failure) in [Browser.Failure.answer, .transport, nil].enumerated() { for picked in [false, true] {
+            let start = browser.log.count, name = "\(String(describing: failure)), \(picked ? "picked" : "typed")"
+            if picked { try await pickRow(browser, tab, after: start, delay: index == 0 ? 0 : 800) } else {
+                try await visit(tab, Self.site + "/first", login(moves))
+                try await type("public1", in: tab)
+                try await until("first name") { browser.log.dropFirst(start).contains { $0.request.username == "public1" && $0.response.status == "remembered" } }
+            }
+            let replaced = browser.log.count
+            browser.failNextName = failure
+            try await visit(tab, Self.site + "/second", login(moves))
+            try await type("public2", in: tab)
+            try await until("second name") { browser.log.dropFirst(replaced).contains { $0.request.username == "public2" && $0.response.status == (failure == nil ? "remembered" : "error") } }
+            let list = try await passwordList(browser, tab, path: "/then-\(index)-\(picked)")
+            XCTAssertEqual(list.narrowed, failure == nil, name)
+            XCTAssertEqual(Set(list.suggestions?.map(\.username) ?? []), failure == nil ? ["public2"] : ["public1", "public2", "public3"], name)
+            let after = browser.log.dropFirst(replaced)
+            XCTAssertFalse(after.contains { $0.request.action == "continue" && $0.response.status == "ok" }, name)
+            if failure != nil {
+                let forgot = try XCTUnwrap(after.firstIndex { $0.request.action == "remember-username" && $0.request.username == "" && $0.response.status == "forgotten" }, name)
+                XCTAssertLessThan(forgot, try XCTUnwrap(after.firstIndex { ["continue", "list"].contains($0.request.action) && $0.request.url.contains("/then-") }), name)
+            }
+        } }
+    }
+
     func testLeavingTheSiteEndsTypedAndPickedStep1InTheShippedExtension() async throws {
         let vault = isolatedVaultSession(); defer { vault.lock() }
         let browser = try await browser(vault); defer { browser.close() }
@@ -210,16 +266,7 @@ import WebKit
         for (index, away) in Self.away.enumerated() { for picked in [false, true] {
             let before = browser.log.count, ended = ends()
             if picked {
-                try await visit(tab, Self.site + "/login", login())
-                tab.owner?.window.makeFirstResponder(tab.page)
-                _ = try await tab.page.evaluateJavaScript("document.querySelector('[name=email]').focus(); 0")
-                try await until("username list") { browser.log.dropFirst(before).contains { $0.request.action == "list" && $0.request.field == "username" } }
-                // The first row, once the picker has settled. A press before that is refused.
-                for _ in 0..<12 where !browser.log.dropFirst(before).contains(where: { $0.request.action == "commit" }) {
-                    try await Task.sleep(for: .milliseconds(700))
-                    try press(NSPoint(x: 120, y: 20 + 36 + 6 + 28), in: tab)
-                }
-                try await until("pick") { browser.log.dropFirst(before).contains { $0.request.action == "commit" && $0.request.stage == "username" && $0.response.status == "committed" } }
+                try await pickRow(browser, tab, after: before)
             } else {
                 try await visit(tab, Self.site + "/login", login("document.querySelector('form').addEventListener('submit', e => e.preventDefault() || setTimeout(() => e.target.remove(), 100))"))
                 try await type("public1", in: tab)

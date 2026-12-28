@@ -464,6 +464,32 @@ final class SafariBrokerTests: XCTestCase {
             }
         } }
     }
+    /// The extension could not deliver the name of a new login. The empty name it sends then ends
+    /// everything before it, also a login that was already complete and only waits for its code.
+    @MainActor func testALoginWithoutItsNameEndsEveryEarlierOne() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        vault.items = stepLogins()
+        for stage in ["typed", "username", "password"] { for empty in [false, true] {
+            let broker = SafariCredentialBroker(vault: vault)
+            if stage == "typed" { _ = await remember(broker, "ben@example.com") } else {
+                var r = request()
+                let list = await broker.handle(r)
+                r.action = "select"; r.token = list.token; r.itemID = loginID(3)
+                let selected = await broker.handle(r)
+                r.action = "commit"; r.itemID = nil; r.token = try XCTUnwrap(selected.token); r.stage = stage
+                let committed = await broker.handle(r); XCTAssertEqual(committed.status, "committed")
+            }
+            let forgotten = await remember(broker, empty ? "" : nil); XCTAssertEqual(forgotten, "forgotten")
+            let list = await broker.handle(passwordList())
+            XCTAssertEqual(list.narrowed, false, stage); XCTAssertEqual(list.suggestions?.count, 4)
+            for mode in ["login", "code"] {
+                var r = request("continue"); r.mode = mode
+                let continued = await broker.handle(r)
+                // Leaving the site does not take the code of a login that is complete.
+                XCTAssertEqual(continued.status, stage == "password" && mode == "code" && !empty ? "ok" : "none", "\(stage), \(mode), \(empty)")
+            }
+        } }
+    }
     #if os(macOS)
     /// Vault is not running when the user submits step 1. The transport starts it, and the name
     /// is in the new broker's memory when the user unlocks from the password picker.

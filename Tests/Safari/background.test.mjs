@@ -462,7 +462,7 @@ test('leaving the origin ends step 1 in Vault, typed or picked, also after the b
     const f=fixture();try {
       const ends=()=>f.requests.filter(r=>r.action==='remember-username'&&!('username' in r));
       await start(f);const [mark]=Object.values(f.stored);
-      assert.deepEqual(Object.keys(mark),['tabId','document','url']);assert.equal(mark.url,'https://id.laravel.com/');
+      assert.deepEqual(Object.keys(mark),['tabId','document','url','state']);assert.equal(mark.url,'https://id.laravel.com/');
       assert.equal(JSON.stringify(f.stored).includes('ann'),false,'never for whom');
       if(stopped)f.restart();
       f.visit('https://id.laravel.com/password');f.visit('https://id.laravel.com/password',{change:{title:'Public'}});f.visit('https://other.example/',{id:8});
@@ -483,7 +483,7 @@ test('a login the tab left stays marked until Vault confirms that it forgot, and
       const ends=()=>f.requests.filter(r=>r.action==='remember-username'&&!('username' in r)).length;
       await f.send({action:'remember-step1-username',username:'ann@example.com'});
       let down=true;f.setNative(r=>{if(!down||r.action!=='remember-username')return null;if(failure==='transport')throw new Error('test transport failure');return {status:'error'};});
-      f.visit('https://laravel.com/docs');await tick();assert.equal(ends(),1);assert.equal(Object.values(f.stored)[0].left,true);
+      f.visit('https://laravel.com/docs');await tick();assert.equal(ends(),1);assert.equal(Object.values(f.stored)[0].state,'left');
       if(stopped)f.restart();
       f.visit('https://id.laravel.com/password');await tick();
       // Vault may still have the old account: neither a list nor a password for it.
@@ -502,7 +502,7 @@ test('a login the tab left stays marked until Vault confirms that it forgot, and
     f.setNative(r=>r.action==='remember-username'&&!('username' in r)?{status:'error'}:null);f.visit('https://id.laravel.com/login');
     await f.send({action:'remember-step1-username',username:'ann@example.com'});f.visit('https://laravel.com/docs');await tick();
     f.visit('https://id.laravel.com/login');await f.send({action:'remember-step1-username',username:'ben@example.com'});
-    assert.equal('left' in Object.values(f.stored)[0],false);const before=f.requests.length;f.visit('https://id.laravel.com/password');await tick();assert.equal(f.requests.length,before);
+    assert.equal(Object.values(f.stored)[0].state,'known');const before=f.requests.length;f.visit('https://id.laravel.com/password');await tick();assert.equal(f.requests.length,before);
   } finally {f.dispose()}
 });
 test('a pick whose page leaves the site around the commit is forgotten after it',async()=>{
@@ -516,4 +516,42 @@ test('a pick whose page leaves the site around the commit is forgotten after it'
       assert.ok(commit>=0&&forget>commit,when);assert.deepEqual(f.stored,{});
     } finally {f.dispose()}
   }
+});
+
+test('a login that Vault did not confirm ends the one before it, typed or picked, before anything is asked for',async()=>{
+  // Vault as far as this goes: one step 1 per tab, a pick or a typed name.
+  const vault=()=>{const state={now:null,down:false};return {state,answer(r){
+    if(r.action==='remember-username'){
+      if(state.down&&r.username){if(state.down==='transport')throw new Error('test transport failure');return {status:'error'};}
+      state.now=r.username||null;return {status:r.username?'remembered':'forgotten'};}
+    if(r.action==='commit'){if(state.down)return {status:'error'};state.now='pick';return {status:'committed'};}
+    if(r.action==='continue')return state.now==='pick'?{status:'ok',token:'receipt',itemID:'second',credential:{mode:r.mode,password:'public-password'}}:{status:'none'};
+    if(r.action==='list')return {status:'suggestions',token:'offer',narrowed:state.now!==null,totalCount:3,suggestions:[{id:'second',name:state.now??'all',username:'public'}]};
+    return null;}};};
+  const type=(f,username)=>f.send({action:'remember-step1-username',username});
+  const pick=async f=>{const {token}=await f.send({action:'open-inline',mode:'login',field:'username'}),port=f.connect(token);port.send({action:'load'});await tick();port.send({action:'select',itemID:'second'});await tick();};
+  const passwords=async f=>{const {token}=await f.send({action:'open-inline',mode:'login',field:'password'}),port=f.connect(token);port.send({action:'load'});await tick();return f.replies.at(-1);};
+  await Promise.all(['typed','picked'].flatMap(before=>['error','transport'].flatMap(down=>[false,true].map(async stopped=>{
+    const f=fixture(),v=vault(),name=`${before}, ${down}, stopped=${stopped}`;f.setNative(r=>v.answer(r));try {
+      if(before==='typed')await type(f,'ann@example.com');else await pick(f);
+      assert.equal(v.state.now,before==='typed'?'ann@example.com':'pick',name);assert.equal(Object.values(f.stored)[0].state,'known');
+      v.state.down=down;await type(f,'ben@example.com');
+      assert.equal(Object.values(f.stored)[0].state,'begun',name);assert.equal(/ann|ben/.test(JSON.stringify(f.stored)),false,'no name outside Vault');
+      if(stopped)f.restart();
+      f.setOutcome({filled:true,loginStage:'password'});assert.equal((await f.send({action:'automatic-login'})).filled,false,name);f.setOutcome(null);
+      const all=await passwords(f);assert.equal(all.status,'suggestions',name);assert.equal('narrowed' in all,false,name);assert.equal(all.suggestions[0].name,'all',name);
+      const forgot=f.requests.findIndex(r=>r.action==='remember-username'&&r.username==='');
+      assert.ok(forgot>=0&&forgot<f.requests.findIndex((r,i)=>i>forgot&&['continue','list'].includes(r.action)),name);
+      assert.deepEqual(f.stored,{});
+      // A replacement that arrives still narrows.
+      v.state.down=false;await type(f,'ann@example.com');await type(f,'ben@example.com');const next=await passwords(f);
+      assert.equal(next.narrowed,true,name);assert.equal(next.suggestions[0].name,'ben@example.com',name);
+    } finally {f.dispose()}
+  }))));
+  // While Vault cannot be reached at all, nothing is listed. A failed pick ends the login before it too.
+  const f=fixture(),v=vault();let away=false;f.setNative(r=>{if(away)throw new Error('test transport failure');return v.answer(r);});try {
+    await type(f,'ann@example.com');away=true;await type(f,'ben@example.com');assert.equal((await passwords(f)).status,'error');assert.equal(f.requests.some(r=>r.action==='list'),false);
+    away=false;assert.equal('narrowed' in await passwords(f),false);
+    await type(f,'ann@example.com');v.state.down='error';await pick(f);v.state.down=false;await tick();assert.equal('narrowed' in await passwords(f),false,'failed pick');
+  } finally {f.dispose()}
 });

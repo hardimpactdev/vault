@@ -161,8 +161,13 @@ import UniformTypeIdentifiers
         step1Users = step1Users.filter { now < $0.value.until }
         if r.action == "remember-username" {
             let username = (r.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            // No username: the tab closed or left the origin.
-            guard !username.isEmpty else { endStep1(r.scope); return reply("forgotten") }
+            // No username: the tab closed or left the origin. An empty one: another login began
+            // whose name did not arrive, so nothing of an earlier one may follow it.
+            guard !username.isEmpty else {
+                endStep1(r.scope)
+                if r.username != nil { recent.removeValue(forKey: r.scope) }
+                return reply("forgotten")
+            }
             step1Users[r.scope] = Step1User(origin: r.origin!, username: username, until: now.addingTimeInterval(300))
             // Whatever Vault filled in this tab before belongs to another attempt: neither its
             // password nor its verification code may follow the account the user typed.

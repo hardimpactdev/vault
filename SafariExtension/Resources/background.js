@@ -11,9 +11,11 @@ const refreshedDocuments = new Map();
 // Typed step-1 usernames and picks live in Vault's memory only. The mark says which page of a
 // tab began a login, never for whom, so that Vault can be told when the tab leaves that origin
 // or closes. Session storage is memory-only and outlives a stopped background page.
+// `state` is what Vault is known to have: "begun" until it confirms this login, because it can
+// still have the one before; "known" after that; "left" once the tab went elsewhere.
 const step1Mark = tabId => `vault-step1-page:${tabId}`;
-const setStep1Mark = ({tabId, document, url}) =>
-  api.storage.session.set({[step1Mark(tabId)]: {tabId, document, url: new URL(url).origin + "/"}});
+const setStep1Mark = ({tabId, document, url}, state) =>
+  api.storage.session.set({[step1Mark(tabId)]: {tabId, document, url: new URL(url).origin + "/", state}});
 // Per tab, changes to step 1 run in the order of their events, and step 2 waits for them.
 const step1Pending = new Map();
 function changeStep1(tabId, change) {
@@ -110,20 +112,24 @@ async function rememberStep1(message, sender) {
   const url = new URL(sender.url), current = new URL((await api.tabs.get(tabId)).url);
   if (url.protocol !== "https:" || url.origin !== current.origin || current.username || current.password) return;
   const source = {tabId, document: message.documentID, url: current.href};
-  await setStep1Mark(source);
-  await native(source, "remember-username", {username});
+  // The name goes to Vault only. If it does not arrive, step 2 lists every account.
+  await setStep1Mark(source, "begun");
+  const {status} = await native(source, "remember-username", {username});
+  if (status === "remembered") await setStep1Mark(source, "known");
 }
 // Null for an address that Safari hides because Vault has no access to that site.
 function originOf(url) { try { return new URL(url).origin; } catch { return null; } }
-// The tab closed, or shows another origin: that login is over, also if the user comes back.
-// The mark stays, as `left`, until Vault has confirmed that it forgot.
+// The tab closed, or shows another origin: that login is over, also if the user comes back. So
+// is the one before a login that Vault did not confirm. The mark stays until Vault has
+// confirmed that it forgot.
 async function leaveStep1(tabId, origin = null) {
   const key = step1Mark(tabId), mark = (await api.storage.session.get(key))[key];
-  if (!mark || (!mark.left && originOf(mark.url) === origin)) return;
-  if (!mark.left) await api.storage.session.set({[key]: {...mark, left: true}});
-  // Without a username, Vault forgets the step 1 it has for this tab. "locked" comes from the
+  if (!mark || (mark.state === "known" && originOf(mark.url) === origin)) return;
+  if (mark.state === "known") await setStep1Mark(mark, "left");
+  // Without a username, Vault forgets the step 1 it has for this tab. An empty one says that
+  // another login began, so the account of a finished one goes too. "locked" comes from the
   // extension's own transport: Vault is not running, so there is nothing to forget.
-  const {status} = await native(mark, "remember-username");
+  const {status} = await native(mark, "remember-username", mark.state === "begun" ? {username: ""} : {});
   if (!["forgotten", "locked"].includes(status)) throw new Error("Vault did not answer.");
   await api.storage.session.remove(key);
 }
@@ -139,8 +145,9 @@ async function step1Ready({tabId, url}) {
 async function commitStep1(source, commit) {
   let committed, failure = new Error("Filled. Continue manually; the account handoff expired.");
   await changeStep1(source.tabId, async () => {
-    await setStep1Mark(source);
+    await setStep1Mark(source, "begun");
     try { committed = await commit(); } catch (error) { failure = error; }
+    if (committed?.status === "committed") await setStep1Mark(source, "known");
     const current = await api.tabs.get(source.tabId).catch(() => null);
     await leaveStep1(source.tabId, originOf(current?.url));
   });
