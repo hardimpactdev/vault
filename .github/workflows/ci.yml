@@ -16,30 +16,10 @@ concurrency:
 jobs:
   apple-mac:
     name: "Vault: macOS tests"
-    # Trusted same-repository runs use the Mac Studio while ORBIT_STUDIO_CI_ENABLED
-    # is 'true'. Everything else, including every fork, uses a GitHub-hosted runner.
-    # User IDs: 18613261 is the maintainer, 331678173 is the Orbit GitHub App bot
-    # and 118344674 is github-merge-queue[bot].
-    runs-on: &apple-runner >-
-      ${{
-        vars.ORBIT_STUDIO_CI_ENABLED == 'true' && (
-          (
-            github.event_name == 'pull_request'
-            && github.event.pull_request.head.repo.full_name == github.repository
-            && (
-              contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
-              || contains(fromJSON('[18613261, 331678173]'), github.event.pull_request.user.id)
-            )
-          ) || (
-            github.event_name == 'push'
-            && github.ref == 'refs/heads/main'
-            && contains(fromJSON('["18613261", "118344674"]'), github.actor_id)
-          ) || (
-            github.event_name == 'merge_group'
-            && contains(fromJSON('["18613261", "331678173"]'), github.actor_id)
-          )
-        ) && 'orbit-studio' || 'xcode-27'
-      }}
+    # VaultMacTests runs inside Vault.app, which needs a logged-in session
+    # (com.apple.testmanagerd.control). orbit-studio runners are background services
+    # without one, so this job always uses a GitHub-hosted runner.
+    runs-on: xcode-27
     timeout-minutes: 150
     defaults: &vault-directory
       run:
@@ -78,23 +58,8 @@ jobs:
           echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$developer" xcodebuild -version
 
-      # Self-hosted disks persist, so keep build output and temporary files in
-      # folders this run deletes. Only the SSH socket tests use the short /tmp path:
-      # one below RUNNER_TEMP can exceed the 104-byte socket path limit.
-      - &isolate-build
-        name: Isolate self-hosted build output
-        if: runner.environment != 'github-hosted'
-        run: |
-          build=$(mktemp -d "$RUNNER_TEMP/vault-ci-$GITHUB_RUN_ID.XXXXXX")
-          echo "VAULT_CI_BUILD_DIR=$build" >> "$GITHUB_ENV"
-          mkdir "$build/tmp"
-          echo "TMPDIR=$build/tmp" >> "$GITHUB_ENV"
-          echo "VAULT_SDK_BUILD_DIR=$build/.sdk-build" >> "$GITHUB_ENV"
-          sockets=$(mktemp -d /tmp/vault-ci.XXXXXX)
-          echo "VAULT_CI_SOCKET_DIR=$sockets" >> "$GITHUB_ENV"
-
-      # Hosted only: this action prunes ~/.cargo when it saves, and other jobs on
-      # a self-hosted Mac share that folder.
+      # ssh-agent shares this step and can run self-hosted. Skip it there: the action
+      # prunes ~/.cargo when it saves, and other jobs on that Mac share the folder.
       - &rust-cache
         name: Cache Cargo dependencies
         if: runner.environment == 'github-hosted'
@@ -137,20 +102,32 @@ jobs:
           bash Scripts/build-bitwarden-sdk.sh
           git diff --exit-code -- Vendor/BitwardenSdk
 
-      - &clean-build
-        name: Delete self-hosted build output
-        if: always() && runner.environment != 'github-hosted' && env.VAULT_CI_BUILD_DIR != ''
-        run: |
-          for simulator in "$VAULT_CI_BUILD_DIR"/.build-ci/run.*/simulator; do
-            [[ -f "$simulator" ]] || continue
-            # Usually already deleted by test-ci.sh.
-            xcrun simctl delete "$(cat "$simulator")" 2>/dev/null || true
-          done
-          rm -rf "$VAULT_CI_BUILD_DIR" "${VAULT_CI_SOCKET_DIR:-}"
-
   apple-ios:
     name: "Vault: iOS tests"
-    runs-on: *apple-runner
+    # Trusted same-repository runs use the Mac Studio while ORBIT_STUDIO_CI_ENABLED
+    # is 'true'. Everything else, including every fork, uses a GitHub-hosted runner.
+    # User IDs: 18613261 is the maintainer, 331678173 is the Orbit GitHub App bot
+    # and 118344674 is github-merge-queue[bot].
+    runs-on: &apple-runner >-
+      ${{
+        vars.ORBIT_STUDIO_CI_ENABLED == 'true' && (
+          (
+            github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository
+            && (
+              contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
+              || contains(fromJSON('[18613261, 331678173]'), github.event.pull_request.user.id)
+            )
+          ) || (
+            github.event_name == 'push'
+            && github.ref == 'refs/heads/main'
+            && contains(fromJSON('["18613261", "118344674"]'), github.actor_id)
+          ) || (
+            github.event_name == 'merge_group'
+            && contains(fromJSON('["18613261", "331678173"]'), github.actor_id)
+          )
+        ) && 'orbit-studio' || 'xcode-27'
+      }}
     timeout-minutes: 60
     defaults: *vault-directory
     steps:
@@ -162,11 +139,35 @@ jobs:
           persist-credentials: false
       - *checkout-design-kit
       - *select-xcode
-      - *isolate-build
+
+      # Self-hosted disks persist, so keep build output and temporary files in
+      # folders this run deletes. Only the SSH socket tests use the short /tmp path:
+      # one below RUNNER_TEMP can exceed the 104-byte socket path limit.
+      - &isolate-build
+        name: Isolate self-hosted build output
+        if: runner.environment != 'github-hosted'
+        run: |
+          build=$(mktemp -d "$RUNNER_TEMP/vault-ci-$GITHUB_RUN_ID.XXXXXX")
+          echo "VAULT_CI_BUILD_DIR=$build" >> "$GITHUB_ENV"
+          mkdir "$build/tmp"
+          echo "TMPDIR=$build/tmp" >> "$GITHUB_ENV"
+          sockets=$(mktemp -d /tmp/vault-ci.XXXXXX)
+          echo "VAULT_CI_SOCKET_DIR=$sockets" >> "$GITHUB_ENV"
+
       - *fetch-sdk
       - name: Run iOS tests
         run: bash Scripts/test-ci.sh --ios
-      - *clean-build
+
+      - &clean-build
+        name: Delete self-hosted build output
+        if: always() && runner.environment != 'github-hosted' && env.VAULT_CI_BUILD_DIR != ''
+        run: |
+          for simulator in "$VAULT_CI_BUILD_DIR"/.build-ci/run.*/simulator; do
+            [[ -f "$simulator" ]] || continue
+            # Usually already deleted by test-ci.sh.
+            xcrun simctl delete "$(cat "$simulator")" 2>/dev/null || true
+          done
+          rm -rf "$VAULT_CI_BUILD_DIR" "${VAULT_CI_SOCKET_DIR:-}"
 
   ssh-agent:
     name: "Vault: SSH agent tests"
