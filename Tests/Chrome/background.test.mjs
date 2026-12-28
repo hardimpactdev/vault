@@ -85,3 +85,10 @@ test("Chrome injects the shared modules on each target before the serialized ent
   assert.equal(event.blocked, true);
   assert.equal(input.value, "public-fixture");
 });
+
+test("a toolbar fill never carries the right to replace typed text", async () => {
+  reset(); clicked(tab); await pause();
+  const fill = scripts.find(script => script.args?.[0] === "login");
+  assert.equal(fill.args[3].automaticPassword, false);
+  assert.equal("replaceUsernameToken" in fill.args[3], false);
+});

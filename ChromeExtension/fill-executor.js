@@ -60,7 +60,7 @@ globalThis.__vaultFillExecutor = (() => {
             el = passwords[0]; assignments[i] = [el, value];
           }
         }
-        if (el.value && el.value !== value) return {error: "The field already contains text. Clear it to choose another login."};
+        if (globalThis.__vaultFillPlan.keepsText(el, value, selection)) return {error: "The field already contains text. Clear it to choose another login."};
         // Revalidate after each event: framework handlers can replace fields/forms.
         if (!el.isConnected || !visible(el) || !globalThis.__vaultDetectFields().allInputs.includes(el) || location.href !== expectedURL ||
             !allowedAction(el)) {

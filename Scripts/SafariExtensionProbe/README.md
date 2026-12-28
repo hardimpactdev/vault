@@ -28,8 +28,8 @@ only the copied /tmp background.js, never packaged production resources.
 Use `build.sh suggestions` for six public dummy accounts after tapping Unlock
 Vault. Use `build.sh suggestions-no-page-resize` to discard page-message resize
 notifications while retaining the authenticated extension-port route. The picker
-must still grow to 292 CSS pixels (if space allows), showing five complete rows
-with the sixth scrollable. No biometric prompt or credential fill is performed.
+must still grow until all six rows are complete (if space allows), without a scroll
+hint. No biometric prompt or credential fill is performed.
 To reproduce the old failure, disable the connected resize block in the copied
 /tmp picker.js as well: the same populated list stays at 60 pixels. This is a
 fault-injection model of lost sizing messages, not proof of the exact reason Safari

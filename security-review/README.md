@@ -83,6 +83,7 @@ updated rows.
 | [66](66-conn-login-icons.md) | Site icons in Conn's `list-login` reply: bounded PNG, exact-site matches only, cache-first with a 1.2 s wait, no server address to Conn |
 | [67](67-ssh-grace.md) | SSH grace: one approval lets a verified client use one key for 60 s, forwarded signatures wait 5 s for a Cancel. Supersedes the per-signature approval in 44 and 56 |
 | [68](68-inline-login-search.md) | Inline search across every exact-host login in Chrome and Safari: `query`, `totalCount`, Chrome `filter` frames, one-frame row budget |
+| [69](69-live-picker-filter.md) | Live filter while typing, viewport-sized picker, and replacement of typed text only in the username field an inline pick was made for. Changes the settle rule in 58 |
 
 ## Second pass
 

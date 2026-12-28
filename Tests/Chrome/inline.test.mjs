@@ -6,7 +6,7 @@ globalThis.crypto ??= (await import("node:crypto")).webcrypto;
 const origin = "chrome-extension://test";
 const tab = {id: 7, active: true, url: "https://example.com/login"};
 let inlineVisible = true;
-let active = true, currentURL = tab.url, currentDocument = "document-one", fillResults = [], nativePorts = [];
+let active = true, currentURL = tab.url, currentDocument = "document-one", fillResults = [], nativePorts = [], fillOutcome = {filled: true};
 function port(name = "", sender) {
   return {name, sender, onMessage: event(), onDisconnect: event(), messages: [], disconnected: false,
     postMessage(message) {this.messages.push(message);},
@@ -26,7 +26,7 @@ globalThis.chrome = {
     if (options.func.name !== "pageFields") return [{documentId: currentDocument, result: currentURL === options.args[0]}];
     const operation = options.args[0];
     if (operation.startsWith("inspect")) return [{documentId: currentDocument, result: {mode: operation.includes("code") ? "code" : "login"}}];
-    fillResults.push(options); return [{documentId: currentDocument, result: {filled: true}}];
+    fillResults.push(options); return [{documentId: currentDocument, result: fillOutcome}];
   }}
 };
 await import("../../ChromeExtension/background.js");
@@ -53,7 +53,7 @@ async function suggestions(value) {
 }
 function reset() {
   chrome.tabs.onRemoved.emit(7); inlineVisible = true; active = true; currentURL = tab.url; currentDocument = "document-one";
-  fillResults = []; nativePorts = [];
+  fillResults = []; nativePorts = []; fillOutcome = {filled: true};
 }
 test("content requests reject subframes, missing document identity and wrong origins", async () => {
   reset();
@@ -277,4 +277,150 @@ test("card pickers list cards without a login hint and fill only the picked card
   native.onMessage.emit({id: request.id, status: "ok", itemID: account.id, credential}); await pause();
   assert.equal(fillResults.length, 1);
   assert.equal(fillResults[0].args[0], "card"); assert.deepEqual(fillResults[0].args[2], credential);
+});
+
+const second = {...account, id: "00000000-0000-0000-0000-000000000002", name: "Second fixture"};
+async function usernamePicker(query = "", field = "username") {
+  reset();
+  const {token} = await message({action: "open-inline", mode: "login", field, query}); assert.ok(token);
+  const value = port(`vault-inline:${token}`, {tab, frameId: 4, documentId: "picker-document", origin, url: `${origin}/picker.html#${token}`});
+  chrome.runtime.onConnect.emit(value); value.onMessage.emit({action: "load"}); await pause();
+  const native = nativePorts.at(-1), request = native.messages[0];
+  const reply = (suggestions, totalCount = suggestions.length) => native.onMessage.emit({id: request.id, status: "suggestions", suggestions, totalCount});
+  return {value, token, native, request, reply, select: itemID => value.onMessage.emit({action: "select", itemID}),
+    invalidate: (from, edit) => message({action: "invalidate-inline", token, edit}, from), filter: (query, from, edit) => message({action: "filter-inline", token, query, edit}, from),
+    filters: () => native.messages.filter(m => m.mode === "filter").map(m => m.query), lists: () => value.messages.filter(m => m.status === "suggestions"),
+    selects: () => native.messages.filter(m => m.mode === "select").map(m => m.selectedItemID)};
+}
+test("a username picker opens with the typed text and refines on the same native request", async () => {
+  const p = await usernamePicker("  pub ");
+  assert.equal(p.request.mode, "list-login"); assert.equal(p.request.query, "pub");
+  p.reply([account, second], 55); await pause();
+  assert.equal(p.lists()[0].totalCount, 55); assert.equal(p.lists()[0].filterUpdate, undefined);
+  await p.filter("second");
+  assert.deepEqual(p.native.messages[1], {version: 1, id: p.request.id, url: tab.url, mode: "filter", choose: true, query: "second"});
+  p.reply([second]); await pause();
+  assert.equal(p.lists()[1].filterUpdate, true); assert.equal(p.lists()[1].totalCount, 1);
+  p.select(account.id); await pause(); assert.deepEqual(p.selects(), [], "no longer offered");
+  await p.filter("none"); p.reply([]); await pause(); assert.deepEqual(p.lists()[2].suggestions, []);
+  await p.filter(""); assert.equal(p.filters().at(-1), ""); p.reply([account, second]); await pause();
+  p.select(account.id); await pause(); assert.deepEqual(p.selects(), [account.id]);
+  assert.equal(nativePorts.length, 1); p.value.disconnect();
+});
+test("typing invalidates the offer before any filter is sent and stops a pick that is still checked", async () => {
+  const p = await usernamePicker(); p.reply([account]); await pause();
+  await p.invalidate(); assert.equal(p.value.messages.at(-1).status, "filtering");
+  p.select(account.id); await pause(); assert.deepEqual(p.selects(), []); assert.deepEqual(p.filters(), []);
+  await p.filter("pub"); p.reply([account]); await pause();
+  p.select(account.id); await p.invalidate(); await pause(); assert.deepEqual(p.selects(), []);
+  // The filter that follows restores a usable list.
+  await p.filter("publ"); p.reply([account]); await pause();
+  p.select(account.id); await pause(); assert.deepEqual(p.selects(), [account.id]);
+  p.value.disconnect();
+});
+const delivered = request => ({id: request.id, status: "ok", itemID: account.id, credential: {mode: "login", username: "public", password: "fixture"}});
+// The edit comes at each point between dispatch and the write. Whatever the point, the pick
+// is dead, nothing is written, remembered or submitted, and the newest text can be picked for.
+for (const moment of ["before the reply", "during the page check", "during the fill"]) test(`an edit ${moment} withdraws a pick Vault already has`, async () => {
+  const p = await usernamePicker("pub"); p.reply([account]); await pause();
+  p.select(account.id); await pause(); assert.deepEqual(p.selects(), [account.id]);
+  const ok = () => p.native.onMessage.emit(delivered(p.request));
+  if (moment === "before the reply") {
+    await p.invalidate(undefined, 1); assert.equal(p.native.disconnected, true); assert.equal(p.value.messages.at(-1).status, "filtering"); ok();
+  } else if (moment === "during the page check") { ok(); await p.invalidate(undefined, 1); }
+  else { // The page saw the edit first; its message is still on the way.
+    fillOutcome = {superseded: true}; ok(); await pause();
+    assert.equal(fillResults.length, 1); assert.deepEqual([fillResults[0].args[3].replaceUsernameToken, fillResults[0].args[3].pickedEdit], [p.token, 0]);
+    fillResults = []; fillOutcome = {filled: true}; await p.invalidate(undefined, 1);
+  }
+  await pause(); assert.equal(fillResults.length, 0); assert.equal(p.value.disconnected, false);
+  assert.ok(!p.value.messages.some(m => m.status === "error"));
+  p.select(account.id); await pause(); assert.equal(nativePorts.length, 1, "waits for the finished text");
+  await p.filter("publ", undefined, 1); await p.filter("publi", undefined, 2); await pause();
+  assert.equal(nativePorts.length, 2); const next = nativePorts[1], request = next.messages[0];
+  assert.deepEqual([request.mode, request.query, request.allowUnlock, request.recentItemID], ["list-login", "publi", false, null], "no unlock and no remembered account");
+  next.onMessage.emit({id: request.id, status: "suggestions", suggestions: [account]}); await pause();
+  if (moment === "before the reply") { ok(); await pause(); assert.equal(fillResults.length, 0); }
+  p.select(account.id); await pause(); assert.equal(next.messages.at(-1).mode, "select");
+  next.onMessage.emit(delivered(request)); await pause();
+  assert.equal(fillResults.length, 1); assert.equal(fillResults[0].args[3].pickedEdit, 2); assert.equal(p.value.disconnected, true); reset();
+});
+test("one filter is in flight, only the newest text follows, and superseded replies are never shown", async () => {
+  const p = await usernamePicker();
+  await p.filter("a"); await p.filter("ab"); assert.deepEqual(p.filters(), [], "the first list is still loading");
+  p.reply([account]); await pause(); assert.equal(p.lists().length, 0); assert.deepEqual(p.filters(), ["ab"]);
+  await p.filter("abc"); await p.invalidate(); await p.filter("abcd"); assert.deepEqual(p.filters(), ["ab"]);
+  p.reply([account]); await pause(); assert.equal(p.lists().length, 0); assert.deepEqual(p.filters(), ["ab", "abcd"]);
+  p.select(account.id); await pause(); assert.deepEqual(p.selects(), []);
+  p.reply([second]); await pause(); assert.deepEqual(p.lists().map(m => m.suggestions[0].id), [second.id]);
+  // A reply that arrives while the user is still typing waits for that text.
+  await p.filter("x"); await p.invalidate(); p.reply([account]); await pause();
+  assert.equal(p.lists().length, 1); assert.deepEqual(p.filters(), ["ab", "abcd", "x"]);
+  await p.filter("xy"); assert.equal(p.filters().at(-1), "xy");
+  // Typing between the reply and the page check withdraws it as well.
+  p.reply([account]); await p.invalidate(); await pause(); assert.equal(p.lists().length, 1);
+  p.value.disconnect();
+});
+test("icons of a replaced list, and replies after dismissal or a field change, are discarded", async () => {
+  const p = await usernamePicker(); p.reply([account]); await pause();
+  const icon = () => p.native.onMessage.emit({id: p.request.id, status: "icon", iconItemID: account.id, iconData: "aWNvbg=="});
+  const icons = () => p.value.messages.filter(m => m.status === "icon").length;
+  icon(); await pause(); assert.equal(icons(), 1);
+  await p.invalidate(); icon(); await pause(); assert.equal(icons(), 1);
+  await p.filter("pub"); icon(); p.reply([account]); icon(); await pause(); assert.equal(icons(), 2, "only the icon after the new list");
+  icon(); await p.invalidate(); await pause(); assert.equal(icons(), 2);
+  // A slow page check must not carry an old icon over to the new list.
+  await p.filter("publi"); const get = chrome.tabs.get; let release;
+  chrome.tabs.get = async id => { chrome.tabs.get = get; await new Promise(resolve => { release = resolve; }); return get(id); };
+  icon(); chrome.tabs.get = get; p.reply([account]); await pause(); release?.(); await pause(); assert.equal(icons(), 2);
+  await p.filter("publ");
+  const next = await message({action: "open-inline", mode: "login", field: "password"}); assert.ok(next.token);
+  assert.equal(p.native.disconnected, true); const count = p.value.messages.length;
+  p.reply([account]); icon(); await p.filter("late"); await pause();
+  assert.equal(p.value.messages.length, count); assert.equal(p.filters().length, 3);
+  await message({action: "close-inline", token: next.token});
+});
+test("only the exact document of a username picker can filter it, and long text is cut to the native limit", async () => {
+  const p = await usernamePicker(); p.reply([account]); await pause(); const count = p.value.messages.length;
+  for (const altered of [{frameId: 3}, {documentId: "other"}, {tab: {id: 8}}, {origin: "https://attacker.invalid"}]) {
+    await p.invalidate({...sender(), ...altered}); await p.filter("stolen", {...sender(), ...altered});
+  }
+  assert.equal(p.value.messages.length, count); assert.deepEqual(p.filters(), []);
+  await p.filter("é".repeat(200)); assert.equal(p.filters()[0], "é".repeat(128)); p.reply([]); await pause();
+  await p.filter({text: "x"}); assert.equal(p.filters()[1], ""); p.value.disconnect();
+  const q = await usernamePicker("public-secret", "password"); assert.equal("query" in q.request, false);
+  q.reply([account]); await pause(); await q.filter("public-secret"); assert.deepEqual(q.filters(), []); q.value.disconnect();
+});
+test("a retry lists the newest text, and a filter without a reply reconnects", async () => {
+  const p = await usernamePicker(); p.reply([account]); await pause();
+  await p.filter("pub"); p.native.disconnect(); await p.filter("publ");
+  p.value.onMessage.emit({action: "load"}); await pause();
+  const next = nativePorts.at(-1); assert.notEqual(next, p.native);
+  assert.equal(next.messages[0].mode, "list-login"); assert.equal(next.messages[0].query, "publ"); assert.equal(next.messages[0].allowUnlock, false);
+  next.onMessage.emit({id: next.messages[0].id, status: "suggestions", suggestions: [account]}); await pause();
+  assert.equal(p.lists().at(-1).filterUpdate, undefined, "a new list settles in full");
+  p.value.disconnect();
+});
+test("only a pick in a username picker may replace typed text", async () => {
+  for (const [mode, field] of [["login", "username"], ["login", "password"], ["login", undefined], ["code", "username"], ["card", "username"]]) {
+    reset(); const {token} = await message({action: "open-inline", mode, field});
+    const value = port(`vault-inline:${token}`, {tab, frameId: 4, documentId: "picker-document", origin, url: `${origin}/picker.html#${token}`});
+    chrome.runtime.onConnect.emit(value); const {native, request} = await suggestions(value);
+    value.onMessage.emit({action: "select", itemID: account.id}); await pause();
+    native.onMessage.emit({id: request.id, status: "ok", itemID: account.id, credential: {mode, username: "public", password: "fixture"}}); await pause();
+    const options = fillResults[0].args[3];
+    assert.equal(options.replaceUsernameToken, mode === "login" && field === "username" ? token : undefined, `${mode} ${field}`);
+    assert.equal(options.automaticPassword, false);
+  }
+  reset(); chrome.action.onClicked.emit({...tab}); await pause();
+  const native = nativePorts[0];
+  native.onMessage.emit({id: native.messages[0].id, status: "ok", itemID: account.id, credential: {mode: "login", password: "fixture"}}); await pause();
+  assert.equal("replaceUsernameToken" in fillResults[0].args[3], false, "toolbar"); reset();
+});
+test("the worker passes the full list height on and ignores numbers that are not heights", async () => {
+  const p = await usernamePicker(), sent = [], original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => { if (msg.action === "resize-inline") sent.push(msg.height); return original(id, msg); };
+  try { for (const height of [900, -5, NaN, Infinity, "80", undefined]) p.value.onMessage.emit({action: "resize", height}); }
+  finally { chrome.tabs.sendMessage = original; }
+  assert.deepEqual(sent, [900, 40]); p.value.disconnect();
 });

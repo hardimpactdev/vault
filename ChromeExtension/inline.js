@@ -13,7 +13,13 @@
   let expectedBox;
   let automaticPending;
   let recoveryField, recoveryAttempts = 0, recoveryTimer;
-  let host, root, frame, fixedOrigin, anchor, token, sequence = 0, timer, focusTimer, pickerHeight = 60;
+  let host, root, frame, fixedOrigin, anchor, token, sequence = 0, timer, focusTimer, pickerHeight = 60, side = "below";
+  // The login list follows the text typed in its username field. `anchorRole` is what this
+  // picker is anchored to; only a username's text ever leaves this script.
+  let anchorRole = null, typedWhileOpening = false, filterTimer;
+  // Counts the user's edits of that field. A pick is made for one edit; see editedSince.
+  let edit = 0;
+  const filterDelay = 150;
   // A card field inside a payment provider's frame (security-review/64): the anchor is
   // that frame's element here, and frameInner the field's box inside it, measured by
   // the frame and relayed by the worker. Only geometry; never page data.
@@ -39,8 +45,9 @@
     }
   };
   function close(notify = true) {
-    sequence++; clearTimeout(focusTimer); clearTimeout(recoveryTimer);
-    pickerHeight = 60; savePanel = false; unlocking = false;
+    sequence++; clearTimeout(focusTimer); clearTimeout(recoveryTimer); clearTimeout(filterTimer);
+    pickerHeight = 60; side = "below"; savePanel = false; unlocking = false;
+    anchorRole = null; typedWhileOpening = false;
     expectedBox = null;
     host?.remove(); host = root = frame = fixedOrigin = anchor = frameInner = null;
     if (token && notify) send({action: "close-inline", token});
@@ -71,12 +78,15 @@
         (style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent");
       if (drawn) { box = rect; break; }
     }
-    let left = box.left, top = box.top;
+    // A painted wrapper can be shorter than the input it holds (an inline span). The picker
+    // has to stay clear of both.
+    let left = box.left, top = Math.min(box.top, own.top);
+    const height = Math.max(box.top + box.height, own.top + own.height) - top;
     for (let view = el.ownerDocument?.defaultView; view?.frameElement; view = view.frameElement.ownerDocument.defaultView) {
       const frameBox = view.frameElement.getBoundingClientRect();
       left += frameBox.left + view.frameElement.clientLeft; top += frameBox.top + view.frameElement.clientTop;
     }
-    return {...box, left, top, width: box.width, bottom: top + box.height};
+    return {left, top, width: box.width, height, bottom: top + height};
   }
   // The frame's content box (border and padding off) plus the field's box inside it.
   // A transformed frame scales its content; page zoom does not change CSS pixels.
@@ -92,10 +102,19 @@
     if (!savePanel && (!anchor.isConnected || !visible(anchor))) return close();
     const viewport = geometry();
     const box = savePanel ? {left: viewport.x + viewport.width - 428, top: viewport.y + 12, bottom: viewport.y + 12, width: 360} : fieldBox(anchor);
-    const {x, y, dx, dy, width: visibleWidth, height: visibleHeight} = geometry();
+    const {x, y, dx, dy, width: visibleWidth, height: visibleHeight} = viewport;
     const width = Math.min(Math.max(280, box.width), 420, visibleWidth - 16);
-    const height = Math.min(pickerHeight, Math.max(40, visibleHeight - 16));
-    const top = box.bottom + height + 8 <= y + visibleHeight ? box.bottom + 6 : Math.max(y + 8, Math.min(box.top - height - 6, y + visibleHeight - height - 8));
+    // The visible space on each side of the field. The picker takes what its rows need of
+    // one side and never covers the field. It stays on its side while the rows fit there,
+    // so a list that shrinks while the user types does not jump across the field.
+    const start = Math.max(y + 8, box.bottom + 6), end = Math.min(y + visibleHeight - 8, box.top - 6);
+    const space = {below: Math.max(0, y + visibleHeight - 8 - start), above: Math.max(0, end - y - 8)};
+    if (space[side] < pickerHeight) {
+      const other = side === "below" ? "above" : "below";
+      if (space[other] >= pickerHeight || space[other] > space[side]) side = other;
+    }
+    const height = Math.min(pickerHeight, space[side]);
+    const top = side === "below" ? start : end - height;
     const left = Math.max(x + 8, Math.min(box.left, x + visibleWidth - width - 8));
     expectedBox = {left: left - dx, top: top - dy, width, height};
     for (const [key, value] of Object.entries(expectedBox)) {
@@ -114,7 +133,9 @@
     close();
     const current = ++sequence;
     anchor = el;
-    const reply = saveToken ? {token: saveToken} : await send({action: "open-inline", mode, ...(feedback ? {feedback} : {})});
+    if (mode === "login") anchorRole = classify(el) === "username" ? "username" : "password";
+    const reply = saveToken ? {token: saveToken} : await send({action: "open-inline", mode, ...(anchorRole ? {field: anchorRole} : {}),
+      ...(anchorRole === "username" ? {query: el.value, edit} : {}), ...(feedback ? {feedback} : {})});
     if (current !== sequence || !reply?.token || (!saveToken && !el.isConnected)) {
       if (reply?.token) send({action: "close-inline", token: reply.token});
       if (current === sequence) anchor = null;
@@ -122,6 +143,24 @@
     }
     anchor = el; token = reply.token; savePanel = Boolean(saveToken);
     mount(mode);
+    if (typedWhileOpening) followText();
+  }
+  // The rows on screen belong to the old text. Withdraw them now, before the pause that
+  // spares the native host a request per key, so a click in between cannot pick one.
+  function followText() {
+    send({action: "invalidate-inline", token, edit});
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => {
+      // The page can turn the field into a password or card field at any time.
+      if (!anchor?.isConnected || classify(anchor) !== "username") return close();
+      send({action: "filter-inline", token, edit, query: anchor.value});
+    }, filterDelay);
+  }
+  function onInput(event) {
+    if (!event.isTrusted || anchorRole !== "username" || event.composedPath()[0] !== anchor) return;
+    edit++;
+    if (classify(anchor) !== "username") return close();
+    if (token) followText(); else typedWhileOpening = true;
   }
   function mount(mode) {
     frame = document.createElement("iframe");
@@ -242,7 +281,7 @@
     // Rows and lock state resize through the extension worker only. The
     // disconnect notice carries the height of its fixed text.
     if (message?.action === "vault-picker-disconnected" && Number.isFinite(message.height)) {
-      pickerHeight = Math.min(292, Math.max(40, message.height)); position();
+      pickerHeight = Math.max(40, message.height); position();
     }
     if (!["vault-picker-disconnected", "vault-picker-retry"].includes(message?.action) || !intact()) return;
     if (focusedInput() !== anchor && focusedInput() !== host) return;
@@ -334,7 +373,7 @@
       show(field, message.message);
     }
     if (message?.action === "resize-inline" && message.token === token && Number.isFinite(message.height)) {
-      pickerHeight = Math.min(292, Math.max(40, message.height)); position();
+      pickerHeight = Math.max(40, message.height); position();
     }
     if (message?.action === "dismiss-inline" && message.token === token) {
       if (message.generated) generatedField = anchor;
@@ -345,6 +384,7 @@
   document.addEventListener("focusout", onFocusOut, true);
   document.addEventListener("pointerdown", onPointer, true);
   document.addEventListener("keydown", onKey, true);
+  document.addEventListener("input", onInput, true);
   addEventListener("scroll", position, true); addEventListener("resize", position);
   globalThis.visualViewport?.addEventListener("resize", position);
   globalThis.visualViewport?.addEventListener("scroll", position);
@@ -383,6 +423,7 @@
         scope.addEventListener("focusout", onFocusOut, true);
         scope.addEventListener("pointerdown", onPointer, true);
         scope.addEventListener("keydown", onKey, true);
+        scope.addEventListener("input", onInput, true);
       }
     }
     const field = fields.codeTargets.find(el => !el.value) ?? fields.passwords.find(el => !el.value);
@@ -413,12 +454,14 @@
     for (const scope of observedRoots) if (scope !== document && scope.nodeType === 9) {
       scope.removeEventListener("focusin", onFocus, true); scope.removeEventListener("focusout", onFocusOut, true);
       scope.removeEventListener("pointerdown", onPointer, true); scope.removeEventListener("keydown", onKey, true);
+      scope.removeEventListener("input", onInput, true);
     }
     observedRoots.clear();
     document.removeEventListener("focusin", onFocus, true);
     document.removeEventListener("focusout", onFocusOut, true);
     document.removeEventListener("pointerdown", onPointer, true);
     document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("input", onInput, true);
     removeEventListener("scroll", position, true); removeEventListener("resize", position);
     globalThis.visualViewport?.removeEventListener("resize", position);
     globalThis.visualViewport?.removeEventListener("scroll", position);
@@ -428,7 +471,13 @@
   }
   // The frame element under the open card picker, for the top part of a frame fill.
   const frameAnchor = expected => (frameInner && token && expected === token && anchor?.isConnected ? anchor : null);
-  globalThis.__vaultInline = {version, dispose, inspectFocused, frameAnchor, isLive: () => {
+  // The login field under the open picker, for a pick made in that picker.
+  const loginAnchor = expected => (token && expected === token && !frameInner && anchor?.isConnected ? anchor : null);
+  // Whether a pick is obsolete: its picker is gone, or the user edited the field after the
+  // rows it was made from. The fill asks this in the same step that writes, so an edit whose
+  // message is still on its way to the worker counts too.
+  const editedSince = (expected, picked) => !token || expected !== token || picked !== edit;
+  globalThis.__vaultInline = {version, dispose, inspectFocused, frameAnchor, loginAnchor, editedSince, isLive: () => {
     try { return !disposed && Boolean(chrome.runtime.id); } catch { return false; }
   }};
   inspectFocused();

@@ -11,8 +11,10 @@ export function otpOverlayFixture() {
     get value(){return this.stored;}
   }
   const form={action:"https://example.com/mfa/verification",contains:el=>inputs.includes(el)};
-  const slots=Array.from({length:6},(_,i)=>new Input({form,ariaHidden:"true",box:{x:11+i*60,y:31,width:48,height:46}}));
-  const overlay=new Input({form,autocomplete:"one-time-code",maxLength:6,name:"code",tabIndex:0,box:{x:10,y:30,width:360,height:48},
+  // DOMRect has both names for its origin.
+  const at=(x,y,width,height)=>({x,y,left:x,top:y,width,height});
+  const slots=Array.from({length:6},(_,i)=>new Input({form,ariaHidden:"true",box:at(11+i*60,31,48,46)}));
+  const overlay=new Input({form,autocomplete:"one-time-code",maxLength:6,name:"code",tabIndex:0,box:at(10,30,360,48),
     style:{display:"block",visibility:"visible",opacity:"0",pointerEvents:"auto"}});
   const inputs=[...slots,overlay];
   const parent={querySelectorAll:()=>inputs,getBoundingClientRect:()=>({left:0,top:0,right:1000,bottom:800,width:1000,height:800}),style:{borderLeftWidth:"0",boxShadow:"none",backgroundColor:"transparent"}};inputs.forEach(i=>i.parentElement=parent);

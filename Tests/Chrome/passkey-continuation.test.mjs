@@ -85,12 +85,12 @@ function mountPicker(port,now) {
   append(...nodes){this.children.push(...nodes);} replaceChildren(...nodes){this.children=nodes;}
   setAttribute(){} addEventListener(name,fn){this.events[name]=fn;} getBoundingClientRect(){return {height:60};}
  }
- const ids=Object.fromEntries(['status','unlock','entries','panel','retry'].map(id=>[id,new Element()]));
+ const ids=Object.fromEntries(['status','unlock','entries','panel','retry','more'].map(id=>[id,new Element()]));
  document.getElementById=id=>ids[id];document.createElement=()=>new Element();document.createElementNS=()=>new Element();
  document.querySelectorAll=()=>[];
  const incoming=event(),post=port.postMessage;
  port.postMessage=m=>{post.call(port,m);incoming.emit(m);};
- vm.runInNewContext(sources[3],{document,Date:{now},location:{hash:'#fixture'},parent:{postMessage(){}},ResizeObserver:class{observe(){}},addEventListener(){},
+ vm.runInNewContext(sources[3],{document,innerHeight:60,Date:{now},location:{hash:'#fixture'},parent:{postMessage(){}},ResizeObserver:class{observe(){}},addEventListener(){},
   chrome:{runtime:{connect:()=>({postMessage:m=>{if(!port.disconnected)port.onMessage.emit(m);},onMessage:incoming,onDisconnect:port.onDisconnect})}}});
  return ids;
 }

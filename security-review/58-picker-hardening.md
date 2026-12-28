@@ -1,6 +1,7 @@
 # 58 — Inline picker hardening (review V2, V3, V18 and four Low items)
 
-Changes the results of notes 02, 12 and 13 (see the end).
+Changes the results of notes 02, 12 and 13 (see the end). Note 69 changes the settle time for
+lists the user refines by typing.
 
 ## V2 — a page overlay could cover the picker and take a card in one click
 

@@ -5,8 +5,11 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
   const style = el => (el.ownerDocument?.defaultView ?? globalThis).getComputedStyle(el);
   const tokens = value => String(value ?? "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[_-]/g, " ");
   const unrelatedCode = text => /\b(date|day|month|year|birth|phone|telephone|country|area|zip|postal|postcode|coupon|promo|search)\b/.test(text);
+  // The page's own statement that a field takes a one-time code. Browsers can drop a token
+  // list they consider invalid from the property, so read the attribute as well.
+  const explicitCode = el => `${el.autocomplete ?? ""} ${attr(el, "autocomplete") ?? ""}`.toLowerCase().split(/\s+/).includes("one-time-code");
   function otpOverlay(el) {
-    if (!String(el.autocomplete ?? "").toLowerCase().split(/\s+/).includes("one-time-code")) return false;
+    if (!explicitCode(el)) return false;
     if (!["text", "tel", "number"].includes(el.type) || el.maxLength < 6 || el.maxLength > 8 || el.tabIndex < 0 ||
         attr(el, "aria-hidden") === "true" || style(el).pointerEvents === "none") return false;
     const box = el.getBoundingClientRect(), doc = el.ownerDocument ?? document;
@@ -69,7 +72,7 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
   }
   function autocompleteScore(el, score) {
     const values = String(el.autocomplete ?? "").toLowerCase().split(/\s+/);
-    if (values.includes("one-time-code")) score.code += 20;
+    if (explicitCode(el)) score.code += 20;
     if (values.includes("current-password")) score.password += 20;
     if (values.includes("new-password")) score.newPassword += 25;
     if (values.some(value => ["username", "email"].includes(value))) score.username += 20;
@@ -175,6 +178,9 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     if (/\b(otp|totp|2fa|mfa)\b/.test(tokens(attr(el, "class")))) score.code += 7;
     textScore(labelText(el), score, 6); shapeScore(el, score);
     if (score.newPassword >= 8) return "new-password";
+    // Names and labels are hints ("user[phone_code]"). They never turn a declared code into
+    // a username, whose text is searched for and may be replaced.
+    if (explicitCode(el)) return "code";
     if (el.type === "password") return score.code >= 20 ? "code" : "password";
     if (score.password >= 20 && score.password > score.code) return "password";
     return score.code >= 6 && score.code > score.username ? "code" : score.username >= 6 ? "username" : splitCodeGroup(el) ? "code" : null;
@@ -718,6 +724,11 @@ globalThis.__vaultFillPlan = (() => {
     return {...selection, detection};
   }
 
+  // Text the user typed stays, except in the username field an inline pick was made for.
+  function keepsText(el, value, {replaceTarget, detection}) {
+    return Boolean(el.value) && el.value !== value && !(el === replaceTarget && detection.classify(el) === "username");
+  }
+
   function plan(selection, credential, options) {
     const {mode, targets, partial, detection} = selection;
     const {passwords, codeFields, allInputs, classify, cardRole} = detection;
@@ -739,13 +750,13 @@ globalThis.__vaultFillPlan = (() => {
     const assignments = targets.map((el, i) => [el, mode === "code"
       ? (targets.length === 1 ? credential.code : credential.code[i])
       : classify(el) === "password" ? credential.password : credential.username]).filter(([, value]) => typeof value === "string");
-    if (assignments.some(([el, value]) => el.value && el.value !== value)) return {error: "The field already contains text. Clear it to choose another login."};
+    if (assignments.some(([el, value]) => keepsText(el, value, selection))) return {error: "The field already contains text. Clear it to choose another login."};
     if (!assignments.length) return {error: "This login does not contain the value this form needs."};
     const splitCode = mode === "code" && targets.length > 1 ? credential.code : undefined;
     return {assignments, splitCode};
   }
 
-  return {inspect, plan};
+  return {inspect, plan, keepsText};
 })();
 
 // One short-lived submission permission per document. A redraw can be safe
@@ -947,7 +958,7 @@ globalThis.__vaultFillExecutor = (() => {
             el = passwords[0]; assignments[i] = [el, value];
           }
         }
-        if (el.value && el.value !== value) return {error: "The field already contains text. Clear it to choose another login."};
+        if (globalThis.__vaultFillPlan.keepsText(el, value, selection)) return {error: "The field already contains text. Clear it to choose another login."};
         // Revalidate after each event: framework handlers can replace fields/forms.
         if (!el.isConnected || !visible(el) || !globalThis.__vaultDetectFields().allInputs.includes(el) || location.href !== expectedURL ||
             !allowedAction(el)) {
@@ -994,6 +1005,8 @@ globalThis.__vaultPageFields = function pageFields(operation, expectedURL, crede
   if (location.href !== expectedURL || location.protocol !== "https:" || (inFrame ? window === window.top : window !== window.top)) {
     return {error: "The page changed. Click Vault again on the login page."};
   }
+  if (operation === "login" && options.replaceUsernameToken &&
+      globalThis.__vaultInline?.editedSince?.(options.replaceUsernameToken, options.pickedEdit)) return {superseded: true};
   const planner = globalThis.__vaultFillPlan;
   const selection = planner.inspect(operation, options);
   if (selection.error) return selection;
@@ -1003,6 +1016,10 @@ globalThis.__vaultPageFields = function pageFields(operation, expectedURL, crede
     const roles = targets.map(el => detection.cardRole(el)).filter(Boolean);
     return {mode, roles, ...(sectionFrames ? {frames: sectionFrames} : {})};
   }
+  // Only an explicit inline pick carries this token. It resolves to the field that very
+  // picker is anchored to; no other fill may replace text the user typed.
+  selection.replaceTarget = mode === "login" && !options.automaticPassword && options.replaceUsernameToken
+    ? globalThis.__vaultInline?.loginAnchor?.(options.replaceUsernameToken) ?? null : null;
   const plan = planner.plan(selection, credential, options);
   if (plan.error) return plan;
   const executor = globalThis.__vaultFillExecutor;

@@ -3,8 +3,11 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
   const style = el => (el.ownerDocument?.defaultView ?? globalThis).getComputedStyle(el);
   const tokens = value => String(value ?? "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[_-]/g, " ");
   const unrelatedCode = text => /\b(date|day|month|year|birth|phone|telephone|country|area|zip|postal|postcode|coupon|promo|search)\b/.test(text);
+  // The page's own statement that a field takes a one-time code. Browsers can drop a token
+  // list they consider invalid from the property, so read the attribute as well.
+  const explicitCode = el => `${el.autocomplete ?? ""} ${attr(el, "autocomplete") ?? ""}`.toLowerCase().split(/\s+/).includes("one-time-code");
   function otpOverlay(el) {
-    if (!String(el.autocomplete ?? "").toLowerCase().split(/\s+/).includes("one-time-code")) return false;
+    if (!explicitCode(el)) return false;
     if (!["text", "tel", "number"].includes(el.type) || el.maxLength < 6 || el.maxLength > 8 || el.tabIndex < 0 ||
         attr(el, "aria-hidden") === "true" || style(el).pointerEvents === "none") return false;
     const box = el.getBoundingClientRect(), doc = el.ownerDocument ?? document;
@@ -67,7 +70,7 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
   }
   function autocompleteScore(el, score) {
     const values = String(el.autocomplete ?? "").toLowerCase().split(/\s+/);
-    if (values.includes("one-time-code")) score.code += 20;
+    if (explicitCode(el)) score.code += 20;
     if (values.includes("current-password")) score.password += 20;
     if (values.includes("new-password")) score.newPassword += 25;
     if (values.some(value => ["username", "email"].includes(value))) score.username += 20;
@@ -173,6 +176,9 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     if (/\b(otp|totp|2fa|mfa)\b/.test(tokens(attr(el, "class")))) score.code += 7;
     textScore(labelText(el), score, 6); shapeScore(el, score);
     if (score.newPassword >= 8) return "new-password";
+    // Names and labels are hints ("user[phone_code]"). They never turn a declared code into
+    // a username, whose text is searched for and may be replaced.
+    if (explicitCode(el)) return "code";
     if (el.type === "password") return score.code >= 20 ? "code" : "password";
     if (score.password >= 20 && score.password > score.code) return "password";
     return score.code >= 6 && score.code > score.username ? "code" : score.username >= 6 ? "username" : splitCodeGroup(el) ? "code" : null;

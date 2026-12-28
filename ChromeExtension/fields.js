@@ -18,6 +18,8 @@ export function pageFields(operation, expectedURL, credential, options = {}) {
   if (location.href !== expectedURL || location.protocol !== "https:" || (inFrame ? window === window.top : window !== window.top)) {
     return {error: "The page changed. Click Vault again on the login page."};
   }
+  if (operation === "login" && options.replaceUsernameToken &&
+      globalThis.__vaultInline?.editedSince?.(options.replaceUsernameToken, options.pickedEdit)) return {superseded: true};
   const planner = globalThis.__vaultFillPlan;
   const selection = planner.inspect(operation, options);
   if (selection.error) return selection;
@@ -27,6 +29,10 @@ export function pageFields(operation, expectedURL, credential, options = {}) {
     const roles = targets.map(el => detection.cardRole(el)).filter(Boolean);
     return {mode, roles, ...(sectionFrames ? {frames: sectionFrames} : {})};
   }
+  // Only an explicit inline pick carries this token. It resolves to the field that very
+  // picker is anchored to; no other fill may replace text the user typed.
+  selection.replaceTarget = mode === "login" && !options.automaticPassword && options.replaceUsernameToken
+    ? globalThis.__vaultInline?.loginAnchor?.(options.replaceUsernameToken) ?? null : null;
   const plan = planner.plan(selection, credential, options);
   if (plan.error) return plan;
   const executor = globalThis.__vaultFillExecutor;

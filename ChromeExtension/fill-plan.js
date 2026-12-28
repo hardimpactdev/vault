@@ -43,6 +43,11 @@ globalThis.__vaultFillPlan = (() => {
     return {...selection, detection};
   }
 
+  // Text the user typed stays, except in the username field an inline pick was made for.
+  function keepsText(el, value, {replaceTarget, detection}) {
+    return Boolean(el.value) && el.value !== value && !(el === replaceTarget && detection.classify(el) === "username");
+  }
+
   function plan(selection, credential, options) {
     const {mode, targets, partial, detection} = selection;
     const {passwords, codeFields, allInputs, classify, cardRole} = detection;
@@ -64,11 +69,11 @@ globalThis.__vaultFillPlan = (() => {
     const assignments = targets.map((el, i) => [el, mode === "code"
       ? (targets.length === 1 ? credential.code : credential.code[i])
       : classify(el) === "password" ? credential.password : credential.username]).filter(([, value]) => typeof value === "string");
-    if (assignments.some(([el, value]) => el.value && el.value !== value)) return {error: "The field already contains text. Clear it to choose another login."};
+    if (assignments.some(([el, value]) => keepsText(el, value, selection))) return {error: "The field already contains text. Clear it to choose another login."};
     if (!assignments.length) return {error: "This login does not contain the value this form needs."};
     const splitCode = mode === "code" && targets.length > 1 ? credential.code : undefined;
     return {assignments, splitCode};
   }
 
-  return {inspect, plan};
+  return {inspect, plan, keepsText};
 })();
