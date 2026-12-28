@@ -485,6 +485,10 @@ The iPhone already replaces its bottom controls with a full-width search field.
 Set `SIMCTL_CHILD_VAULT_UI_SEARCH=GitHub` (or an empty string for focus only) with
 `ios-ui-snapshots.py` to capture that state on either simulator.
 
+For menu bar review, run `python3 Scripts/mac-ui-snapshots.py --menubar <Vault.app> <output-dir>`.
+It captures the flyout with recent SSH requests, without any and locked, and the icon at each
+fill, in light and dark (8 total). The demo adds nothing to the real menu bar.
+
 For fixed-header review, `python3 Scripts/mac-ui-snapshots.py --headers <Vault.app> <output-dir>`
 captures the scrolled Mac list and login, database, card and SSH editors in both appearances
 through ScreenCaptureKit. Login also has captures at rest and at the end of the form (14 total). It captures only this process's public fixture windows. iOS editor
@@ -1089,6 +1093,17 @@ and reconciles uncertain writes via a read-only sync before allowing completion.
 Chrome 0.16.4 waits for same-account OTP filling before opening choices, and
 uses the selected login on passive OTP requests. Picker text is 14px with a
 white keyboard focus border. If enabled, website icons stream through the native app.
+
+## macOS menu bar
+
+Vault's shield sits in the menu bar while the Mac app runs, dimmed while Vault is locked.
+Click it for **Lock** or **Unlock**, **Open** and the last three SSH requests, which are
+hidden while locked. Opening the flyout never activates Vault or raises its window; only
+**Open** and **Unlock** do. Neither the icon nor the flyout runs a timer.
+
+`VaultMenuBarController` has the hooks for an SSH grace period: `graceFraction` fills the
+shield, `highlightsButton` draws the icon pressed, `graceChip` and `focalBand` add views to
+the flyout, and `flyoutVisibilityChanged` and `flyoutDismissed` report it. Nothing sets them yet.
 
 ## macOS SSH agent (0.20.0)
 

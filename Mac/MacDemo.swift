@@ -172,6 +172,8 @@ enum MacDemo {
                 await captureManualLock(window: window, coordinator: coordinator)
             } else if VaultDemo.screen == "unlock" {
                 await captureUnlock(window: window, coordinator: coordinator)
+            } else if ProcessInfo.processInfo.environment["VAULT_UI_MENUBAR_SNAPSHOTS"] == "1" {
+                await captureMenuBar(coordinator: coordinator)
             } else if ProcessInfo.processInfo.environment["VAULT_UI_SSH_SNAPSHOTS"] == "1" {
                 await captureSSH(window: window, vault: vault, nav: nav)
             } else if ProcessInfo.processInfo.environment["VAULT_UI_SEARCH_SNAPSHOTS"] == "1" {
@@ -511,6 +513,45 @@ enum MacDemo {
                   let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { exit(1) }
             try emitSnapshot(data, name)
         } catch { print("Composite capture failed: \(error)"); exit(1) }
+    }
+
+    /// The production flyout panel on made-up requests, below a stand-in for the icon: the demo adds
+    /// nothing to the menu bar. Then the icon itself at each fill, at 1x and enlarged.
+    private static func captureMenuBar(coordinator: MacVaultCoordinator) async {
+        NSApp.setActivationPolicy(.regular)
+        guard let screen = NSScreen.main?.visibleFrame else { print("Missing screen"); exit(1) }
+        let button = NSRect(x: screen.midX, y: screen.maxY, width: VaultMenuBarController.itemWidth, height: 24)
+        // In memory only: the demo's history has no defaults behind it.
+        let history = AccessHistory(defaults: nil)
+        let controller = VaultMenuBarController(coordinator: coordinator, history: history, openDesktop: {})
+        func signer(_ id: String) -> AccessRequester.Signer { .init(teamID: "PUBLIC", signingIdentifier: id) }
+        for (tag, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            NSApp.appearance = NSAppearance(named: appearance)
+            for state in ["recent", "empty", "locked"] {
+                history.clear()
+                if state != "empty" {
+                    history.record(.ssh(nil), operation: .sshUnlock, outcome: .cancelled, date: .now.addingTimeInterval(-90_000))
+                    history.record(.ssh(signer("com.apple.dt.Xcode")), operation: .sshSign, outcome: .denied, date: .now.addingTimeInterval(-2_700))
+                    history.record(.ssh(signer("com.apple.Terminal")), operation: .sshSign, outcome: .allowed, date: .now.addingTimeInterval(-120))
+                }
+                coordinator.vault.isUnlocked = state != "locked"
+                controller.showFlyout(below: button, visibleFrame: screen)
+                await pause(0.8)
+                guard let panel = controller.panel else { print("Missing flyout"); exit(1) }
+                print("VAULT_MENUBAR|\(state)-\(tag)|\(panel.frame.size)|app-active=\(NSApp.isActive)")
+                await captureNative(panel, "menubar-\(state)-\(tag)")
+                controller.closeFlyout(.toggle)
+            }
+            let host = NSHostingView(rootView: MenuBarIconSheet())
+            let sheet = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+                                 backing: .buffered, defer: false)
+            sheet.isReleasedWhenClosed = false; sheet.contentView = host
+            sheet.center(); sheet.orderFrontRegardless()
+            await pause(0.5)
+            await captureNative(sheet, "menubar-icons-\(tag)")
+            sheet.close()
+        }
+        NSApp.terminate(nil)
     }
 
     private static func captureSSH(window: NSWindow, vault: VaultSession, nav: VaultNavigation) async {
@@ -1304,6 +1345,29 @@ private struct ConnBrowserStandIn: View {
             .padding(40).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(nsColor: .textBackgroundColor))
         }
+    }
+}
+#endif
+
+#if DEBUG
+/// The menu bar icon hollow, partly filled, full and dimmed.
+private struct MenuBarIconSheet: View {
+    private let states: [(String, Double?, Bool)] = [("Idle", nil, false), ("25%", 0.25, false), ("50%", 0.5, false),
+                                                     ("75%", 0.75, false), ("100%", 1, false), ("Locked", nil, true)]
+    var body: some View {
+        HStack(spacing: 20) {
+            ForEach(states, id: \.0) { name, fraction, locked in
+                let image = Image(nsImage: VaultMenuBarIcon.image(graceFraction: fraction)).renderingMode(.template)
+                VStack(spacing: 12) {
+                    image.frame(width: VaultMenuBarController.itemWidth, height: 24)
+                    image.resizable().frame(width: 80, height: 80)
+                    Text(name).font(.kitDetail).foregroundStyle(.secondary)
+                }
+                .opacity(locked ? 0.35 : 1)
+            }
+        }
+        .padding(20)
+        .background(Color.kitContent)
     }
 }
 #endif
