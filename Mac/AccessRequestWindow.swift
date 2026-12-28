@@ -85,7 +85,7 @@ import SwiftUI
 
 /// Consume Escape before the field editor/SwiftUI sees it. Each physical key press
 /// reaches the same panel action once, including with the secure field focused.
-private final class RequestWindow: NSPanel {
+final class RequestWindow: NSPanel {
     var ownsActivation = false {
         didSet {
             if ownsActivation != oldValue {

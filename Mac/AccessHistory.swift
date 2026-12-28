@@ -147,6 +147,11 @@ struct AccessEntry: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
+    /// The latest SSH signatures and unlocks, newest first, for the menu bar.
+    func recentSSH(limit: Int = 3) -> [AccessEntry] {
+        Array(entries.lazy.filter { $0.operation == .sshSign || $0.operation == .sshUnlock }.prefix(limit))
+    }
+
     func record(_ client: AccessClient, operation: AccessOperation, outcome: AccessOutcome, date: Date = .now) {
         Self.log.notice("\(operation.rawValue, privacy: .public): \(outcome.rawValue, privacy: .public)")
         entries.insert(AccessEntry(date: date, client: client, operation: operation, outcome: outcome), at: 0)
