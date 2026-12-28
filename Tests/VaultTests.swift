@@ -54,6 +54,28 @@ final class VaultTests: XCTestCase {
         window.isHidden = true
     }
 
+    /// Only the Mac remembers the last account. VaultCoreTests runs on macOS and cannot check this branch.
+    @MainActor func testCachedAccountIsNotRememberedInPreferences() async throws {
+        let name = "vault-account-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = EncryptedVault(version: 1, server: "https://offline.invalid", email: TEST_EMAIL,
+            kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
+            encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY,
+            sync: Data(#"{"profile":{"id":"00000000-0000-0000-0000-000000000001"},"ciphers":[]}"#.utf8), syncedAt: .now)
+        let vault = VaultSession(updatesAutoFillIndex: false, preferences: preferences, revokeSafariSession: {},
+            recovery: VaultWriteRecovery(directory: directory), loadCache: { cache }, persistCache: { _ in },
+            refreshToken: { nil }, localPreferences: nil)
+        let unlocked = await vault.unlockFixture()
+        XCTAssertTrue(unlocked, vault.error ?? "")
+        XCTAssertNil(preferences.string(forKey: "vault.server"))
+        XCTAssertNil(preferences.string(forKey: "vault.email"))
+        vault.lock()
+    }
+
     func testExactHostGroupPrecedesRelatedLastUsedAccount() {
         func item(_ id: String, _ url: String, _ match: UriMatchType? = nil) -> VaultItem {
             VaultItem(id: id, name: id, username: "public-user", password: "public-password", notes: nil,

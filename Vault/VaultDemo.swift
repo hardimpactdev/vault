@@ -1,5 +1,5 @@
-#if DEBUG
 import VaultCore
+#if DEBUG
 import Foundation
 import BitwardenSdk
 
