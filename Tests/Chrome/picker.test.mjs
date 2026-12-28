@@ -275,3 +275,11 @@ test("a row that stays in the list keeps its icon while the user types",()=>{
   p.receive(refine(logins(1,1)));assert.equal(p.ids.entries.children[0].children[0],icon);
   p.receive(list(logins(3)));assert.notEqual(p.ids.entries.children[1].children[0],icon);
 });
+
+test("the list that follows a withdrawn pick settles in full",()=>{
+  const p=picker();p.receive(list(logins(2)));p.wait(800);
+  p.ids.entries.children[0].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-0"]);
+  p.receive({status:"filtering"});p.receive(refine(logins(2)));p.wait(300);
+  p.ids.entries.children[1].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-0"]);
+  p.wait(300);p.ids.entries.children[1].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-0","public-1"]);
+});

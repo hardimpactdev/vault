@@ -6,7 +6,7 @@ globalThis.crypto ??= (await import("node:crypto")).webcrypto;
 const origin = "chrome-extension://test";
 const tab = {id: 7, active: true, url: "https://example.com/login"};
 let inlineVisible = true;
-let active = true, currentURL = tab.url, currentDocument = "document-one", fillResults = [], nativePorts = [];
+let active = true, currentURL = tab.url, currentDocument = "document-one", fillResults = [], nativePorts = [], fillOutcome = {filled: true};
 function port(name = "", sender) {
   return {name, sender, onMessage: event(), onDisconnect: event(), messages: [], disconnected: false,
     postMessage(message) {this.messages.push(message);},
@@ -26,7 +26,7 @@ globalThis.chrome = {
     if (options.func.name !== "pageFields") return [{documentId: currentDocument, result: currentURL === options.args[0]}];
     const operation = options.args[0];
     if (operation.startsWith("inspect")) return [{documentId: currentDocument, result: {mode: operation.includes("code") ? "code" : "login"}}];
-    fillResults.push(options); return [{documentId: currentDocument, result: {filled: true}}];
+    fillResults.push(options); return [{documentId: currentDocument, result: fillOutcome}];
   }}
 };
 await import("../../ChromeExtension/background.js");
@@ -53,7 +53,7 @@ async function suggestions(value) {
 }
 function reset() {
   chrome.tabs.onRemoved.emit(7); inlineVisible = true; active = true; currentURL = tab.url; currentDocument = "document-one";
-  fillResults = []; nativePorts = [];
+  fillResults = []; nativePorts = []; fillOutcome = {filled: true};
 }
 test("content requests reject subframes, missing document identity and wrong origins", async () => {
   reset();
@@ -288,7 +288,7 @@ async function usernamePicker(query = "", field = "username") {
   const native = nativePorts.at(-1), request = native.messages[0];
   const reply = (suggestions, totalCount = suggestions.length) => native.onMessage.emit({id: request.id, status: "suggestions", suggestions, totalCount});
   return {value, token, native, request, reply, select: itemID => value.onMessage.emit({action: "select", itemID}),
-    invalidate: from => message({action: "invalidate-inline", token}, from), filter: (query, from) => message({action: "filter-inline", token, query}, from),
+    invalidate: (from, edit) => message({action: "invalidate-inline", token, edit}, from), filter: (query, from, edit) => message({action: "filter-inline", token, query, edit}, from),
     filters: () => native.messages.filter(m => m.mode === "filter").map(m => m.query), lists: () => value.messages.filter(m => m.status === "suggestions"),
     selects: () => native.messages.filter(m => m.mode === "select").map(m => m.selectedItemID)};
 }
@@ -316,10 +316,34 @@ test("typing invalidates the offer before any filter is sent and stops a pick th
   // The filter that follows restores a usable list.
   await p.filter("publ"); p.reply([account]); await pause();
   p.select(account.id); await pause(); assert.deepEqual(p.selects(), [account.id]);
-  // Once Vault has the pick, later text does not disturb it.
-  await p.invalidate(); await p.filter("x"); assert.deepEqual(p.filters(), ["pub", "publ"]);
-  p.native.onMessage.emit({id: p.request.id, status: "ok", itemID: account.id, credential: {mode: "login", username: "public", password: "fixture"}}); await pause();
-  assert.equal(fillResults.length, 1);
+  p.value.disconnect();
+});
+const delivered = request => ({id: request.id, status: "ok", itemID: account.id, credential: {mode: "login", username: "public", password: "fixture"}});
+// The edit comes at each point between dispatch and the write. Whatever the point, the pick
+// is dead, nothing is written, remembered or submitted, and the newest text can be picked for.
+for (const moment of ["before the reply", "during the page check", "during the fill"]) test(`an edit ${moment} withdraws a pick Vault already has`, async () => {
+  const p = await usernamePicker("pub"); p.reply([account]); await pause();
+  p.select(account.id); await pause(); assert.deepEqual(p.selects(), [account.id]);
+  const ok = () => p.native.onMessage.emit(delivered(p.request));
+  if (moment === "before the reply") {
+    await p.invalidate(undefined, 1); assert.equal(p.native.disconnected, true); assert.equal(p.value.messages.at(-1).status, "filtering"); ok();
+  } else if (moment === "during the page check") { ok(); await p.invalidate(undefined, 1); }
+  else { // The page saw the edit first; its message is still on the way.
+    fillOutcome = {superseded: true}; ok(); await pause();
+    assert.equal(fillResults.length, 1); assert.deepEqual([fillResults[0].args[3].replaceUsernameToken, fillResults[0].args[3].pickedEdit], [p.token, 0]);
+    fillResults = []; fillOutcome = {filled: true}; await p.invalidate(undefined, 1);
+  }
+  await pause(); assert.equal(fillResults.length, 0); assert.equal(p.value.disconnected, false);
+  assert.ok(!p.value.messages.some(m => m.status === "error"));
+  p.select(account.id); await pause(); assert.equal(nativePorts.length, 1, "waits for the finished text");
+  await p.filter("publ", undefined, 1); await p.filter("publi", undefined, 2); await pause();
+  assert.equal(nativePorts.length, 2); const next = nativePorts[1], request = next.messages[0];
+  assert.deepEqual([request.mode, request.query, request.allowUnlock, request.recentItemID], ["list-login", "publi", false, null], "no unlock and no remembered account");
+  next.onMessage.emit({id: request.id, status: "suggestions", suggestions: [account]}); await pause();
+  if (moment === "before the reply") { ok(); await pause(); assert.equal(fillResults.length, 0); }
+  p.select(account.id); await pause(); assert.equal(next.messages.at(-1).mode, "select");
+  next.onMessage.emit(delivered(request)); await pause();
+  assert.equal(fillResults.length, 1); assert.equal(fillResults[0].args[3].pickedEdit, 2); assert.equal(p.value.disconnected, true); reset();
 });
 test("one filter is in flight, only the newest text follows, and superseded replies are never shown", async () => {
   const p = await usernamePicker();

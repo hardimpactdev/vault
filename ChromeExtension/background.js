@@ -164,12 +164,13 @@ async function fill(tab, forcedMode, choose = false, expectedDocumentID, continu
 
 // Fill, commit the account reference, then submit in a separate operation bound
 // to that same Chrome document. Navigation can never outrun the account hint.
-async function applyCredential(source, response, automaticPassword = false, replaceUsernameToken = null) {
+async function applyCredential(source, response, automaticPassword = false, replacement = null) {
   const submissionToken = crypto.randomUUID();
   const [result] = await fieldScript({target: {tabId: source.tabId, documentIds: [source.documentId]},
     func: pageFields, args: [source.mode, source.url, response.credential,
-      {submissionToken, automaticPassword, ...(replaceUsernameToken ? {replaceUsernameToken} : {})}]});
+      {submissionToken, automaticPassword, ...replacement}]});
   const outcome = result?.result;
+  if (outcome?.superseded) return {superseded: true};
   if (!outcome?.filled) throw new Error(outcome?.error || "The form changed. Choose a login again.");
   if (source.mode === "login") {
     const hint = {origin: new URL(source.url).origin, itemID: response.itemID, time: Date.now()};
@@ -371,7 +372,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const token = crypto.randomUUID();
     const field = message.mode !== "login" ? null : message.field === "username" ? "username" : "password";
     inlineSessions.set(token, {...source, token, mode: message.mode, field,
-      ...newQuery(field === "username" ? message.query : ""),
+      ...newQuery(field === "username" ? message.query : ""), edit: message.edit ?? 0,
       feedback: typeof message.feedback === "string" ? message.feedback.slice(0, 300) : null,
       timeout: setTimeout(() => destroyInline(token), 120000)});
     reply({token});
@@ -382,7 +383,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 // `revision` counts the user's edits; `queryRevision` is the edit `query` belongs to, which
 // lags while the user is still typing. `listRevision` is the edit of the last request.
 // `listing` is that request until its reply: one at a time, then only the newest text.
-// Rows can be offered only while all three revisions are equal.
+// Rows can be offered only while all three revisions are equal. `edit` is the content
+// script's own number for the text; a pick carries it back to the page.
 const maxQueryBytes = 256;
 function boundedQuery(value) {
   const text = typeof value === "string" ? value.trim() : "";
@@ -394,24 +396,47 @@ function boundedQuery(value) {
 }
 function newQuery(text) { return {query: boundedQuery(text), revision: 0, queryRevision: 0, listRevision: 0, listing: false}; }
 function followsUsername(session) { return session.mode === "login" && session.field === "username"; }
+// The right of a pick in a username picker to replace the text it was made for.
+function replacementFor(session, edit) {
+  return followsUsername(session) ? {replaceUsernameToken: session.token, pickedEdit: edit} : null;
+}
+function dropPick(session) {
+  if (!session.selected) return;
+  if (session.selectionSent) {
+    // Vault already has this pick. Ending the request is the only way to withdraw it; its
+    // reply then has no port to arrive on. The newest text needs a new list.
+    const port = session.native;
+    session.native = null; session.relist = true;
+    clearTimeout(session.nativeTimer);
+    port?.disconnect();
+  }
+  session.selected = session.selectionSent = false; session.selectedID = null;
+  setInteractive(session, false);
+}
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (!["invalidate-inline", "filter-inline"].includes(message?.action)) return;
   // Synchronous: a click handled after this message must find the old rows gone. The session
   // was opened by this exact document, and a changed document or address ends it.
   const session = inlineSessions.get(message.token);
   if (session && followsUsername(session) && sender.tab?.id === session.tabId && sender.frameId === 0 &&
-      sender.documentId === session.documentId && sender.origin === new URL(session.url).origin && !session.selectionSent) {
-    session.revision++; session.offered = null;
-    // A pick that is still being checked is obsolete too.
-    if (session.selected) { session.selected = false; session.selectedID = null; setInteractive(session, false); }
+      sender.documentId === session.documentId && sender.origin === new URL(session.url).origin) {
+    session.revision++; session.offered = null; session.edit = message.edit ?? 0;
+    dropPick(session);
     session.picker?.postMessage({status: "filtering"});
     if (message.action === "filter-inline") {
       session.query = boundedQuery(message.query); session.queryRevision = session.revision;
-      sendFilter(session);
+      if (session.relist && !session.native && !session.starting) relistInline(session); else sendFilter(session);
     }
   }
   reply({});
 });
+// Lists the newest text on a new native request, never with an unlock.
+async function relistInline(session) {
+  session.starting = true;
+  try { await startInline(session, false, false); }
+  catch (error) { reconnectInline(session, error); }
+  finally { session.starting = false; }
+}
 function sendFilter(session) {
   // A list that is still loading, or a reply on its way, sends the newest text afterwards.
   if (!session.native || session.listing || session.selected || session.queryRevision !== session.revision ||
@@ -559,6 +584,7 @@ async function checkSharedUnlock(session) {
 }
 async function startInline(session, allowUnlock = false, tryRecent = true) {
   if (busyNow()) throw new Error("Finish the current Vault request first.");
+  session.relist = false;
   clearTimeout(session.lockPoll);
   await verifyInline(session);
   closeInline(session.tabId, session.token, true);
@@ -593,7 +619,7 @@ async function startInline(session, allowUnlock = false, tryRecent = true) {
       if (response.status === "transport-error") {
         reconnectInline(session, new Error(response.message || "Vault browser listener is unavailable.")); return;
       }
-      const {revision} = session;
+      const {revision, edit} = session;
       if (response.status === "icon") {
         // An icon that belongs to a list the user has typed past.
         if (session.listing || session.listRevision !== revision) return;
@@ -622,7 +648,12 @@ async function startInline(session, allowUnlock = false, tryRecent = true) {
       if (response.status === "ok" || response.status === "locked" || session.automaticItemID) session.native = null;
       await liveDocument(session);
       if (inlineSessions.get(session.token) !== session || session.responseSequence !== responseSequence) return;
-      if (listed && session.revision !== revision) { setInteractive(session, false); return; }
+      // The user typed during that check. These rows, or this pick, are obsolete; the filter
+      // for the new text follows.
+      if (response.status !== "locked" && session.revision !== revision) {
+        if (listed) setInteractive(session, false);
+        return;
+      }
       if (response.status === "locked") {
         session.reconnectCount = 0;
         port.disconnect(); inlineLocked(session);
@@ -644,7 +675,8 @@ async function startInline(session, allowUnlock = false, tryRecent = true) {
         // Detach before the host's normal EOF so it cannot replace success with an error.
         session.native = null;
         const outcome = session.frame ? await applyFrameCard(session, response)
-          : await applyCredential(session, response, false, followsUsername(session) ? session.token : null);
+          : await applyCredential(session, response, false, replacementFor(session, edit));
+        if (outcome.superseded) return;
         report(session.tabId, ""); destroyInline(session.token);
         if (session.mode === "login") inspectCodeAfterLogin(session.tabId);
         if (outcome.feedback) showFeedback(session, outcome.feedback);

@@ -6,7 +6,7 @@ import {webcrypto} from 'node:crypto';
 
 function fixture() {
   const tab = {id: 7, active: true, url: 'https://id.laravel.com/login'};
-  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, onNative, visible = true;
+  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, onNative, visible = true, outcome = null;
   const requests = [], injections = [], replies = [], refreshed = [], messages = [], timers = new Set();
   const api = {
     runtime: {getManifest:()=>({version:'fixture'}),getURL:p=>`safari-web-extension://vault/${p}`,onMessage:{addListener:f=>onMessage=f},onConnect:{addListener:f=>onConnect=f},
@@ -29,6 +29,7 @@ function fixture() {
       if (!args) return [{result:{document:documentID,url:tab.url,visible:true}}];
       injections.push(args);
       if (args[1].startsWith('inspect')) return [{result:{mode:args[1].includes('code')?'code':'login'}}];
+      if (outcome) return [{result:outcome}];
       return [{result:args[1]==='submit-login'?{submitted:true}:{filled:true,loginStage:'username',canSubmit:true}}];
     }}
   };
@@ -45,7 +46,7 @@ function fixture() {
     onConnect(port);return {send:m=>message?.(m),drop:()=>disconnect(),disconnected:()=>disconnected};
   }
   return {tab,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
-    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,poll:()=>poll(),
+    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),
     dispose(){for(const id of timers)clearTimeout(id)}};
 }
 const tick = () => new Promise(r=>setTimeout(r,20));
@@ -226,8 +227,14 @@ test('Safari rejects inline card requests before inspecting the page or contacti
 // Native lists answer when the test says so, each with its own offer. `held` models the
 // broker: an unlock nothing has used ends when its last offer is cancelled.
 async function listing(query='',{field='username',load=true}={}) {
-  const f=fixture(),lists=[],held=new Set();let count=0,relocked=false;
+  const f=fixture(),lists=[],held=new Set(),spent=new Set(),picks=[];let count=0,relocked=false;
   f.setNative(r=>{
+    // Vault uses up the offer for a pick and issues a receipt for the credential.
+    if(r.action==='select'&&f.holdPicks)return new Promise((resolve,reject)=>picks.push({fail:reject,ok(){
+      const token=`receipt-${++count}`;held.delete(r.token);spent.add(r.token);held.add(token);
+      resolve({status:'ok',token,itemID:r.itemID,credential:{mode:'login',username:'public',password:'public-password'}});return token;}}));
+    if(r.action==='commit'&&f.holdPicks){held.delete(r.token);return {status:'committed'};}
+    if(r.action==='cancel'&&spent.has(r.token)){relocked||=held.size===0;return {status:'cancelled'};}
     if(r.action==='cancel'){assert.ok(held.delete(r.token),`offer ${r.token} is cancelled once`);relocked||=held.size===0;return {status:'cancelled'};}
     if(r.action==='icon')return new Promise(resolve=>lists.icons.push({r,resolve}));
     if(r.action!=='list')return null;
@@ -238,7 +245,7 @@ async function listing(query='',{field='username',load=true}={}) {
   lists.icons=[];
   const {token}=await f.send({action:'open-inline',mode:'login',field,query});
   const port=f.connect(token);if(load){port.send({action:'load'});await tick();}
-  return {...f,token,port,lists,held,relocked:()=>relocked,
+  return {...f,hold(){f.holdPicks=true;},picks,token,port,lists,held,relocked:()=>relocked,
     invalidate:extra=>f.send({action:'invalidate-inline',token,...extra}),filter:(query,extra)=>f.send({action:'filter-inline',token,query,...extra}),
     shown:()=>f.replies.filter(r=>r.status==='suggestions'),selects:()=>f.requests.filter(r=>r.action==='select').map(r=>[r.token,r.itemID])};
 }
@@ -318,12 +325,52 @@ test('icons of a replaced list stop at once',async()=>{
     assert.equal(f.replies.filter(r=>r.status==='icon').length,1);assert.equal(f.lists.icons.length,3);
   } finally {f.dispose()}
 });
-test('a pick that is still checked stops when the user types; one Vault already has does not',async()=>{
+test('a pick that is still checked stops when the user types',async()=>{
   const f=await listing();try {
     f.lists[0].reply(['one']);await tick();
     f.port.send({action:'select',itemID:'one'});await f.invalidate();await tick();assert.deepEqual(f.selects(),[]);
     await f.filter('one');await tick();f.lists[1].reply(['one']);await tick();
     f.port.send({action:'select',itemID:'one'});await tick();assert.equal(f.selects().length,1);
+  } finally {f.dispose()}
+});
+const written=f=>f.injections.filter(args=>['login','submit-login'].includes(args[1]));
+const commits=f=>f.requests.filter(r=>r.action==='commit').length;
+// The late reply can arrive while the user still types, while the new list is on its way or
+// after it. In each case nothing is written, committed or submitted and no offer leaks.
+for(const moment of ['before the filter','before the new list','after the new list','as a failure'])test(`an edit withdraws a pick Safari already sent; its reply comes ${moment}`,async()=>{
+  const f=await listing('pub');f.hold();try {
+    f.lists[0].reply(['one']);await tick();f.port.send({action:'select',itemID:'one'});await tick();assert.equal(f.picks.length,1);
+    await f.invalidate({edit:1});assert.equal(f.replies.at(-1).status,'filtering');
+    const late=async()=>{if(moment==='as a failure')f.picks[0].fail(new Error('test transport failure'));else f.picks[0].ok();await tick();};
+    if(['before the filter','as a failure'].includes(moment))await late();
+    await f.filter('publ',{edit:1});await tick();assert.equal(f.lists[1].query,'publ');assert.equal(f.lists[1].allowUnlock,false);
+    if(moment==='before the new list')await late();
+    const offer=f.lists[1].reply(['one','two']);await tick();
+    if(moment==='after the new list')await late();
+    assert.deepEqual(written(f),[]);assert.equal(commits(f),0);assert.deepEqual([...f.held],[offer]);assert.equal(f.relocked(),false);
+    assert.ok(!f.replies.some(r=>r.status==='error'));assert.equal(f.port.disconnected(),false);
+    f.port.send({action:'select',itemID:'two'});await tick();f.picks[1].ok();await tick();
+    assert.deepEqual(f.selects().at(-1),[offer,'two']);const fill=written(f)[0];
+    assert.equal(fill[1],'login');assert.equal(fill[4].pickedEdit,1);assert.equal(fill[4].replaceUsernameToken,f.token);assert.equal(commits(f),1);
+  } finally {f.dispose()}
+});
+test('a new pick does not wait for the reply to a withdrawn one',async()=>{
+  const f=await listing('pub');f.hold();try {
+    f.lists[0].reply(['one']);await tick();f.port.send({action:'select',itemID:'one'});await tick();
+    await f.filter('publ',{edit:1});await tick();f.lists[1].reply(['two']);await tick();
+    f.port.send({action:'select',itemID:'two'});await tick();assert.equal(f.picks.length,2);
+    f.picks[0].ok();await tick();assert.deepEqual(written(f),[]);
+    f.picks[1].ok();await tick();assert.equal(written(f).filter(args=>args[1]==='login').length,1);assert.equal(f.held.size,0);assert.equal(commits(f),1);
+  } finally {f.dispose()}
+});
+test('an edit the page saw first stops the fill, and a closed picker cancels the late receipt',async()=>{
+  const f=await listing('pub');f.hold();try {
+    f.lists[0].reply(['one']);await tick();f.port.send({action:'select',itemID:'one'});await tick();
+    f.setOutcome({superseded:true});const receipt=f.picks[0].ok();await tick();f.setOutcome(null);
+    assert.equal(commits(f),0);assert.equal(f.injections.some(args=>args[1]==='submit-login'),false);assert.deepEqual([...f.held],[receipt]);assert.ok(!f.replies.some(r=>r.status==='error'),'a withdrawn pick is not an error');assert.equal(f.relocked(),false);
+    await f.filter('publ',{edit:1});await tick();const offer=f.lists[1].reply(['one']);await tick();assert.deepEqual([...f.held],[offer]);
+    f.port.send({action:'select',itemID:'one'});await tick();await f.send({action:'close-inline',token:f.token});
+    const before=written(f).length;f.picks[1].ok();await tick();assert.equal(f.held.size,0);assert.equal(written(f).length,before);assert.equal(commits(f),0);
   } finally {f.dispose()}
 });
 test('only the exact document of a username picker can filter it, never a password or code picker',async()=>{

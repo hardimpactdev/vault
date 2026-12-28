@@ -81,14 +81,22 @@ function boundedQuery(value) {
   return new TextDecoder().decode(bytes.subarray(0, written));
 }
 function followsUsername(session) { return session.mode === "login" && session.field === "username"; }
+// The right of a pick in a username picker to replace the text it was made for. `edit` is
+// the content script's own number for that text.
+function replacementFor(session, edit) {
+  return followsUsername(session) ? {replaceUsernameToken: session.token, pickedEdit: edit} : null;
+}
 function typed(message, sender) {
   // Synchronous: a click handled after this message must find the old rows gone. The
   // session was opened by this exact document, and native requests recheck it.
   const session = sessions.get(message.token);
-  if (!session || !followsUsername(session) || session.selected || sender.tab?.id !== session.tabId ||
+  if (!session || !followsUsername(session) || sender.tab?.id !== session.tabId ||
       sender.frameId !== 0 || message.documentID !== session.document || !sender.url ||
       new URL(sender.url).origin !== new URL(session.url).origin) return;
-  session.revision++; session.offered = null;
+  session.revision++; session.offered = null; session.edit = message.edit ?? 0;
+  // Withdraw a pick, also one that Vault already has; select() discards its reply. A new
+  // pick need not wait for that. `true` is a password action, not a pick.
+  if (session.selecting !== true) session.selecting = false;
   session.port?.postMessage({status: "filtering"});
   if (message.action !== "filter-inline") return;
   session.query = boundedQuery(message.query); session.queryRevision = session.revision;
@@ -110,13 +118,14 @@ function close(token, discard = false, generated = false) {
 function fail(session, error) {
   if (sessions.get(session.token) === session) session.port?.postMessage({status: "error", message: error?.message || "Vault could not fill this page."});
 }
-async function apply(source, response, automaticPassword = false, replaceUsernameToken = null) {
+async function apply(source, response, automaticPassword = false, replacement = null) {
   if (response.status !== "ok" || !response.credential || !response.token) throw new Error(response.message || "Choose the account again.");
   const submissionToken = crypto.randomUUID();
   try {
     const result = await fields(source, source.mode, response.credential,
-      {submissionToken, automaticPassword, ...(replaceUsernameToken ? {replaceUsernameToken} : {})});
+      {submissionToken, automaticPassword, ...replacement});
     response.credential = undefined;
+    if (result?.superseded) return false;
     if (!result?.filled) throw new Error(result?.error || "The form changed.");
     const stage = source.mode === "code" ? source.mode : result.loginStage;
     const committed = await native(source, "commit", {token: response.token, stage});
@@ -127,6 +136,7 @@ async function apply(source, response, automaticPassword = false, replaceUsernam
     // A page navigation may have replaced this document. Only nudge the current
     // top document; it sends its own authenticated document nonce back to us.
     api.tabs.sendMessage(source.tabId, {action: "inspect-code"}, {frameId: 0}).catch(() => {});
+    return true;
   } finally { response.credential = undefined; }
 }
 async function automatic(source) {
@@ -280,6 +290,33 @@ async function list(session, allowUnlock, filterUpdate) {
     passwordTools: session.mode === "new-password", canSave: inspection?.canSave === true});
   loadIcons(session, result.suggestions);
 }
+async function select(session, itemID) {
+  const pick = session.selecting = {}, {offer, edit} = session;
+  // Typing, or closing the picker, withdraws the pick at any point before the fill.
+  const current = () => sessions.get(session.token) === session && session.selecting === pick;
+  let receipt = null;
+  try {
+    await verify(session);
+    if (!current()) return;
+    const result = await native(session, "select", {token: offer, itemID});
+    receipt = result.token ?? null;
+    if (!current()) { result.credential = undefined; return; }
+    await verify(session);
+    if (!current()) { result.credential = undefined; return; }
+    if (!await apply(session, result, false, replacementFor(session, edit))) return;
+    receipt = null; // Committed.
+    close(session.token);
+  } catch (error) { if (current()) fail(session, error); }
+  finally {
+    if (receipt) {
+      // Vault used up `offer` and issued this receipt for it. As with a superseded list,
+      // hold it until the next list, so that an unused unlock does not end in between.
+      if (sessions.get(session.token) === session && session.offer === offer) session.offer = receipt;
+      else cancelOffer(session, receipt);
+    }
+    if (session.selecting === pick) session.selecting = false;
+  }
+}
 async function loadIcons(session, items) {
   const {offer, offered} = session;
   const current = () => sessions.get(session.token) === session && session.offer === offer && session.offered === offered;
@@ -360,7 +397,7 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
     for (const [token, session] of sessions) if (session.tabId === source.tabId) close(token);
     const token = crypto.randomUUID();
     const field = source.mode !== "login" ? null : message.field === "username" ? "username" : "password";
-    sessions.set(token, {...source, token, field, query: field === "username" ? boundedQuery(message.query) : "",
+    sessions.set(token, {...source, token, field, query: field === "username" ? boundedQuery(message.query) : "", edit: message.edit ?? 0,
       revision: 0, queryRevision: 0, timeout: setTimeout(() => close(token), 120000)});
     return {token};
   })().then(reply).catch(() => reply({}));
@@ -390,17 +427,7 @@ api.runtime.onConnect.addListener(port => {
       return;
     }
     if (message.action === "select" && session.offered?.has(message.itemID) && !session.selecting) {
-      session.selecting = true;
-      (async () => {
-        const {revision} = session;
-        await verify(session);
-        if (session.revision !== revision) return; // The user typed on; this pick is obsolete.
-        session.selected = true;
-        const result = await native(session, "select", {token: session.offer, itemID: message.itemID});
-        await verify(session);
-        await apply(session, result, false, followsUsername(session) ? token : null);
-        close(token);
-      })().catch(error => fail(session, error)).finally(() => { session.selecting = session.selected = false; });
+      select(session, message.itemID);
     }
   });
   session.poll = setInterval(async () => {

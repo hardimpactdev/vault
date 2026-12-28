@@ -9,7 +9,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 8));
 
 // Models the measured iOS WebKit behavior: with the keyboard open, fixed CSS
 // top:195px produced client top:-60px (visualViewport.offsetTop was 255px).
-function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, username = false, height = 397, top = 384, open} = {}) {
+function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, username = false, height = 397, top = 384, open, safari = false, values = {}, fieldHeight = 40, wrapper} = {}) {
   const f = otpOverlayFixture(), requests = [], events = new Map(), windowEvents = new Map();
   let receive, mutation, covered = false, parentOpacity = "1";
   const viewport = {offsetLeft: offsetX, offsetTop: offsetY, width: 393, height,
@@ -21,7 +21,11 @@ function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, usern
   Object.assign(input, card ? {tagName: "INPUT", type: "text", autocomplete: "cc-number", name: "cardnumber", style: {display: "block", visibility: "visible", opacity: "1"}}
     : username ? {type: "email", autocomplete: "username", name: "email", style: {display: "block", visibility: "visible", opacity: "1"}}
     : {type: "password", autocomplete: "current-password", name: "password", style: {display: "block", visibility: "visible", opacity: "1"}});
-  input.getBoundingClientRect = () => rect(24 + shift().x, top + shift().y, 300, 40);
+  input.getBoundingClientRect = () => rect(24 + shift().x, top + shift().y, 300, fieldHeight);
+  Object.assign(input, values);
+  // A painted ancestor of the input with its own vertical extent.
+  if (wrapper) input.parentElement = {parentElement: input.parentElement, getBoundingClientRect: () => rect(24 + shift().x, wrapper.top + shift().y, 300, wrapper.height),
+    style: {borderLeftWidth: "0", boxShadow: "none", backgroundColor: "rgb(240, 240, 240)"}};
   // Top-layer content the page shows after Vault's popover (popover, modal dialog).
   const topLayer = [];
   f.scope.document.querySelectorAll = selector => selector === ":popover-open" ? [f.hosts.at(-1), ...topLayer].filter(Boolean)
@@ -50,7 +54,7 @@ function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, usern
     if (covered || !host?.isConnected || x < box.left || x > box.right || y < box.top || y > box.bottom) return input;
     return host;
   };
-  const scope = {...f.scope, URL, innerWidth: 393, innerHeight: 793, visualViewport: viewport,
+  const scope = {...f.scope, ...(safari ? {__vaultSafariDocument: "public-document"} : {}), URL, innerWidth: 393, innerHeight: 793, visualViewport: viewport,
     getComputedStyle: el => el === f.scope.document.documentElement ? {opacity: parentOpacity, visibility: "visible", filter: "none"} : el.style,
     chrome: {runtime: {id: "test", getManifest: () => ({version: "fixture"}), getURL: p => `chrome-extension://test/${p}`,
       async sendMessage(message) { requests.push(message);
@@ -286,5 +290,55 @@ test("the login anchor is released only to the token of the open picker on that 
   f.input.isConnected = false; assert.equal(anchor("public-token"), null); f.input.isConnected = true;
   f.listeners.get("keydown")({isTrusted: true, key: "Escape"});
   for (const wrong of ["public-token", null, undefined]) assert.equal(anchor(wrong), null);
+  f.scope.__vaultInline.dispose();
+});
+
+for (const [name, wrapper] of [["shorter", {top: 114, height: 20}], ["offset", {top: 90, height: 40}], ["taller", {top: 90, height: 68}]]) {
+  test(`the picker stays clear of the input and of a ${name} painted wrapper, on both sides`, async () => {
+    for (const side of ["below", "above"]) for (const safari of [false, true]) {
+      const shift = side === "below" ? 0 : 400;
+      const f = fixture({webkit: false, offsetY: 0, height: 700, top: 100 + shift, fieldHeight: 48, safari, wrapper: {...wrapper, top: wrapper.top + shift}}); await pause();
+      for (const height of [side === "below" ? 300 : 400, 5000]) {
+        f.resize(height); const box = boxes(f), painted = f.input.parentElement.getBoundingClientRect();
+        const top = Math.min(box.field.top, painted.top), bottom = Math.max(box.field.bottom, painted.bottom);
+        if (side === "below") assert.equal(box.picker.top, bottom + 6); else assert.equal(box.picker.bottom, top - 6);
+        assert.ok(apart(box)); assert.equal(f.verify(), true);
+        assert.equal(box.picker.height, Math.min(height, side === "below" ? 692 - bottom - 6 : top - 6 - 8));
+      }
+      f.scope.__vaultInline.dispose();
+    }
+  });
+}
+
+const phoneCode = {type: "text", name: "user[phone_code]", autocomplete: "one-time-code", inputMode: "numeric", maxLength: 6, labels: [{textContent: "Phone code"}]};
+for (const safari of [false, true]) test(`a declared one-time code is never a username query, whatever its name says (${safari ? "Safari" : "Chrome"})`, async () => {
+  const secret = "246810", quiet = f => assert.ok(!JSON.stringify(f.requests).includes(secret.slice(0, 3)), JSON.stringify(f.requests));
+  const press = f => f.listeners.get("pointerdown")({isTrusted: true, composedPath: () => [f.input]});
+  for (const values of [phoneCode, {...phoneCode, type: "email", name: "user_email", labels: [{textContent: "Email or username"}]},
+    {...phoneCode, autocomplete: "", getAttribute: name => name === "autocomplete" ? "username one-time-code" : null}]) {
+    // Already filled when the picker opens, then typed.
+    const f = fixture({safari, values: {...values, value: secret}}); await pause(); press(f); await pause();
+    const open = f.requests.filter(r => r.action === "open-inline");
+    assert.equal(open.length, 1); assert.equal(open[0].mode, "code");
+    assert.equal("query" in open[0], false); assert.equal("field" in open[0], false);
+    f.type(secret + "1"); await settle(); assert.deepEqual(f.typed(), []); quiet(f);
+    f.scope.__vaultInline.dispose();
+    // A username field that becomes a code field during the pause.
+    const g = fixture({username: true, safari}); await pause();
+    g.type(secret); Object.assign(g.input, values); await settle();
+    assert.deepEqual(g.typed(), [["invalidate-inline", "public-token"]]); quiet(g);
+    assert.equal(g.scope.__vaultInline.loginAnchor("public-token"), null);
+    g.scope.__vaultInline.dispose();
+  }
+});
+test("a pick is obsolete after any later edit of its field, and once its picker is gone", async () => {
+  const f = fixture({username: true}); await pause();
+  const {editedSince} = f.scope.__vaultInline, first = f.requests.find(r => r.action === "open-inline").edit;
+  assert.equal(editedSince("public-token", first), false); assert.equal(editedSince("other", first), true);
+  f.type("scripted", false); assert.equal(editedSince("public-token", first), false);
+  f.type("pub"); assert.equal(editedSince("public-token", first), true);
+  const next = f.requests.at(-1); assert.equal(next.action, "invalidate-inline"); assert.equal(editedSince("public-token", next.edit), false);
+  await settle(); assert.equal(f.requests.at(-1).action, "filter-inline"); assert.equal(f.requests.at(-1).edit, next.edit);
+  f.listeners.get("keydown")({isTrusted: true, key: "Escape"}); assert.equal(editedSince("public-token", next.edit), true);
   f.scope.__vaultInline.dispose();
 });

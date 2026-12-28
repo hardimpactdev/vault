@@ -229,7 +229,7 @@ port.onMessage.addListener(message => {
       button.addEventListener("click", event => {
         if (!event.isTrusted || !active || withdrawn) return;
         confirmVisible(() => {
-          active = false; status.textContent = "Filling…"; entries.replaceChildren(); countRows(0);
+          active = false; status.textContent = "Filling…"; entries.replaceChildren(); countRows(0); refinable = false;
           port.postMessage({action: "select", itemID: item.id});
         });
       });

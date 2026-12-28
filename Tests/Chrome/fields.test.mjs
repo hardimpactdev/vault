@@ -640,3 +640,30 @@ test("no other fill replaces text", () => {
   // Without an inline script there is no anchor.
   const {inputs} = page(typed); assert.ok(pageFields("login", location.href, login, pick).error); assert.equal(inputs[0].stored, "publ");
 });
+
+const phoneCode = {type: "text", name: "user[phone_code]", autocomplete: "one-time-code", inputMode: "numeric", maxLength: 6, labels: [{textContent: "Phone code"}]};
+test("a login pick never replaces a declared one-time code", () => {
+  try {
+    for (const extra of [{}, {type: "email", name: "user_email", labels: [{textContent: "Email or username"}]}]) for (const others of [[], [{type: "password", autocomplete: "current-password", stored: ""}]]) {
+      const {inputs} = page([{...phoneCode, ...extra, stored: "246810"}, ...others]); anchored(inputs[0]);
+      assert.equal(globalThis.__vaultDetectFields().classify(inputs[0]), "code");
+      pageFields("login", location.href, login, pick);
+      assert.equal(inputs[0].stored, "246810"); assert.deepEqual(inputs[0].events, []);
+      assert.equal(globalThis.__vaultFillPlan.keepsText(inputs[0], login.username, {replaceTarget: inputs[0], detection: globalThis.__vaultDetectFields()}), true);
+    }
+    const {inputs} = page([{...phoneCode, stored: ""}]);
+    assert.deepEqual(pageFields("code", location.href, {mode: "code", code: "123456", expiresAt: Date.now() + 30000}), {filled: true});
+    assert.equal(inputs[0].stored, "123456");
+  } finally { delete globalThis.__vaultInline; }
+});
+test("an obsolete pick writes nothing, not even into an emptied field", () => {
+  try {
+    for (const stored of ["", "newer"]) {
+      const {inputs} = page([{type: "email", autocomplete: "username", stored}, {type: "password", autocomplete: "current-password", stored: ""}]);
+      globalThis.__vaultInline = {loginAnchor: () => inputs[0], editedSince: (token, edit) => token !== "picker-token" || edit !== 2};
+      assert.deepEqual(pageFields("login", location.href, login, {...pick, pickedEdit: 1}), {superseded: true});
+      assert.deepEqual(inputs.map(el => [el.stored, el.events]), [[stored, []], ["", []]]);
+      assert.deepEqual(pageFields("login", location.href, login, {...pick, pickedEdit: 2}), {filled: true});
+    }
+  } finally { delete globalThis.__vaultInline; }
+});

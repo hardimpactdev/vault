@@ -18,6 +18,8 @@ export function pageFields(operation, expectedURL, credential, options = {}) {
   if (location.href !== expectedURL || location.protocol !== "https:" || (inFrame ? window === window.top : window !== window.top)) {
     return {error: "The page changed. Click Vault again on the login page."};
   }
+  if (operation === "login" && options.replaceUsernameToken &&
+      globalThis.__vaultInline?.editedSince?.(options.replaceUsernameToken, options.pickedEdit)) return {superseded: true};
   const planner = globalThis.__vaultFillPlan;
   const selection = planner.inspect(operation, options);
   if (selection.error) return selection;

@@ -18,6 +18,8 @@ globalThis.chrome ??= globalThis.browser;
   // The login list follows the text typed in its username field. `anchorRole` is what this
   // picker is anchored to; only a username's text ever leaves this script.
   let anchorRole = null, typedWhileOpening = false, filterTimer;
+  // Counts the user's edits of that field. A pick is made for one edit; see editedSince.
+  let edit = 0;
   const filterDelay = 150;
   // A card field inside a payment provider's frame (security-review/64): the anchor is
   // that frame's element here, and frameInner the field's box inside it, measured by
@@ -77,12 +79,15 @@ globalThis.chrome ??= globalThis.browser;
         (style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent");
       if (drawn) { box = rect; break; }
     }
-    let left = box.left, top = box.top;
+    // A painted wrapper can be shorter than the input it holds (an inline span). The picker
+    // has to stay clear of both.
+    let left = box.left, top = Math.min(box.top, own.top);
+    const height = Math.max(box.top + box.height, own.top + own.height) - top;
     for (let view = el.ownerDocument?.defaultView; view?.frameElement; view = view.frameElement.ownerDocument.defaultView) {
       const frameBox = view.frameElement.getBoundingClientRect();
       left += frameBox.left + view.frameElement.clientLeft; top += frameBox.top + view.frameElement.clientTop;
     }
-    return {...box, left, top, width: box.width, bottom: top + box.height};
+    return {left, top, width: box.width, height, bottom: top + height};
   }
   // The frame's content box (border and padding off) plus the field's box inside it.
   // A transformed frame scales its content; page zoom does not change CSS pixels.
@@ -131,7 +136,7 @@ globalThis.chrome ??= globalThis.browser;
     anchor = el;
     if (mode === "login") anchorRole = classify(el) === "username" ? "username" : "password";
     const reply = saveToken ? {token: saveToken} : await send({action: "open-inline", mode, ...(anchorRole ? {field: anchorRole} : {}),
-      ...(anchorRole === "username" ? {query: el.value} : {}), ...(feedback ? {feedback} : {})});
+      ...(anchorRole === "username" ? {query: el.value, edit} : {}), ...(feedback ? {feedback} : {})});
     if (current !== sequence || !reply?.token || (!saveToken && !el.isConnected)) {
       if (reply?.token) send({action: "close-inline", token: reply.token});
       if (current === sequence) anchor = null;
@@ -144,16 +149,17 @@ globalThis.chrome ??= globalThis.browser;
   // The rows on screen belong to the old text. Withdraw them now, before the pause that
   // spares the native host a request per key, so a click in between cannot pick one.
   function followText() {
-    send({action: "invalidate-inline", token});
+    send({action: "invalidate-inline", token, edit});
     clearTimeout(filterTimer);
     filterTimer = setTimeout(() => {
       // The page can turn the field into a password or card field at any time.
       if (!anchor?.isConnected || classify(anchor) !== "username") return close();
-      send({action: "filter-inline", token, query: anchor.value});
+      send({action: "filter-inline", token, edit, query: anchor.value});
     }, filterDelay);
   }
   function onInput(event) {
     if (!event.isTrusted || anchorRole !== "username" || event.composedPath()[0] !== anchor) return;
+    edit++;
     if (classify(anchor) !== "username") return close();
     if (token) followText(); else typedWhileOpening = true;
   }
@@ -468,7 +474,11 @@ globalThis.chrome ??= globalThis.browser;
   const frameAnchor = expected => (frameInner && token && expected === token && anchor?.isConnected ? anchor : null);
   // The login field under the open picker, for a pick made in that picker.
   const loginAnchor = expected => (token && expected === token && !frameInner && anchor?.isConnected ? anchor : null);
-  globalThis.__vaultInline = {version, dispose, inspectFocused, frameAnchor, loginAnchor, isLive: () => {
+  // Whether a pick is obsolete: its picker is gone, or the user edited the field after the
+  // rows it was made from. The fill asks this in the same step that writes, so an edit whose
+  // message is still on its way to the worker counts too.
+  const editedSince = (expected, picked) => !token || expected !== token || picked !== edit;
+  globalThis.__vaultInline = {version, dispose, inspectFocused, frameAnchor, loginAnchor, editedSince, isLive: () => {
     try { return !disposed && Boolean(chrome.runtime.id); } catch { return false; }
   }};
   inspectFocused();
