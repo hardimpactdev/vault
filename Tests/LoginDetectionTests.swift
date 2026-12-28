@@ -95,7 +95,7 @@ final class LoginDetectionTests: XCTestCase, WKNavigationDelegate {
             #else
             webView.overrideUserInterfaceStyle = dark ? .dark : .light
             #endif
-            for name in ["upcloud", "cloudflare", "cloudflare-otp", "cloudflare-public-otp", "laravel", "split-otp", "shadow", "no-form", "card-checkout", "card-labels", "card-unlabelled", "card-combined"] {
+            for name in ["upcloud", "cloudflare", "cloudflare-otp", "cloudflare-public-otp", "laravel", "split-otp", "shadow", "no-form", "card-checkout", "card-labels", "card-unlabelled", "card-combined", "step2-match", "step2-no-match"] {
                 _ = try await webView.callAsyncJavaScript("await renderInlineFixture(html, inlineSource, pickerHTML, pickerScript, scheme);",
                     arguments: ["html": fixtures[name]!, "inlineSource": try script("inline"), "pickerHTML": pickerHTML, "pickerScript": try script("picker"), "scheme": dark ? "dark" : "light"],
                     in: nil, contentWorld: .page)

@@ -19,6 +19,15 @@ public enum InlineLoginSearch {
         }
     }
 
+    /// Step 2 of a login: only the logins with exactly the step-1 username, ignoring case and
+    /// surrounding whitespace. A nil or blank username keeps every login.
+    public static func matching(_ logins: [VaultItem], username: String?) -> [VaultItem] {
+        func trimmed(_ value: String?) -> String { (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        let username = trimmed(username)
+        guard !username.isEmpty else { return logins }
+        return logins.filter { trimmed($0.username).caseInsensitiveCompare(username) == .orderedSame }
+    }
+
     /// The leading rows whose JSON fits the budget. Sizes are measured, because escaping
     /// can make a label several times longer than its text.
     public static func rows<Row: Encodable>(_ items: [VaultItem], _ row: (VaultItem) -> Row) throws -> [Row] {

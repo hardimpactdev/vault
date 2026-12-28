@@ -8,7 +8,7 @@ enum SafariMacTransport {
         do {
             let path = try SafariSocket.path()
             if NSRunningApplication.runningApplications(withBundleIdentifier: "com.nckrtl.vault.mac").isEmpty {
-                guard request.allowUnlock || request.action == "ping" else { return SafariFillResponse(id: request.id, status: "locked") }
+                guard request.startsApp else { return SafariFillResponse(id: request.id, status: "locked") }
                 let config = NSWorkspace.OpenConfiguration()
                 config.activates = false; config.hides = true; config.arguments = ["--browser-session"]
                 _ = try await NSWorkspace.shared.openApplication(at: app, configuration: config)

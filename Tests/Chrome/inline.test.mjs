@@ -424,3 +424,86 @@ test("the worker passes the full list height on and ignores numbers that are not
   finally { chrome.tabs.sendMessage = original; }
   assert.deepEqual(sent, [900, 40]); p.value.disconnect();
 });
+
+// Step 1 of a multi-step login (security-review/70).
+const remember = (username = "person@example.com", from = sender()) => message({action: "remember-step1-username", username}, from);
+async function passwordPicker() {
+  const {token} = await message({action: "open-inline", mode: "login", field: "password"}); assert.ok(token);
+  const value = port(`vault-inline:${token}`, {tab, frameId: 4, documentId: "picker-document", origin, url: `${origin}/picker.html#${token}`});
+  chrome.runtime.onConnect.emit(value); value.onMessage.emit({action: "load"}); await pause();
+  const native = nativePorts.at(-1), request = native.messages[0];
+  return {value, token, native, request, reply: (suggestions, extra) => native.onMessage.emit({id: request.id, status: "suggestions", suggestions, ...extra}),
+    showAll: () => value.onMessage.emit({action: "show-all"}), last: () => value.messages.filter(m => m.status === "suggestions").at(-1)};
+}
+const scope = ({request}) => [request.field, request.usernameHint, request.showAll, request.recentItemID];
+async function pickStepOne() {
+  fillOutcome = {filled: true, loginStage: "username"}; await seedRecentAccount(); fillOutcome = {filled: true}; nativePorts = [];
+}
+test("a submitted step-1 username narrows this tab's password list on the same origin only", async () => {
+  reset(); let p = await passwordPicker();
+  assert.deepEqual(scope(p), ["password", undefined, true, null], "no step 1: every login"); p.value.disconnect();
+  await remember(); currentURL = "https://example.com/challenge"; currentDocument = "step-two";
+  p = await passwordPicker(); assert.deepEqual(scope(p), ["password", "person@example.com", undefined, null]); p.value.disconnect();
+  // A username list never uses it.
+  const q = await usernamePicker(); assert.deepEqual(scope(q), ["username", undefined, undefined, null]); q.value.disconnect();
+  for (const visit of [async () => { (await passwordPicker()).value.disconnect(); }, async () => chrome.tabs.onUpdated.emit(7, {status: "loading", url: currentURL}, {url: currentURL})]) {
+    currentURL = tab.url; await remember(); currentURL = "https://id.example.com/challenge"; await visit();
+    p = await passwordPicker(); assert.deepEqual(scope(p), ["password", undefined, true, null], "another origin"); p.value.disconnect();
+    currentURL = tab.url; p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined, "coming back does not restore it"); p.value.disconnect();
+  }
+});
+test("same-origin navigation keeps the step-1 username; closing the tab and five minutes end it", async () => {
+  reset(); await remember();
+  chrome.tabs.onUpdated.emit(7, {status: "loading"}, {url: tab.url}); chrome.tabs.onUpdated.emit(7, {url: "https://example.com/pwd"}, {url: "https://example.com/pwd"});
+  let p = await passwordPicker(); assert.equal(p.request.usernameHint, "person@example.com"); p.value.disconnect();
+  chrome.tabs.onRemoved.emit(7); p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined); p.value.disconnect();
+  await remember(); await pause(); const real = Date.now, later = real() + 300001; Date.now = () => later;
+  try { p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined); p.value.disconnect(); } finally { Date.now = real; }
+  reset();
+});
+test("only the tab's own top document can record a step-1 username, and only a valid one", async () => {
+  for (const altered of [{frameId: 3}, {documentId: null}, {tab: {}}, {origin: "https://attacker.invalid"}, {origin: "http://example.com"}, {origin: undefined}]) {
+    reset(); await remember("person@example.com", {...sender(), ...altered});
+    const p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined, JSON.stringify(altered)); p.value.disconnect();
+  }
+  for (const username of ["", " person", "a".repeat(257), null, {text: "x"}]) {
+    reset(); await remember(username); const p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined); p.value.disconnect();
+  }
+  // The submission has already replaced the document, on the same origin.
+  reset(); const from = sender(); currentDocument = "after-submit"; await remember("person@example.com", from);
+  const p = await passwordPicker(); assert.equal(p.request.usernameHint, "person@example.com"); p.value.disconnect();
+});
+test("a Vault pick and a typed submission on step 1 replace each other", async () => {
+  reset(); await remember(); await pickStepOne();
+  let p = await passwordPicker(); assert.deepEqual(scope(p), ["password", undefined, undefined, account.id], "the pick narrows"); p.value.disconnect();
+  await remember(); nativePorts = [];
+  await message({action: "automatic-login"}); assert.equal(nativePorts.length, 0, "the earlier pick's password does not follow");
+  p = await passwordPicker(); assert.deepEqual(scope(p), ["password", "person@example.com", undefined, null]); p.value.disconnect();
+  // An ordinary recent account marks its row and hides nothing.
+  reset(); await seedRecentAccount(); p = await passwordPicker(); assert.deepEqual(scope(p), ["password", undefined, true, account.id]); p.value.disconnect(); reset();
+});
+test("Show all lists every exact-host login on the same native request", async () => {
+  for (const shown of [[account], []]) {
+    reset(); await remember(); const p = await passwordPicker(); p.reply(shown, {totalCount: 2, narrowed: true}); await pause();
+    assert.deepEqual([p.last().narrowed, p.last().totalCount, p.last().suggestions.length], [true, 2, shown.length]);
+    p.showAll(); p.showAll(); await pause();
+    assert.deepEqual(p.native.messages.slice(1), [{version: 1, id: p.request.id, url: tab.url, mode: "filter", choose: true, field: "password", showAll: true}]);
+    p.value.onMessage.emit({action: "select", itemID: account.id}); await pause(); assert.equal(p.native.messages.length, 2, "the old rows are gone");
+    p.reply([account, second], {totalCount: 2, narrowed: false}); await pause();
+    assert.equal("narrowed" in p.last(), false); assert.equal("filterUpdate" in p.last(), false, "new rows settle in full");
+    p.showAll(); await pause(); assert.equal(p.native.messages.length, 2);
+    p.value.onMessage.emit({action: "select", itemID: second.id}); await pause(); assert.equal(p.native.messages[2].selectedItemID, second.id);
+    assert.equal(nativePorts.length, 1); p.value.disconnect();
+  }
+  // A reconnect keeps showing all of them.
+  reset(); await remember(); const p = await passwordPicker(); p.reply([], {totalCount: 2, narrowed: true}); await pause(); p.showAll(); await pause();
+  p.value.onMessage.emit({action: "load"}); await pause(); assert.equal(nativePorts.at(-1).messages[0].showAll, true); p.value.disconnect();
+});
+test("Show all is refused on a covered picker and on a list that is not narrowed", async () => {
+  reset(); await remember(); let p = await passwordPicker(); p.showAll(); p.reply([account], {totalCount: 1, narrowed: false}); await pause();
+  p.showAll(); await pause(); assert.equal(p.native.messages.length, 1); p.value.disconnect();
+  p = await passwordPicker(); p.reply([], {totalCount: 2, narrowed: true}); await pause();
+  inlineVisible = false; p.showAll(); await pause(); assert.equal(p.native.messages.length, 1); assert.equal(p.value.messages.at(-1).status, "error"); reset(); p.value.disconnect();
+  const q = await usernamePicker(); q.native.onMessage.emit({id: q.request.id, status: "suggestions", suggestions: [account], narrowed: true}); await pause();
+  assert.equal("narrowed" in q.lists()[0], false); q.value.onMessage.emit({action: "show-all"}); await pause(); assert.equal(q.native.messages.length, 1); q.value.disconnect(); reset();
+});

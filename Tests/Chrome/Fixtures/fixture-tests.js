@@ -413,8 +413,10 @@ async function renderInlineFixture(html, inlineSource, pickerHTML, pickerScript,
   if (document.querySelector("template")) document.querySelector("#shadow-host").attachShadow({mode: "open"}).append(document.querySelector("template").content);
   const rows = /cc-number|cc-given-name|Card number|cardnumber/i.test(html)
     ? "{status:'suggestions',mode:'card',suggestions:[{id:'public',name:'Public card',username:'Visa · •••• 1111 · 09/28'},{id:'public-2',name:'Public business card',username:'Amex · •••• 0005 · 03/29'}]}"
+    : html.includes("data-step2=none") ? "{status:'suggestions',mode:'login',narrowed:true,totalCount:3,suggestions:[]}"
+    : html.includes("data-step2=match") ? "{status:'suggestions',mode:'login',narrowed:true,totalCount:3,suggestions:[{id:'public',name:'Public fixture',username:'public@example.com'}]}"
     : "{status:'suggestions',suggestions:[{id:'public',name:'Public fixture',username:'public@example.com',recent:true}]}";
-  const pickerMock = `globalThis.chrome={runtime:{connect(){return {onMessage:{addListener(fn){queueMicrotask(()=>fn(${rows}))}},onDisconnect:{addListener(){}},postMessage(){}}}}};`;
+  const pickerMock = `globalThis.chrome={runtime:{connect(){return {onMessage:{addListener(fn){queueMicrotask(()=>fn(${rows}))}},onDisconnect:{addListener(){}},postMessage(m){if(m.action==='resize')parent.postMessage({fixtureHeight:m.height},'*')}}}}};`;
   const picker = pickerHTML.replace('<style>', `<style>:root{color-scheme:${scheme}!important}`).replace('<script src="picker.js"></script>', `<script>${pickerMock}${pickerScript.replaceAll('</script>', '<\\/script>')}</script>`);
   const create = document.createElement.bind(document);
   document.createElement = function(name, options) {
@@ -425,6 +427,11 @@ async function renderInlineFixture(html, inlineSource, pickerHTML, pickerScript,
   let receive;
   chrome.runtime.onMessage = {addListener(listener) { receive = listener; }, removeListener() {}};
   chrome.runtime.sendMessage = async message => message.action === "open-inline" ? {token: "fixture"} : {};
+  // The extension worker passes the picker's height on; here the page does.
+  if (globalThis.fixtureResize) removeEventListener("message", globalThis.fixtureResize);
+  addEventListener("message", globalThis.fixtureResize = ({data}) => {
+    if (Number.isFinite(data?.fixtureHeight)) receive({action: "resize-inline", token: "fixture", height: data.fixtureHeight}, {}, () => {});
+  });
   (0, eval)(inlineSource);
   const detection = __vaultDetectFields();
   const field = detection.usernames[0] ?? detection.codeTargets[0] ?? detection.passwords[0] ?? detection.cardFields.find(el => el.tagName === "INPUT");

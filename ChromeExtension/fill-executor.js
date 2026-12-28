@@ -67,6 +67,7 @@ globalThis.__vaultFillExecutor = (() => {
           return {error: "The form changed while filling. Check the fields before continuing."};
         }
         if (!write(el, value, {sensitive: sensitive(el), unchanged: el.value === value, splitCode})) return {error: "Vault cannot protect this form."};
+        globalThis.__vaultInline?.filledByVault?.(el);
       }
       const stage = mode === "code" ? {} : {loginStage: passwords.length ? "password" : "username"};
       if (observation && auto.handled(observation, mode, targets, expectedURL)) return {filled: true, ...stage};

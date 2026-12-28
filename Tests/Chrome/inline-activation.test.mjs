@@ -23,14 +23,16 @@ test("permission setup is discoverable and granting activates already-open page 
   await pause(); assert.equal(popup,"inline-setup.html"); assert.equal(injected.length,0);
   enabled=true; chrome.permissions.onAdded.emit(); await pause();
   assert.equal(popup,""); assert.equal(registered[0].id,"vault-inline");
-  assert.deepEqual(injected[0],{target:{tabId:7,frameIds:[0]},files:["detector.js","inline.js"]});
+  assert.deepEqual(injected[0],{target:{tabId:7,frameIds:[0]},files:["detector.js","form-policy.js","inline.js"]});
   const capture = registered.find(script => script.id === "vault-browser-content");
   assert.deepEqual(capture.js, ["form-policy.js", "browser-content.js"]);
   assert.equal(capture.runAt, "document_start");
   assert.deepEqual(injected.find(script => script.files?.includes("browser-content.js")).files, capture.js);
   capture.js = ["detector.js", "browser-content.js"]; // Old persistent document_start registration.
+  registered[0].js = ["detector.js", "inline.js"]; // And the one from before inline.js used the form policy.
   chrome.permissions.onAdded.emit(); await pause();
   assert.deepEqual(capture.js, ["form-policy.js", "browser-content.js"]);
+  assert.deepEqual(registered[0].js, ["detector.js", "form-policy.js", "inline.js"]);
   assert.equal(registered.filter(script => script.id === capture.id).length, 1);
   enabled=false; chrome.permissions.onRemoved.emit(); await pause();
   assert.equal(popup,"inline-setup.html"); assert.equal(registered.length,0);

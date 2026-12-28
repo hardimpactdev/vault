@@ -8,6 +8,12 @@ const captureSources = new Map();
 const attempts = new Set();
 const pending = new Set();
 const refreshedDocuments = new Map();
+// Tabs whose submitted step-1 username Vault's memory holds (security-review/70). Only where
+// it came from; the username itself is never kept here.
+const step1Tabs = new Map();
+// Changes run in order and every reader waits for them, so a list that is opened right
+// after a submission already follows it.
+let step1Changes = Promise.resolve();
 const extensionURL = api.runtime.getURL("");
 const extensionOrigin = new URL(extensionURL).host;
 
@@ -40,6 +46,30 @@ async function trusted(message, sender) {
   const source = await probe(sender.tab.id);
   if (source.document !== message.documentID || new URL(sender.url).origin !== new URL(source.url).origin) return null;
   return source;
+}
+function originOf(url) { try { return new URL(url).origin; } catch { return null; } }
+function rememberStep1(message, sender) {
+  // A submission can replace its document before this runs, so the live document is not
+  // required, as for a password capture. The tab must still be on the sender's exact origin.
+  const {username, documentID} = message, tabId = sender.tab?.id, origin = originOf(sender.url);
+  if (!Number.isInteger(tabId) || tabId < 0 || sender.frameId !== 0 || !origin?.startsWith("https://") || typeof documentID !== "string" ||
+      typeof username !== "string" || !username.trim() || new TextEncoder().encode(username).length > 256 ||
+      message.contentVersion !== api.runtime.getManifest().version) return;
+  step1Changes = step1Changes.then(async () => {
+    const {url} = await api.tabs.get(tabId);
+    if (originOf(url) !== origin) return;
+    const source = {tabId, document: documentID, url};
+    step1Tabs.set(tabId, source);
+    await native(source, "remember-username", {username});
+  }).catch(() => {});
+}
+function forgetStep1(tabId, origin = null) {
+  step1Changes = step1Changes.then(async () => {
+    const source = step1Tabs.get(tabId);
+    if (!source || originOf(source.url) === origin) return;
+    step1Tabs.delete(tabId);
+    await native(source, "remember-username");
+  }).catch(() => {});
 }
 async function fields(source, operation, credential = null, options = {}) {
   await live(source);
@@ -146,6 +176,7 @@ async function automatic(source) {
   try {
     const inspection = await fields(source, source.mode === "login" ? "inspect-password" : "inspect-code");
     if (!inspection || inspection.error) return false;
+    await step1Changes;
     const result = await native(source, "continue");
     if (result.status !== "ok") return false;
     await apply(source, result, source.mode === "login");
@@ -258,7 +289,9 @@ async function load(session, allowUnlock, filterUpdate = false) {
 }
 async function list(session, allowUnlock, filterUpdate) {
   const revision = session.queryRevision;
-  const result = await native(session, "list", {allowUnlock, ...(session.query ? {query: session.query} : {})});
+  await step1Changes;
+  const result = await native(session, "list", {allowUnlock, ...(session.query ? {query: session.query} : {}),
+    ...(session.field ? {field: session.field} : {}), ...(session.showAll ? {showAll: true} : {})});
   // Closed meanwhile: close() cancelled the earlier offer, this one is an orphan.
   if (sessions.get(session.token) !== session) { cancelOffer(session, result.token); return; }
   // Take the new offer before cancelling the earlier one. Cancelling the last offer ends an
@@ -285,8 +318,9 @@ async function list(session, allowUnlock, filterUpdate) {
   // Rows for text the user has typed past are never shown or offered.
   if (sessions.get(session.token) !== session || session.revision !== revision) return;
   session.offered = new Set(result.suggestions.map(item => item.id));
+  session.narrowed = session.field === "password" && result.narrowed === true;
   session.port.postMessage({status: "suggestions", mode: session.mode, suggestions: result.suggestions,
-    ...(Number.isInteger(result.totalCount) ? {totalCount: result.totalCount} : {}), ...(filterUpdate ? {filterUpdate: true} : {}),
+    ...(Number.isInteger(result.totalCount) ? {totalCount: result.totalCount} : {}), ...(session.narrowed ? {narrowed: true} : {}), ...(filterUpdate ? {filterUpdate: true} : {}),
     passwordTools: session.mode === "new-password", canSave: inspection?.canSave === true});
   loadIcons(session, result.suggestions);
 }
@@ -334,6 +368,7 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
     const source = {url: "https://vault.invalid", tabId: 0, document: crypto.randomUUID()};
     native(source, "ping").then(reply).catch(() => reply({status: "error"})); return true;
   }
+  if (message?.action === "remember-step1-username") { rememberStep1(message, sender); reply({}); return; }
   if (["invalidate-inline", "filter-inline"].includes(message?.action)) { typed(message, sender); reply({}); return; }
   if (!["open-inline", "close-inline", "automatic-login", "automatic-code", "capture-password", "resume-save", "password-tools"].includes(message?.action)) return;
   (async () => {
@@ -421,6 +456,12 @@ api.runtime.onConnect.addListener(port => {
     if (["load", "unlock"].includes(message.action)) {
       load(session, message.action === "unlock").catch(error => fail(session, error)); return;
     }
+    if (message.action === "show-all" && session.narrowed && session.offered && !session.selecting && !session.loading) {
+      // A new list for this picker. list() holds its offer before it cancels this one, so an
+      // unlock that nothing has used yet survives.
+      session.showAll = true; session.narrowed = false; session.offered = null;
+      load(session, false).catch(error => fail(session, error)); return;
+    }
     if (["generate", "prepare-save", "save"].includes(message.action) && !session.selecting && !session.loading) {
       session.selecting = true;
       passwordAction(session, message.action, message).catch(error => fail(session, error)).finally(() => { session.selecting = false; });
@@ -454,7 +495,11 @@ api.runtime.onConnect.addListener(port => {
 });
 api.tabs.onRemoved.addListener(tabId => {
   forgetSave(tabId); captureSources.delete(tabId);
-  refreshedDocuments.delete(tabId);
+  refreshedDocuments.delete(tabId); forgetStep1(tabId);
   for (const [token, session] of sessions) if (session.tabId === tabId) close(token);
   for (const key of attempts) if (key.startsWith(`${tabId}:`)) attempts.delete(key);
+});
+api.tabs.onUpdated?.addListener((tabId, change, tab) => {
+  // Another origin in this tab ends the sign-in, also when the user comes back.
+  if (change.status === "loading" || change.url) forgetStep1(tabId, originOf(change.url ?? tab?.url));
 });

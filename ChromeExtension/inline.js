@@ -29,12 +29,133 @@
   // them (security-review/58).
   let cardGesture = null, lastTab = null;
   const detector = () => globalThis.__vaultDetectFields();
-  const {visible, classify} = globalThis.__vaultDetectFields("helpers");
+  const {visible, classify, nodeParent} = globalThis.__vaultDetectFields("helpers");
   const kind = el => {
     const role = classify(el);
     if (role === "card") return !globalThis.__vaultSafariDocument && el.tagName === "INPUT" ? "card" : null;
     return role === "code" ? "code" : role === "new-password" ? (globalThis.__vaultSafariDocument ? role : null) : role ? "login" : null;
   };
+  // The username of a multi-step login's first step (security-review/70). Only text the user
+  // typed and then submitted leaves this script, once, for the step-2 picker.
+  // `typed` holds each live username field's text after the last trusted edit. `pending` is a
+  // submission that has not visibly moved the page on yet; `pending.cause` is its event until
+  // the page's handlers have run.
+  let typed = new WeakMap(), pending = null;
+  const typedRoots = new Set();
+  const pendingLifetime = 10000;
+  const stepControls = "a,button,input,select,textarea,summary,[role=button],[role=link]";
+  const secretFields = ({inputs, passwords, codeFields}) =>
+    passwords.length > 0 || codeFields.length > 0 || inputs.some(el => classify(el) === "new-password");
+  function rememberStep({username}) {
+    pending = null;
+    send({action: "remember-step1-username", username});
+  }
+  function movedOn({field, url}) {
+    return location.href !== url || !field.isConnected || !visible(field, true) || secretFields(detector());
+  }
+  function checkStep() {
+    const step = pending;
+    if (!step || step.cause) return;
+    const changed = step.field.isConnected && step.field.value !== step.value;
+    // A page may clear or reuse the field for its next step. Other text is not the user's.
+    if (Date.now() >= step.until || (changed && step.field.value)) pending = null;
+    else if (movedOn(step)) rememberStep(step);
+    else if (changed) pending = null;
+  }
+  function captureStep(accepts) {
+    const fields = detector();
+    if (secretFields(fields)) return null;
+    const filled = fields.usernames.filter(el => el.value), [field] = filled;
+    if (filled.length !== 1 || field.value !== typed.get(field) || !accepts(field, field.form) ||
+        !globalThis.__vaultFormPolicy.allowedAction(field) || !field.checkValidity()) return null;
+    const username = field.value.trim();
+    if (!username || new TextEncoder().encode(username).length > 256) return null;
+    return {field, form: field.form, value: field.value, username, url: location.href, until: Date.now() + pendingLifetime};
+  }
+  // Starts or renews the pending step for a submission `accepts` allows, and drops it for any
+  // other. `then` runs after the page's handlers, unless a later event took the step over.
+  function submitStep(event, accepts, then) {
+    const step = pending = captureStep(accepts) ?? (pending && accepts(pending.field, pending.form) ? pending : null);
+    if (!step) return;
+    step.cause = event;
+    setTimeout(() => {
+      if (pending !== step || step.cause !== event) return;
+      step.cause = null;
+      then(step);
+    }, 0);
+  }
+  function awaitTransition(event) {
+    checkStep();
+    if (event.defaultPrevented) pending = null;
+  }
+  // The button submits this field: it belongs to the field's form, or it is outside any form
+  // and among the submit buttons nearest to the field.
+  function submitsField(button, field, form) {
+    const {controls, submitScore} = globalThis.__vaultFormPolicy;
+    const usable = el => !el.disabled && el.getAttribute("aria-disabled") !== "true" && submitScore(el, visible, location.href) > 0;
+    if (!usable(button)) return false;
+    if (button.form) return button.form === form;
+    for (let scope = nodeParent(field); scope; scope = nodeParent(scope)) {
+      const near = controls(scope).filter(usable);
+      if (near.length) return near.includes(button);
+    }
+    return false;
+  }
+  function postsHere({field, form, value}, submitter) {
+    const {connectedForm, destination, formProperty} = globalThis.__vaultFormPolicy;
+    if (!connectedForm(form) || field.form !== form || field.value !== value) return false;
+    const {action, method, canPost} = destination(form, submitter);
+    const target = submitter?.getAttribute("formtarget") ?? formProperty(form, "target") ?? "";
+    // canPost also allows React's inert action, which is not a network destination.
+    return canPost && method === "post" && new URL(action, location.href).protocol === "https:" &&
+      ["", "_self", "_top", "_parent"].includes(target.toLowerCase());
+  }
+  function onStepInput(event) {
+    const el = event.composedPath()[0];
+    if (pending?.field === el) { checkStep(); pending = null; }
+    if (!event.isTrusted || !el.value || classify(el) !== "username") { typed.delete(el); return; }
+    typed.set(el, el.value);
+    // A submit event does not leave a shadow root.
+    const scope = el.getRootNode?.() ?? document;
+    if (scope !== document && !typedRoots.has(scope)) {
+      typedRoots.add(scope); scope.addEventListener("submit", onStepSubmit, true);
+    }
+  }
+  function onStepSubmit(event) {
+    if (!event.isTrusted) return;
+    checkStep();
+    submitStep(event, (field, form) => form === event.target, step => {
+      if (event.defaultPrevented) return checkStep();
+      pending = null;
+      if (postsHere(step, event.submitter)) rememberStep(step);
+    });
+  }
+  function onStepClick(event) {
+    if (!event.isTrusted) return;
+    checkStep();
+    const control = event.composedPath().find(el => el.matches?.(stepControls));
+    if (!control || control === pending?.field) return;
+    submitStep(event, (field, form) => submitsField(control, field, form), () => awaitTransition(event));
+  }
+  function onStepKey(event) {
+    if (!event.isTrusted || event.key !== "Enter" || event.isComposing ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    checkStep();
+    const el = event.composedPath()[0];
+    submitStep(event, field => field === el, () => awaitTransition(event));
+  }
+  // Tells the page's own navigation from the user's: Back and Reload are not a next step, and
+  // an address typed in the browser causes no event here.
+  function onNavigate(event) {
+    if (!event.isTrusted || !pending) return;
+    if (["reload", "traverse"].includes(event.navigationType)) { checkStep(); pending = null; return; }
+    if (!event.destination.sameDocument) pending.leaving = new URL(event.destination.url).origin === location.origin;
+  }
+  function endSteps() {
+    checkStep();
+    if (pending?.leaving && !pending.cause) rememberStep(pending);
+    pending = null; typed = new WeakMap();
+  }
   const send = message => {
     try {
       return chrome.runtime.sendMessage({...message, contentVersion: version,
@@ -122,6 +243,7 @@
     }
   }
   async function show(el, feedback, saveToken) {
+    checkStep(); // The step-2 list this may open follows the username.
     const mode = saveToken ? "save" : kind(el);
     if (disposed || document.visibilityState !== "visible" || !mode || (anchor === el && !feedback && !saveToken)) return;
     if (mode === "card" && cardGesture !== el) return;
@@ -269,7 +391,7 @@
       event.preventDefault(); frame.focus();
     }
   }
-  function onPageHide() { close(); }
+  function onPageHide() { endSteps(); close(); }
   function onPickerMessage(event) {
     // Only the current protected extension frame can resize/reconnect itself.
     // No token, account label, or credential travels through page messages.
@@ -390,6 +512,10 @@
   globalThis.visualViewport?.addEventListener("scroll", position);
   addEventListener("pagehide", onPageHide);
   addEventListener("message", onPickerMessage);
+  const stepEvents = {input: onStepInput, submit: onStepSubmit, click: onStepClick, keydown: onStepKey};
+  for (const [name, listener] of Object.entries(stepEvents)) addEventListener(name, listener, true);
+  globalThis.navigation?.addEventListener("navigate", onNavigate);
+  globalThis.navigation?.addEventListener("currententrychange", checkStep);
   chrome.runtime.onMessage.addListener(onMessage);
   function automaticFill(mode) {
     if (automaticPending && automaticPending.mode !== mode) return Promise.resolve(null);
@@ -411,6 +537,7 @@
     return focused;
   }
   async function inspectCode() {
+    checkStep();
     if (disposed || unlocking || document.visibilityState !== "visible") return;
     const fields = detector();
     for (const scope of fields.roots) {
@@ -436,7 +563,7 @@
     const focused = focusedInput();
     if (!disposed && focused && !focused.value && kind(focused)) show(focused);
   }
-  const observer = new MutationObserver(() => { if (host && !intact()) close(); clearTimeout(timer); timer = setTimeout(inspectCode, 180); });
+  const observer = new MutationObserver(() => { checkStep(); if (host && !intact()) close(); clearTimeout(timer); timer = setTimeout(inspectCode, 180); });
   const routeTimer = setInterval(() => {
     // Focus went back to this document (not a frame, not the picker): close the frame's picker.
     if (frameInner && focusedHere() !== host && !["IFRAME", "FRAME"].includes(focusedHere()?.tagName)) close();
@@ -449,6 +576,7 @@
     inspectCode();
   }
   function dispose() {
+    pending = null; typed = new WeakMap();
     disposed = true; close(); clearTimeout(timer); clearInterval(routeTimer); observer.disconnect();
     removeEventListener("popstate", inspectCode); removeEventListener("hashchange", inspectCode);
     for (const scope of observedRoots) if (scope !== document && scope.nodeType === 9) {
@@ -465,6 +593,11 @@
     removeEventListener("scroll", position, true); removeEventListener("resize", position);
     globalThis.visualViewport?.removeEventListener("resize", position);
     globalThis.visualViewport?.removeEventListener("scroll", position);
+    for (const [name, listener] of Object.entries(stepEvents)) removeEventListener(name, listener, true);
+    for (const scope of typedRoots) scope.removeEventListener("submit", onStepSubmit, true);
+    typedRoots.clear();
+    globalThis.navigation?.removeEventListener("navigate", onNavigate);
+    globalThis.navigation?.removeEventListener("currententrychange", checkStep);
     removeEventListener("pagehide", onPageHide);
     removeEventListener("message", onPickerMessage);
     chrome.runtime.onMessage.removeListener(onMessage);
@@ -477,7 +610,9 @@
   // rows it was made from. The fill asks this in the same step that writes, so an edit whose
   // message is still on its way to the worker counts too.
   const editedSince = (expected, picked) => !token || expected !== token || picked !== edit;
-  globalThis.__vaultInline = {version, dispose, inspectFocused, frameAnchor, loginAnchor, editedSince, isLive: () => {
+  // Vault filled this field, maybe with the very text the user typed: it is a pick now.
+  const filledByVault = el => { typed.delete(el); if (pending?.field === el) pending = null; };
+  globalThis.__vaultInline = {version, dispose, filledByVault, inspectFocused, frameAnchor, loginAnchor, editedSince, isLive: () => {
     try { return !disposed && Boolean(chrome.runtime.id); } catch { return false; }
   }};
   inspectFocused();

@@ -18,6 +18,13 @@ struct ChromeFillRequest: Codable, Sendable {
     var confirmation: String? = nil
     /// Narrows the exact-host logins of `list-login`, or of the open list with `filter`.
     var query: String? = nil
+    /// The login field a `list-login` or `filter` is for. `password` narrows the list to the
+    /// step-1 username: `usernameHint`, else the username of `recentItemID`.
+    var field: String? = nil
+    /// The username the user typed and submitted on the login's first step.
+    var usernameHint: String? = nil
+    /// Lists every exact-host login despite a step-1 username.
+    var showAll: Bool? = nil
 
     var fillMode: String { mode.contains("code") ? "code" : mode.contains("card") ? "card" : "login" }
     var isList: Bool { ["list-login", "list-code", "list-card"].contains(mode) }
@@ -30,6 +37,10 @@ struct ChromeFillRequest: Codable, Sendable {
               parts.url != nil else { return false }
         if fillMode == "card", recipient == nil { return false }
         if let query, !["list-login", "filter"].contains(mode) || !InlineLoginSearch.isValid(query) { return false }
+        if field != nil || usernameHint != nil || showAll != nil {
+            guard ["list-login", "filter"].contains(mode), field == nil || ["username", "password"].contains(field!),
+                  InlineLoginSearch.isValid(usernameHint ?? "") else { return false }
+        }
         if let panel, !panel.isValid { return false }
         if mode == "panel-state" { return panel != nil && confirmation == nil }
         if mode == "panel-confirm" { return confirmation.flatMap(UUID.init(uuidString:)) != nil && panel != nil }
@@ -78,6 +89,20 @@ struct ChromeFillRequest: Codable, Sendable {
             (mode != "automatic-login" || !($0.password ?? "").isEmpty) &&
             (fillMode == "code" ? !($0.totp ?? "").isEmpty : ($0.password != nil || $0.username != nil))
         }, services: [url], preferredID: recentItemID)
+    }
+
+    /// The exact-host logins a `list-login` shows for `frame`: itself, or a later `filter` on it.
+    /// `narrowed` tells that a step-1 username hides some of them.
+    func inlineLogins(_ frame: ChromeFillRequest, in items: [VaultItem]) -> (matches: [VaultItem], total: Int, narrowed: Bool) {
+        let groups = groups(in: items)
+        var step = groups.exact
+        if frame.field == "password", frame.showAll != true {
+            let picked = (groups.exact + groups.related).first { $0.id == recentItemID }
+            step = InlineLoginSearch.matching(step, username: frame.usernameHint ?? usernameHint ?? picked?.username)
+        }
+        let narrowed = step.count < groups.exact.count
+        let matches = InlineLoginSearch.filter(step, query: frame.query)
+        return (matches, narrowed ? groups.exact.count : matches.count, narrowed)
     }
 
     // A browser hint is only a ranking hint. Recheck matching after fresh unlock.
@@ -368,6 +393,9 @@ struct ChromeFillResponse: Codable, Sendable {
     /// Chrome's `list-login` and `filter` only: every exact-host match, including those
     /// that did not fit in `suggestions`.
     var totalCount: Int? = nil
+    /// A password list only: `suggestions` holds just the step-1 username's logins, and
+    /// `totalCount` counts every exact-host login.
+    var narrowed: Bool? = nil
     var iconItemID: String? = nil
     var iconData: String? = nil
     var passkey: String? = nil
