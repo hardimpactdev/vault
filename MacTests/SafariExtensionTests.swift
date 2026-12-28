@@ -176,6 +176,10 @@ import WebKit
             ("GET, method restored in a microtask", "method=post action=/session", "f.addEventListener('submit', e => { if (e.submitter) { e.preventDefault(); f.requestSubmit(); return } f.method = 'get'; queueMicrotask(() => { f.method = 'post' }) })", false),
             ("a form that is removed at once by GET", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); const g = document.createElement('form'); g.action = '/other'; g.innerHTML = '<input type=hidden name=q>'; g.q.value = i.value; document.body.append(g); g.submit(); g.remove() })", false),
             ("React action without a method", "action=\"javascript:throw new Error('React form unexpectedly submitted.')\"", "", false),
+            ("required box unchecked, POST into another frame", "method=post action=/session target=sink", "f.insertAdjacentHTML('beforebegin', '<iframe name=sink hidden></iframe>'); b.insertAdjacentHTML('beforebegin', '<input type=checkbox required>')", false),
+            ("Next disables itself and shows step 2, no method", "action=/session", "b.addEventListener('click', () => { b.disabled = true; \(cover) })", true),
+            ("no method, sent by a script into a hidden frame, step 2", "action=/session target=sink", "f.insertAdjacentHTML('beforebegin', '<iframe name=sink hidden></iframe>'); f.addEventListener('submit', e => { e.preventDefault(); \(cover) })", false),
+            ("POST to an address with the name in its query", "method=post action=/session", "f.addEventListener('submit', () => { f.action = '/session?login_hint=' + i.value })", true),
             ("sent by a script by POST", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); f.submit() })", true),
             ("a script navigates at once", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); location.href = '/password' })", true),
         ]

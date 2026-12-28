@@ -21,16 +21,27 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
     handlers left it is a POST of this origin, and the navigation that follows is not a GET.
     Until that navigation starts, nothing the page shows counts. A missing or invalid method,
     also with React's placeholder action, or one changed to GET at the last moment, is a GET.
-    A form that goes to another window or frame, or is in a blank frame, reports no
-    navigation; there the form decides alone. `method=dialog` sends nothing. Nothing is decided
+    A blank frame, or a window Vault cannot reach, reports no navigation; for a form that
+    goes there or is in one, its submit event decides. `method=dialog` sends nothing.
+    A press alone is never proof: a required control that is empty, or a button that a
+    handler disabled, stops the form without a word. If the page keeps the submit event from
+    Vault, a press that sends the form only means that a navigation will decide.
+    Nothing is decided
     while a key, press, submit or navigation is still with the page's handlers, even if they
     already show step 2. Opening and filling step 2 wait for that decision.
   - The page starts a navigation of this origin (`navigate` event of the Navigation API),
     also a reload. It is a GET submission, and not recorded, if the username is in the query,
-    or if the address is a form's action with a query of its own controls, whatever that
-    form's method says before or after. A new route of the same document sends nothing, so
-    its query does not matter.
-  - The username field goes away, or a password or code field appears.
+    or if the address is a form's action with a query of its own controls. The event's form
+    data does not tell, because it follows a method that a script restored; but a POST to
+    exactly the form's action counts, whatever query that has. A new route of the same
+    document sends nothing, so its query does not matter.
+    Only the username's own window counts, or one around it that opens another page. Vault
+    listens in every frame of this origin, hidden ones too, while an attempt is pending.
+    Another frame matters only if it receives the username's form. Its routes, pages and
+    fields say nothing about this login.
+  - The username field goes away, or a password or code field appears in its document. This
+    counts after 50 ms, because a script can send the form and show step 2 in one go, and the
+    browser reports the navigation later. The step-2 picker waits for that.
 - That the page goes away proves nothing. The browser's own Reload and address bar send no
   `navigate` event, and a step through the history (`traverse`) ends the attempt. It is
   decided at `beforeunload`, so a page that then hides its form behind a spinner does not
@@ -91,8 +102,9 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
   recorded, because that looks like the user's Back.
 - A page that handles the submission and then opens another page with the username in the
   query is not recorded, because that sends the name by GET.
-- A form that a script sends by GET into another frame is not seen. If the page then shows
-  step 2, the name is recorded.
+- A page that handles a form without `method=post` whose `target` is a blank frame or another
+  window, and then shows step 2, is not recorded, because a script can have sent the form
+  there by GET without a trace.
 - A page can measure the picker's height (note 58), so it can tell a short list from a long one.
 
 ## Tests

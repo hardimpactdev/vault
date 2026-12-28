@@ -19,7 +19,11 @@ const spinner = `addEventListener("beforeunload", () => { i.style.display = "non
 const shadow = (attributes, inner) => `<x-login><template shadowrootmode="open">${form(attributes, inner)}</template></x-login>`;
 // Shows and focuses a password field while the username stays in the form, hidden.
 const cover = `i.style.display = "none"; i.insertAdjacentHTML("afterend", '<input type="password">'); i.nextElementSibling.focus();`;
-const framed = attributes => `<iframe width="500" height="200" data-form='${form(attributes)}'></iframe>`;
+const framed = (attributes, address = "") => `<iframe width="500" height="200" ${address} data-form='${form(attributes)}'></iframe>`, page = `src="/frame"`;
+const sink = (address = "") => `<iframe name="sink" ${address} hidden></iframe>`, side = `<iframe name="side" src="/frame" width="200" height="60"></iframe>`;
+const agree = `<label><input type="checkbox" name="agree" required>I agree</label>`;
+// Another visible frame changes its own route again and again, and shows its own password field.
+const busy = `setInterval(() => side.contentWindow.history.replaceState({}, "", "/frame?" + Date.now()), 150); side.contentDocument.body.innerHTML = '<input type="hidden">';`;
 const react = `action="javascript:throw new Error('React form unexpectedly submitted.')"`;
 const beside = (extra, inner = user) => form(post, inner + extra + next);
 // [name, html, page script, key or press, what the user does next, recorded]. `step2()` swaps
@@ -72,6 +76,38 @@ export const cases = [
   ["method dialog, nothing sent", form(`method="dialog"`), "", "enter", "", false],
   ["no method, step 2 shown, the page stops the submit event before Vault sees it", form(`action="/session"`), `addEventListener("submit", e => e.stopImmediatePropagation(), true); b.addEventListener("click", () => { ${cover} });`, "click", "", false],
   ["form in a frame, POST", framed(`method="post" action="/session"`), "", "enter", "", true],
+  ["POST to an address with the typed name in its query", form(post), `f.addEventListener("submit", () => { f.action = "/session?login_hint=" + encodeURIComponent(i.value); });`, "enter", "", true],
+  ["no method, sent by form.submit() into a blank hidden frame, step 2", sink() + form(`action="/session" target="sink"`), handled("f.submit(); setTimeout(step2, 200);"), "enter", "", false],
+  ["no method, sent by form.submit() into a hidden page, step 2", sink(page) + form(`action="/session" target="sink"`), handled("f.submit(); setTimeout(step2, 200);"), "enter", "", false],
+  ["no method, sent at once by form.submit() into a hidden page, step 2", sink(page) + form(`action="/session"`), `f.addEventListener("submit", e => { e.preventDefault(); f.target = "sink"; f.submit(); f.target = ""; step2(); });`, "enter", "", false],
+  ["no method, sent at once by form.submit(), step 2", form(`action="/session"`), `f.addEventListener("submit", e => { e.preventDefault(); f.submit(); ${cover} });`, "enter", "", false],
+  ["GET only while form.submit() runs, step 2", form(post, user + script), `b.addEventListener("click", () => { f.method = "get"; f.submit(); f.method = "post"; ${cover} });`, "click", "", false],
+  ["POST sent by form.submit() into a hidden page", sink(page) + form(`${post} target="sink"`), handled("f.submit();"), "enter", "", true],
+  ["POST into a hidden page", sink(page) + form(`${post} target="sink"`), "", "click", "", true],
+  ["POST into a hidden page, changed to GET in between", sink(page) + form(`${post} target="sink"`, user + script), `b.addEventListener("click", () => f.requestSubmit()); f.addEventListener("submit", () => { f.method = "get"; queueMicrotask(() => { f.method = "post"; }); });`, "click", "", false],
+  // F8: a press that the browser does not turn into a submission is none.
+  ["required box unchecked, POST into another frame, press", sink() + form(`${post} target="sink"`, user + agree + next), "", "click", "", false],
+  ["required box unchecked, POST into another frame, Enter", sink() + form(`${post} target="sink"`, user + agree + next), "", "enter", "", false],
+  ["required box unchecked, POST into a hidden page, press", sink(page) + form(`${post} target="sink"`, user + agree + next), "", "click", "", false],
+  ["required box unchecked, POST into another window, Enter", form(`${post} target="_blank"`, user + agree + next), "", "enter", "", false],
+  ["required box checked, POST into another frame, press", sink() + form(`${post} target="sink"`, user + agree.replace("required", "required checked") + next), "", "click", "", true],
+  ["required box unchecked, not validated, POST into another frame", sink() + form(`${post} target="sink" novalidate`, user + agree + next), "", "enter", "", true],
+  ["Next disables itself and shows step 2, no method, press", form(`action="/session"`), `b.addEventListener("click", () => { b.disabled = true; step2(); });`, "click", "", true],
+  ["Next disables itself and shows step 2, no method, Enter", form(`action="/session"`), `b.addEventListener("click", () => { b.disabled = true; ${cover} });`, "enter", "", true],
+  ["Next shows a required password that blocks its submission, no method", form(`action="/session"`), `b.addEventListener("click", () => { ${cover} i.nextElementSibling.required = true; });`, "click", "", true],
+  // F9: another frame's routes say nothing about this login.
+  ["consumed Enter, another frame changes its route", side + form(post), consume + busy, "enter", "", false],
+  ["no-op Enter, another frame changes its route", side + user + script, busy, "enter", "", false],
+  ["no-op press, another frame changes its route", side + user + script, busy, "click", "", false],
+  ["consumed Enter, another frame goes to another page", side + form(post), enter(`side.src = "/other";`), "enter", "", false],
+  ["consumed Enter, another frame shows a password", side + form(post), enter(`side.contentDocument.body.innerHTML = '<input type="password">';`), "enter", "", false],
+  ["handled submit beside a busy frame, step 2", side + form(post), busy + handled("step2();"), "enter", "", true],
+  ["form in a frame with an address, POST", framed(post, page), "", "enter", "", true],
+  ["form in a frame with an address, no method", framed(`action="/session"`, page), "", "enter", "", false],
+  ["form in a frame with an address, new route", framed(post, page), handled(`frame.contentWindow.history.pushState({}, "", "/password");`), "enter", "", true],
+  ["form in a frame with an address, step 2", framed(post, page), handled("step2();"), "enter", "", true],
+  ["form in a frame with an address, the page around it moves on", framed(post, page), handled(`location.href = "/password";`), "enter", "", true],
+  ["consumed Enter in a frame, the page around it changes its route", framed(post, page), enter(`history.replaceState({}, "", "?other");`), "enter", "", false],
   ["POST into a hidden frame, step 2", `<iframe name="sink" hidden></iframe>` + form(`${post} target="sink"`), `f.addEventListener("submit", () => setTimeout(step2, 300));`, "enter", "", true],
   ["no method, into a hidden frame, step 2", `<iframe name="sink" hidden></iframe>` + form(`action="/session" target="sink"`), `f.addEventListener("submit", () => setTimeout(step2, 300));`, "enter", "", false],
   ["form in a frame, no method", framed(`action="/session"`), "", "enter", "", false],
@@ -98,12 +134,18 @@ export const cases = [
   ["shadow root, cancelled submit, Reload", shadow(post), handled(""), "enter", "reload", false],
   ["shadow root, handled submit, step 2", shadow(post), handled("step2();"), "enter", "", true],
 ].map(([name, html, js, act, then, recorded]) => ({name, act, then, recorded, page: `<!doctype html><title>login</title><style>input,button{height:30px}</style>${html}<script>
-const frame = document.querySelector("iframe[data-form]")?.contentDocument;
-if (frame) frame.body.innerHTML = document.querySelector("iframe[data-form]").dataset.form;
-const root = document.querySelector("x-login")?.shadowRoot ?? frame ?? document, i = root.querySelector("[autocomplete=username]"), f = root.querySelector("form"), b = root.querySelector("button");
+let i, f, b;
 const step2 = () => { i.insertAdjacentHTML("afterend", '<input type="password" autocomplete="current-password">'); i.remove(); };
-window.pressed = false; b.addEventListener("click", () => { window.pressed = true; }, true);${js}</script>`}));
-if (process.argv[2] === "--cases") { process.stdout.write(JSON.stringify(cases)); process.exit(0); }
+// A frame with an address has to load before it can hold the form; a blank one is ready at once.
+const frame = document.querySelector("iframe[data-form]"), side = document.querySelector("iframe[name=side]");
+window.ready = Promise.all([...document.querySelectorAll("iframe[src]")].map(one => new Promise(resolve => { one.onload = resolve; }))).then(() => {
+  if (frame) frame.contentDocument.body.innerHTML = frame.dataset.form;
+  const root = document.querySelector("x-login")?.shadowRoot ?? frame?.contentDocument ?? document;
+  i = root.querySelector("[autocomplete=username]"); f = root.querySelector("form"); b = root.querySelector("button");
+  window.pressed = false; b.addEventListener("click", () => { window.pressed = true; }, true);
+  ${js}
+});</script>`}));
+if (process.argv[2] === "--cases") { await new Promise(resolve => process.stdout.write(JSON.stringify(cases), resolve)); process.exit(0); }
 
 const source = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, "../ChromeExtension"));
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "vault-step1-proof-")), extension = path.join(work, "extension");
@@ -181,6 +223,7 @@ try {
   console.log((await send("Browser.getVersion")).product);
   const capture = async (one, index) => {
     const text = `ann${index}x`, page = await open(`https://a.example/login/${index}`);
+    await evaluate("window.ready.then(() => 0)", page.session);
     await page.type(text);
     const typed = await evaluate("i.value", page.session);
     await page.submit(one.act);
@@ -191,7 +234,7 @@ try {
     await page.close();
   };
   const queue = cases.map((one, index) => () => capture(one, index));
-  await Promise.all(Array.from({length: 6}, async () => { for (let job; (job = queue.shift());) await job(); }));
+  const captures = Promise.all(Array.from({length: 9}, async () => { for (let job; (job = queue.shift());) await job(); }));
 
   // F4: the tab leaves the site and comes back. The other tab keeps its own step 1.
   const start = cases.findIndex(one => one.name === "native POST"), login = `https://a.example/login/${start}`;
@@ -211,6 +254,7 @@ try {
     await page.close();
   }
   report(Boolean(await keyOf("otherx")), "another tab keeps its step 1");
+  await captures; // The rest stops the worker.
 
   // F5: nothing but the alarm removes an expired name after Chrome stopped the worker.
   const key = await keyOf("otherx"), alarm = await worker(`chrome.alarms.get(${JSON.stringify(key)})`), entry = (await stored(key))[key];
