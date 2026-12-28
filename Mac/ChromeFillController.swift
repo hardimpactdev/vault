@@ -156,7 +156,7 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
 
     var iconTask: Task<Void, Never>?
 
-    /// Connected apps use the same opt-in icon cache as the desktop.
+    /// Chrome and connected apps use the same opt-in icon cache as the desktop.
     @ObservationIgnored var loginIconData: @MainActor (String, String) async -> Data? = { server, host in
         try? await WebsiteIconCache.shared.data(server: server, host: host)
     }
@@ -225,7 +225,7 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
                 let decoded = try connection.decode(&payload)
                 let available = vault?.checkExternalStatus() == true
                 guard case .browser(let value) = decoded else { await startAppRequest(decoded); return }
-                guard !["select", "panel-state", "panel-confirm"].contains(value.mode) else { finish(); return }
+                guard !["filter", "select", "panel-state", "panel-confirm"].contains(value.mode) else { finish(); return }
                 request = value; requestID = value.id
                 if value.mode.hasPrefix("passkey-") {
                     browserRequest = try BrowserPasskeyRequest(url: value.url, json: value.passkeyOptions ?? "", creating: value.mode == "passkey-create")
@@ -238,8 +238,8 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
                 }
                 if hasNativePasskeyPanel, let state = value.panel { passkeyPanel.update(state) }
                 observeLockAndTimeout()
-                // A second framed message is allowed only to select from this
-                // unlocked request. EOF ends only this request.
+                // Later frames may only filter this unlocked request's login list or
+                // select from it. EOF ends only this request.
                 Task {
                     do {
                         while !finished {
@@ -257,6 +257,11 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
                                     confirmationID = nil
                                     confirmationReply?.resume(returning: accepted); confirmationReply = nil
                                 }
+                                continue
+                            }
+                            if selection.mode == "filter" {
+                                guard awaitingSelection, value.acceptsFilter(selection),
+                                      offerSuggestions(for: value, query: selection.query, in: vault) else { finish(); return }
                                 continue
                             }
                             guard awaitingSelection, value.acceptsSelection(selection, offeredIDs: offeredIDs),
@@ -421,22 +426,8 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
         }
         observeOffer(in: vault, revision: vault.authorizationGeneration)
         if request.isList {
-            let groups = request.groups(in: vault.items)
-            let entries = Array(groups.exact.prefix(40))
-            offeredIDs = Set(entries.map(\.id))
-            let suggestions = entries.map { item in
-                ChromeFillResponse.Suggestion(id: item.id, name: String(decoding: item.name.utf8.prefix(80), as: UTF8.self),
-                    username: String(decoding: (request.fillMode == "card" ? CardFill.summary(item.card) : item.username ?? "").utf8.prefix(128), as: UTF8.self),
-                    related: false, recent: item.id == request.recentItemID)
-            }
-            awaitingSelection = true
-            timeout?.cancel()
-            timeout = Task { try? await Task.sleep(for: .seconds(60)); if !Task.isCancelled { finish(message: "Suggestions expired. Focus the field again.") } }
             window?.orderOut(nil)
-            guard write(ChromeFillResponse(id: request.id, status: "suggestions", suggestions: suggestions)) else {
-                finish(outcome: .cancelled); return
-            }
-            loadIcons(entries, requestID: request.id)
+            guard offerSuggestions(for: request, query: request.query, in: vault) else { finish(outcome: .cancelled); return }
             if interactiveUnlock && request.allowUnlock == true {
                 NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first?.activate()
             }
@@ -444,6 +435,31 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
         else if request.mode == "automatic-code" { finish(message: "This login has no matching verification code. Choose a code with Vault.") }
         else if request.mode == "automatic-login" { finish(message: "The selected login no longer matches this website. Choose a login to continue.") }
         else { showWindow() }
+    }
+
+    /// Sends the rows for `query` and offers exactly those rows for selection. Each filter
+    /// frame replaces the earlier offer, its icons and its expiry.
+    private func offerSuggestions(for request: ChromeFillRequest, query: String?, in vault: VaultSession?) -> Bool {
+        guard let vault else { return false }
+        let exact = request.groups(in: vault.items).exact
+        let logins = request.mode == "list-login"
+        let matches = logins ? InlineLoginSearch.filter(exact, query: query) : Array(exact.prefix(40))
+        guard let suggestions = try? InlineLoginSearch.rows(matches, { item in
+            ChromeFillResponse.Suggestion(id: item.id, name: String(decoding: item.name.utf8.prefix(80), as: UTF8.self),
+                username: String(decoding: (request.fillMode == "card" ? CardFill.summary(item.card) : item.username ?? "").utf8.prefix(128), as: UTF8.self),
+                related: false, recent: item.id == request.recentItemID)
+        }) else { return false }
+        iconTask?.cancel(); iconTask = nil
+        // The rows show the items as they are now, so a selection is checked against now.
+        reviewedItems = vault.itemRevisions
+        offeredIDs = Set(suggestions.map(\.id))
+        awaitingSelection = true
+        timeout?.cancel()
+        timeout = Task { try? await Task.sleep(for: .seconds(60)); if !Task.isCancelled { finish(message: "Suggestions expired. Focus the field again.") } }
+        guard write(ChromeFillResponse(id: request.id, status: "suggestions", suggestions: suggestions,
+                                       totalCount: logins ? matches.count : nil)) else { return false }
+        loadIcons(Array(matches.prefix(suggestions.count)), requestID: request.id)
+        return true
     }
 
     #if VAULT_STUDIO

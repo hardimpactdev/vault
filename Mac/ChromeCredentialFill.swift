@@ -1,6 +1,4 @@
 import AppKit
-import ImageIO
-import UniformTypeIdentifiers
 
 extension ChromeFillController {
     func fill(_ item: VaultItem, userInitiated: Bool = true) {
@@ -63,32 +61,25 @@ extension ChromeFillController {
 
     // Use the same Vaultwarden icon endpoint and domain choice as the app's entry icons.
     // Stream bounded PNG thumbnails after the rows, so icons never delay filling.
+    // Exact-host rows mostly share one host, and each filter restarts the stream: the
+    // shared cache and one thumbnail per host keep that to one server request.
     func loadIcons(_ items: [VaultItem], requestID: String) {
         guard let server = vault?.cache?.server else { return }
         iconTask?.cancel()
         iconTask = Task { [weak self] in
-            guard let api = try? VaultAPI(server: server) else { return }
-            defer { api.close() }
+            var thumbnails: [String: Data?] = [:]
             for item in items {
                 guard !Task.isCancelled, let self, !self.finished, self.vault?.isUnlocked == true else { return }
                 guard self.reviewed(item.id), self.vault?.checkExternalStatus() == true, let host = WebsiteIconDomain.host(for: item) else { continue }
-                do {
-                    let data = try await api.websiteIcon(host: host)
-                    try Task.checkCancellation()
-                    guard !self.finished, self.vault?.isUnlocked == true,
-                          let source = CGImageSourceCreateWithData(data as CFData, nil),
-                          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                            kCGImageSourceCreateThumbnailFromImageAlways: true,
-                            kCGImageSourceCreateThumbnailWithTransform: true,
-                            kCGImageSourceThumbnailMaxPixelSize: 40
-                          ] as CFDictionary) else { continue }
-                    let png = NSMutableData()
-                    guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else { continue }
-                    CGImageDestinationAddImage(destination, image, nil)
-                    guard CGImageDestinationFinalize(destination), png.length <= 12_000 else { continue }
-                    guard self.write(ChromeFillResponse(id: requestID, status: "icon", iconItemID: item.id,
-                        iconData: (png as Data).base64EncodedString())) else { return }
-                } catch { /* Missing icons keep the local fallback. */ }
+                if thumbnails[host] == nil {
+                    let data = await self.loginIconData(server, host)
+                    guard !Task.isCancelled, !self.finished, self.vault?.isUnlocked == true else { return }
+                    thumbnails.updateValue(data.flatMap { ConnLoginIcons.thumbnail(from: $0, maxBytes: 12_000) }, forKey: host)
+                }
+                // Missing icons keep the local fallback.
+                guard let png = thumbnails[host] ?? nil else { continue }
+                guard self.write(ChromeFillResponse(id: requestID, status: "icon", iconItemID: item.id,
+                    iconData: png.base64EncodedString())) else { return }
             }
         }
     }

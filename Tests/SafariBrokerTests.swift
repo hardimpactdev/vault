@@ -226,6 +226,113 @@ final class SafariBrokerTests: XCTestCase {
         let guessed = await broker.handle(r)
         XCTAssertEqual(guessed.status, "error"); XCTAssertNil(guessed.credential)
     }
+    /// 60 logins for the exact host. Number 55 alone has the searched name and email.
+    private func manyLogins() -> [VaultItem] {
+        (1...60).map { index in
+            VaultItem(id: loginID(index), name: index == 55 ? "Public Needle" : String(format: "Public account %03d", index),
+                username: index == 55 ? "Person55@Example.com" : "public\(index)", password: "public-password-\(index)", notes: nil,
+                uris: [LoginUriView(uri: "https://id.laravel.com", match: nil, uriChecksum: nil)],
+                requiresMasterPassword: false, totp: "JBSWY3DPEHPK3PXP", isLogin: true)
+        }
+    }
+    private func loginID(_ index: Int) -> String { String(format: "00000000-0000-0000-0000-%012d", index) }
+
+    @MainActor func testListSearchesEveryExactHostLoginAndNeverRelatedOnes() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        let related = VaultItem(id: loginID(99), name: "Related needle", username: "related", password: "public", notes: nil,
+            uris: [LoginUriView(uri: "https://laravel.com", match: nil, uriChecksum: nil)], requiresMasterPassword: false, isLogin: true)
+        vault.items = manyLogins() + [related]
+        let broker = SafariCredentialBroker(vault: vault)
+        var r = request()
+        let all = await broker.handle(r)
+        XCTAssertEqual(all.suggestions?.count, 60, "No query lists every exact-host login"); XCTAssertEqual(all.totalCount, 60)
+        for (query, ids) in [("NEEDLE", [loginID(55)]), (" person55@example\n", [loginID(55)]), ("related", []), ("account 01", (10...19).map(loginID))] {
+            r.query = query
+            let reply = await broker.handle(r)
+            XCTAssertEqual(reply.status, "suggestions")
+            XCTAssertEqual(reply.suggestions?.map(\.id), ids, query); XCTAssertEqual(reply.totalCount, ids.count, query)
+        }
+        for cleared in ["", " \t ", nil] {
+            r.query = cleared
+            let reply = await broker.handle(r)
+            XCTAssertEqual(reply.suggestions?.map(\.id), all.suggestions?.map(\.id)); XCTAssertEqual(reply.totalCount, 60)
+        }
+        // Other lists keep their earlier shape.
+        r.query = nil; r.mode = "code"
+        let codes = await broker.handle(r)
+        XCTAssertEqual(codes.suggestions?.count, 40); XCTAssertNil(codes.totalCount)
+    }
+    @MainActor func testFilteredOfferReleasesOnlyItsOwnRows() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        vault.items = manyLogins()
+        let broker = SafariCredentialBroker(vault: vault)
+        func select(_ query: String?, _ index: Int) async -> SafariFillResponse {
+            var r = request(); r.query = query
+            let list = await broker.handle(r)
+            XCTAssertEqual(list.status, "suggestions"); XCTAssertNotNil(list.token)
+            r.action = "select"; r.query = nil; r.token = list.token; r.itemID = loginID(index)
+            return await broker.handle(r)
+        }
+        for (query, index) in [("needle", 1), ("no such login", 1), ("no such login", 55)] {
+            let refused = await select(query, index)
+            XCTAssertEqual(refused.status, "error"); XCTAssertNil(refused.credential)
+        }
+        for (query, index) in [("needle", 55), (nil, 55), ("", 1)] {
+            let filled = await select(query, index)
+            XCTAssertEqual(filled.status, "ok"); XCTAssertEqual(filled.credential?.password, "public-password-\(index)")
+        }
+    }
+    @MainActor func testQueryIsBoundedAndOnlyForLoginLists() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        let broker = SafariCredentialBroker(vault: vault)
+        var r = request()
+        for query in [String(repeating: "a", count: 256), String(repeating: "é", count: 128)] { r.query = query; XCTAssertTrue(r.isValid) }
+        for query in [String(repeating: "a", count: 257), String(repeating: "é", count: 129)] {
+            r.query = query
+            let reply = await broker.handle(r)
+            XCTAssertEqual(reply.status, "error"); XCTAssertNil(reply.suggestions); XCTAssertNil(reply.token)
+        }
+        for action in ["ping", "status", "select", "continue", "commit", "cancel", "icon", "generate", "review-save", "save", "discard-save"] {
+            var other = request(action)
+            XCTAssertTrue(other.isValid, action)
+            other.query = "public"
+            let reply = await broker.handle(other)
+            XCTAssertFalse(other.isValid, action); XCTAssertEqual(reply.status, "error", action)
+        }
+        for mode in ["code", "new-password", "save"] {
+            var other = request(); other.mode = mode
+            XCTAssertTrue(other.isValid, mode)
+            other.query = "public"
+            let reply = await broker.handle(other)
+            XCTAssertFalse(other.isValid, mode); XCTAssertEqual(reply.status, "error", mode); XCTAssertNil(reply.suggestions)
+        }
+    }
+    @MainActor func testLargeListsStayInsideOneReplyAndRemainSearchable() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        // Quotes and control characters grow when they are encoded. The first name is one
+        // character with more combining marks than a whole reply holds.
+        let label = String(repeating: "\"\u{01}", count: 100)
+        let marks = "0000 a" + String(repeating: "\u{0301}", count: 40_000)
+        vault.items = (1...2_000).map { index in
+            VaultItem(id: loginID(index), name: index == 1 ? marks : String(format: "%04d ", index) + label, username: index == 2_000 ? "last@example.com" : label,
+                password: "public", notes: nil, uris: [LoginUriView(uri: "https://id.laravel.com", match: nil, uriChecksum: nil)],
+                requiresMasterPassword: false, isLogin: true)
+        }
+        let broker = SafariCredentialBroker(vault: vault)
+        var r = request()
+        let all = await broker.handle(r)
+        let rows = try XCTUnwrap(all.suggestions)
+        XCTAssertEqual(all.totalCount, 2_000)
+        XCTAssertGreaterThan(rows.count, 40); XCTAssertLessThan(rows.count, 2_000)
+        XCTAssertLessThan(try JSONEncoder().encode(all).count, ChromeFraming.limit - 2_048)
+        XCTAssertFalse(rows.contains { $0.id == loginID(2_000) })
+        r.action = "select"; r.token = all.token; r.itemID = loginID(2_000)
+        let refused = await broker.handle(r)
+        XCTAssertEqual(refused.status, "error"); XCTAssertNil(refused.credential)
+        r = request(); r.query = "LAST@"
+        let found = await broker.handle(r)
+        XCTAssertEqual(found.suggestions?.map(\.id), [loginID(2_000)]); XCTAssertEqual(found.totalCount, 1)
+    }
     @MainActor func testSelectionIsSingleUseAndBoundToOfferedDocument() async throws {
         let vault = try await fixture(); defer { vault.lock() }
         let broker = SafariCredentialBroker(vault: vault)
