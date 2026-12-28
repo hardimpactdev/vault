@@ -106,11 +106,15 @@ test_mac() {
         CODE_SIGNING_ALLOWED=NO "${mac_skips[@]}" test
 }
 
-test_ssh() {
+# Runs in a subshell so the TMPDIR change stays here.
+test_ssh() (
     Scripts/build-ssh-agent.sh
+    # These tests bind Unix sockets in TMPDIR. Socket paths are limited to 104
+    # bytes, so self-hosted CI provides a folder with a short path.
+    if [[ -n ${VAULT_CI_SOCKET_DIR:-} ]]; then export TMPDIR=$VAULT_CI_SOCKET_DIR; fi
     Scripts/test-ssh-agent.sh
     python3 Scripts/test-ssh-forwarding.py "$evidence/forwarded-openssh"
-}
+)
 
 # Print the UDID of an iPhone on the newest installed iOS, preferably an iPhone 18 Pro.
 preinstalled_iphone() {

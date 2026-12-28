@@ -78,16 +78,20 @@ jobs:
           echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$developer" xcodebuild -version
 
-      # Self-hosted disks persist, so keep build output in a folder this run deletes.
-      # TMPDIR stays unchanged: tests bind Unix sockets there, and a path below
-      # RUNNER_TEMP can exceed the 104-byte socket path limit.
+      # Self-hosted disks persist, so keep build output and temporary files in
+      # folders this run deletes. Only the SSH socket tests use the short /tmp path:
+      # one below RUNNER_TEMP can exceed the 104-byte socket path limit.
       - &isolate-build
         name: Isolate self-hosted build output
         if: runner.environment != 'github-hosted'
         run: |
           build=$(mktemp -d "$RUNNER_TEMP/vault-ci-$GITHUB_RUN_ID.XXXXXX")
           echo "VAULT_CI_BUILD_DIR=$build" >> "$GITHUB_ENV"
+          mkdir "$build/tmp"
+          echo "TMPDIR=$build/tmp" >> "$GITHUB_ENV"
           echo "VAULT_SDK_BUILD_DIR=$build/.sdk-build" >> "$GITHUB_ENV"
+          sockets=$(mktemp -d /tmp/vault-ci.XXXXXX)
+          echo "VAULT_CI_SOCKET_DIR=$sockets" >> "$GITHUB_ENV"
 
       # Hosted only: this action prunes ~/.cargo when it saves, and other jobs on
       # a self-hosted Mac share that folder.
@@ -142,7 +146,7 @@ jobs:
             # Usually already deleted by test-ci.sh.
             xcrun simctl delete "$(cat "$simulator")" 2>/dev/null || true
           done
-          rm -rf "$VAULT_CI_BUILD_DIR"
+          rm -rf "$VAULT_CI_BUILD_DIR" "${VAULT_CI_SOCKET_DIR:-}"
 
   apple-ios:
     name: "Vault: iOS tests"
