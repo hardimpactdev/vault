@@ -118,6 +118,23 @@ globalThis.__vaultFormPolicy = (() => {
     return [...buttons].filter(button => button.form === form);
   }
 
+  // How clearly a button submits a login step. 0 for hidden buttons and for decoys: account
+  // recovery, sign-up, other sign-in methods and links to another page.
+  function submitScore(button, visible, pageURL) {
+    if (!visible(button, true) || button.getAttribute("aria-hidden") === "true") return 0;
+    const label = `${button.textContent ?? ""} ${button.value ?? ""} ${button.getAttribute("aria-label") ?? ""}`.toLowerCase();
+    if (/forgot|sign\s*up|register|create\s+account|use\s+another|another\s+method|\bsso\b|single.sign.on|social|(?:sign\s*in|log\s*in|continue)\s+with(?!\s+e?mail\b)/.test(label)) return 0;
+    if (button.hasAttribute?.("href")) {
+      try {
+        const destination = new URL(button.getAttribute("href"), pageURL), page = new URL(pageURL);
+        if (destination.origin !== page.origin || destination.pathname !== page.pathname || destination.search !== page.search) return 0;
+      }
+      catch { return 0; }
+    }
+    return (["submit", "image"].includes(button.type) ? 20 : 0) +
+      (/\b(sign\s*in|log\s*in|continue|next|verify|submit|inloggen|anmelden)\b/.test(label) ? 10 : 0);
+  }
+
   function preflight(form, field, {requirePost = false, submitter} = {}) {
     const allowed = button => {
       const {canFill, canPost} = destination(form, button);
@@ -141,5 +158,5 @@ globalThis.__vaultFormPolicy = (() => {
 
   const allowedAction = el => !el.form || preflight(el.form, el);
   return {formProperty, connectedForm, formInputs, formControls, controls, queryAll, listen, unlisten,
-    destination, safeSubmission, preflight, allowedAction};
+    destination, submitScore, safeSubmission, preflight, allowedAction};
 })();

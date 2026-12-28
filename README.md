@@ -296,6 +296,11 @@ nor the picker receives vault keys or OTP seeds; only the selected fields reach 
 form. Safari permissions remain controlled by the user, and private browsing is not
 implicitly enabled. Embedded login frames are not supported in this first version.
 
+On a login with separate username and password steps, the password picker in Chrome and
+Safari shows the logins for the username you picked or submitted on the first step.
+**Show all** lists the website's other logins. See
+[the step-1 username note](security-review/70-step1-username.md).
+
 Mac Safari shares the existing desktop/Chrome SDK session through a separate,
 App Group Unix socket. Both endpoints authenticate the peer's audit token and exact
 installed code signature. iOS uses an SDK session in the native extension's memory,

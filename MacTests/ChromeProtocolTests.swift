@@ -282,6 +282,84 @@ final class ChromeProtocolTests: XCTestCase {
         XCTAssertEqual(icon.status, "icon"); XCTAssertEqual(icon.iconItemID, loginID(55))
         XCTAssertNotNil(icon.iconData)
     }
+    // MARK: Step 1 of a multi-step login (security-review/70)
+
+    func passwordList(hint: String? = nil, recent: String? = nil, showAll: Bool? = nil) -> ChromeFillRequest {
+        var value = request(mode: "list-login", recent: recent)
+        value.field = "password"; value.usernameHint = hint; value.showAll = showAll
+        return value
+    }
+    func testStepOneFieldsAreBoundedAndOnlyForLoginLists() {
+        for mode in ["list-login", "filter"] {
+            var value = request(mode: mode)
+            for field in ["username", "password"] { value.field = field; XCTAssertTrue(value.isValid) }
+            for hint in ["", "public", String(repeating: "é", count: 128)] { value.usernameHint = hint; XCTAssertTrue(value.isValid) }
+            value.showAll = true; XCTAssertTrue(value.isValid)
+            value.usernameHint = String(repeating: "é", count: 129); XCTAssertFalse(value.isValid, "The limit counts UTF-8 bytes")
+            value.usernameHint = nil; value.field = "code"; XCTAssertFalse(value.isValid)
+        }
+        for mode in ["login", "code", "card", "list-code", "list-card", "select", "automatic-login", "automatic-code", "ping", "status"] {
+            for change: (inout ChromeFillRequest) -> Void in [{ $0.field = "password" }, { $0.usernameHint = "public" }, { $0.showAll = true }] {
+                var value = request(mode: mode, recent: mode.hasPrefix("automatic-") ? itemID : nil)
+                if mode == "select" { value.selectedItemID = itemID }
+                XCTAssertTrue(value.isValid, mode)
+                change(&value); XCTAssertFalse(value.isValid, mode)
+            }
+        }
+    }
+    @MainActor func testPasswordListNarrowsToTheStepOneUsernameAndShowAllRecovers() async throws {
+        let related = VaultItem(id: loginID(99), name: "Related", username: "person55@example.com", password: "public", notes: nil,
+            uris: [LoginUriView(uri: "https://app.example.com", match: nil, uriChecksum: nil)], requiresMasterPassword: false, isLogin: true)
+        let cases: [(String, ChromeFillRequest, [String])] = [
+            ("typed", passwordList(hint: " PERSON55@example.com\n"), [loginID(55)]),
+            ("Vault pick", passwordList(recent: loginID(3)), [loginID(3)]),
+            ("typed wins over a pick", passwordList(hint: "public1", recent: loginID(3)), [loginID(1)]),
+            ("part of a username", passwordList(hint: "person55"), []),
+            ("an item name", passwordList(hint: "Public Needle"), []),
+        ]
+        for (name, list, ids) in cases {
+            let chrome = session(manyLogins() + [related]); defer { chrome.close() }
+            let reply = try await chrome.send(list)
+            XCTAssertEqual(reply.suggestions?.map(\.id), ids, name)
+            XCTAssertEqual(reply.narrowed, true, name); XCTAssertEqual(reply.totalCount, 60, name)
+            var frame = filter(list, nil); frame.field = "password"; frame.showAll = true
+            let all = try await chrome.send(frame)
+            XCTAssertEqual(all.id, list.id); XCTAssertEqual(all.suggestions?.count, 60, name)
+            XCTAssertEqual(all.narrowed, false, name); XCTAssertEqual(all.totalCount, 60, name)
+            XCTAssertEqual(all.suggestions?.contains { $0.id == related.id }, false, name)
+            let filled = try await chrome.send(selection(list, loginID(20)))
+            XCTAssertEqual(filled.status, "ok", name); XCTAssertEqual(filled.credential?.password, "public-password-20")
+        }
+    }
+    @MainActor func testNarrowedListOffersOnlyItsRows() async throws {
+        for hint in ["public1", "nobody@example.com"] {
+            let chrome = session(manyLogins()); defer { chrome.close() }
+            let list = passwordList(hint: hint)
+            _ = try await chrome.send(list)
+            let refused = try await chrome.send(selection(list, loginID(2)))
+            XCTAssertEqual(refused.status, "cancelled"); XCTAssertNil(refused.credential); XCTAssertTrue(chrome.finished)
+        }
+    }
+    @MainActor func testListIsNotNarrowedWithoutAStepOneOrOtherLogins() async throws {
+        var username = passwordList(hint: "public1"); username.field = "username"
+        var old = request(mode: "list-login", recent: loginID(3)); old.usernameHint = "public1"
+        let cases: [(ChromeFillRequest, [VaultItem], Bool?)] = [
+            (passwordList(), manyLogins(), false), (passwordList(hint: " "), manyLogins(), false),
+            (passwordList(recent: loginID(98)), manyLogins(), false), (passwordList(hint: "public1", recent: loginID(3), showAll: true), manyLogins(), false),
+            (passwordList(hint: "person55@example.com"), [manyLogins()[54]], false), (username, manyLogins(), nil), (old, manyLogins(), nil),
+        ]
+        for (list, items, narrowed) in cases {
+            let chrome = session(items); defer { chrome.close() }
+            let reply = try await chrome.send(list)
+            XCTAssertEqual(reply.suggestions?.count, items.count); XCTAssertEqual(reply.totalCount, items.count)
+            XCTAssertEqual(reply.narrowed, narrowed)
+        }
+        // Only a related login has the username: it stays out, and nothing is hidden.
+        let chrome = session([item(host: "app.example.com")]); defer { chrome.close() }
+        let reply = try await chrome.send(passwordList(hint: item().username))
+        XCTAssertEqual(reply.suggestions?.count, 0); XCTAssertEqual(reply.totalCount, 0); XCTAssertEqual(reply.narrowed, false)
+    }
+
     func testAutomaticPasswordRequiresTheSelectedMatchingAccount() {
         XCTAssertFalse(request(mode: "automatic-login").isValid)
         let automatic = request(mode: "automatic-login", recent: itemID)

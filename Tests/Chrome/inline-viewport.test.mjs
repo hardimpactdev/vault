@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import vm from "node:vm";
 import {otpOverlayFixture} from "./otp-overlay-fixture.mjs";
+import {step1Page} from "./step1-fixture.mjs";
 const source = await fs.readFile(new URL("../../ChromeExtension/inline.js", import.meta.url), "utf8");
 const detectorSource = await fs.readFile(new URL("../../ChromeExtension/detector.js", import.meta.url), "utf8");
+const policySource = await fs.readFile(new URL("../../ChromeExtension/form-policy.js", import.meta.url), "utf8");
 const pause = () => new Promise(resolve => setTimeout(resolve, 8));
 
 // Models the measured iOS WebKit behavior: with the keyboard open, fixed CSS
@@ -54,7 +56,7 @@ function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, usern
     if (covered || !host?.isConnected || x < box.left || x > box.right || y < box.top || y > box.bottom) return input;
     return host;
   };
-  const scope = {...f.scope, ...(safari ? {__vaultSafariDocument: "public-document"} : {}), URL, innerWidth: 393, innerHeight: 793, visualViewport: viewport,
+  const scope = {...f.scope, ...(safari ? {__vaultSafariDocument: "public-document"} : {}), URL, TextEncoder, innerWidth: 393, innerHeight: 793, visualViewport: viewport,
     getComputedStyle: el => el === f.scope.document.documentElement ? {opacity: parentOpacity, visibility: "visible", filter: "none"} : el.style,
     chrome: {runtime: {id: "test", getManifest: () => ({version: "fixture"}), getURL: p => `chrome-extension://test/${p}`,
       async sendMessage(message) { requests.push(message);
@@ -63,7 +65,7 @@ function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, usern
       onMessage: {addListener(fn) {receive = fn;}, removeListener() {}}}},
     MutationObserver: class {constructor(fn) {mutation = fn;} observe() {} disconnect() {}},
     addEventListener(name, fn) {windowEvents.set(name, fn);}, removeEventListener() {}, setTimeout, clearTimeout, setInterval, clearInterval};
-  vm.createContext(scope); vm.runInContext(detectorSource + "\n" + source, scope);
+  vm.createContext(scope); vm.runInContext([detectorSource, policySource, source].join("\n"), scope);
   return {...f, scope, requests, input, message: value => receive(value, {}, () => {}),
     resize: value => receive({action: "resize-inline", token: "public-token", height: value}, {}, () => {}),
     type(value, isTrusted = true) { input.value = value; f.listeners.get("input")({isTrusted, composedPath: () => [input]}); },
@@ -341,4 +343,257 @@ test("a pick is obsolete after any later edit of its field, and once its picker 
   await settle(); assert.equal(f.requests.at(-1).action, "filter-inline"); assert.equal(f.requests.at(-1).edit, next.edit);
   f.listeners.get("keydown")({isTrusted: true, key: "Escape"}); assert.equal(editedSince("public-token", next.edit), true);
   f.scope.__vaultInline.dispose();
+});
+
+// Step-1 username capture (security-review/70).
+const user = "Person@Example.com";
+const typedPage = options => { const p = step1Page(options); p.type(` ${user} `); return p; };
+const prevent = event => event.preventDefault();
+const formless = {formless: true, button: {type: "button"}};
+const transitions = {
+  "a route change": p => { p.route("/challenge"); p.mutate(); },
+  "a route change without a redraw": p => { p.route("/challenge"); p.entryChange(); },
+  "a hidden username": p => { p.field.style.display = "none"; p.mutate(); },
+  "a removed username": p => { p.field.isConnected = false; p.mutate(); },
+  "a password field": p => { p.showPassword(); p.mutate(); },
+  "a new-password field": p => { p.showPassword({autocomplete: "new-password"}); p.mutate(); },
+  "a code field": p => { p.showPassword({type: "text", name: "code", autocomplete: "one-time-code"}); p.mutate(); },
+  "the username field turned into the password": p => { Object.assign(p.field, {type: "password", autocomplete: "current-password", name: "password", value: ""}); p.mutate(); },
+};
+test("typing and submitting a same-origin POST form records the trimmed username once", () => {
+  for (const options of [{}, {method: "POST"}, {target: "_self"},
+    {method: null, action: "https://example.com/session?flow=abc&step=1", button: {attributes: {formmethod: "post"}}}]) {
+    for (const submit of [p => p.click(), p => p.enter(), p => p.submit(p.next), ...(options.button ? [] : [p => p.submit()])]) {
+      const p = typedPage(options); assert.deepEqual(p.recorded(), [], "typing alone records nothing");
+      submit(p); p.flush(); assert.deepEqual(p.recorded(), [user], JSON.stringify(options));
+      p.pagehide(); p.wait(20000); assert.equal(p.recorded().length, 1);
+      assert.deepEqual(Object.keys(p.requests.find(r => r.action === "remember-step1-username")).sort(), ["action", "contentVersion", "time", "username"]);
+    }
+  }
+});
+for (const [name, move] of Object.entries(transitions)) test(`a script-handled submission is recorded at ${name}, not before`, () => {
+  const ways = {
+    "prevented submit by click": [{}, p => { p.page.submit.push(prevent); p.click(); }],
+    "prevented submit by Enter": [{}, p => { p.page.submit.push(prevent); p.enter(); }],
+    "Next button outside any form": [formless, p => p.click()],
+    "Enter outside any form": [formless, p => p.enter()],
+    "method-less form": [{method: null}, p => { p.page.submit.push(prevent); p.click(); }],
+  };
+  for (const [way, [options, submit]] of Object.entries(ways)) {
+    const p = typedPage(options); submit(p); p.flush(); p.mutate(); p.wait(3000); p.mutate();
+    assert.deepEqual(p.recorded(), [], way);
+    move(p); assert.deepEqual(p.recorded(), [user], `${way}: without any delay`);
+    p.mutate(); p.wait(20000); p.mutate(); assert.equal(p.recorded().length, 1);
+    // The same transition already in the page's own handler, also when it cancels the event.
+    const q = typedPage(options); q.page.click.push(event => { event.preventDefault(); move(q); });
+    q.click(); q.flush(); assert.deepEqual(q.recorded(), [user], `${way}: in the click handler`);
+  }
+});
+test("a field the page changed and removed in one turn records nothing; an unchanged one records once", () => {
+  for (const [value, expected] of [["other@example.com", []], [user.toLowerCase(), []], [null, [user]]]) {
+    for (const [options, name, act] of [[{}, "submit", p => p.click()], [{}, "submit", p => p.enter()], [formless, "click", p => p.click()], [formless, "keydown", p => p.enter()]]) {
+      for (const later of [false, true]) {
+        const p = typedPage(options), leave = () => { if (value) p.field.value = value; p.field.isConnected = p.form.isConnected = false; p.showPassword(); };
+        p.page[name].push(event => { if (name === "submit" || !later) event.preventDefault(); if (!later) leave(); });
+        act(p); p.flush(); if (later) { leave(); p.mutate(); }
+        p.mutate(); p.wait(1000); p.mutate(); p.pagehide();
+        assert.deepEqual(p.recorded(), expected, `${name} ${value} ${later ? "later" : "in the handler"}`);
+      }
+    }
+  }
+});
+test("the recorded time is that of the submission, not of the later transition", () => {
+  const p = typedPage(formless), submitted = p.now(); p.click(); p.flush(); p.wait(7000); p.showPassword(); p.mutate();
+  assert.equal(p.requests.find(r => r.action === "remember-step1-username").time, submitted);
+});
+test("the username can stay visible over a route change; a later choice does not undo it", () => {
+  const p = typedPage(); p.page.submit.push(prevent); p.click(); p.flush();
+  p.route("/options"); p.entryChange(); assert.deepEqual(p.recorded(), [user]);
+  const use = p.add("BUTTON", {type: "button", textContent: "Use a password"});
+  p.wait(60000); p.click(use); p.flush(); p.showPassword(); p.mutate();
+  assert.deepEqual(p.recorded(), [user]);
+});
+test("the username is sent before the step-2 picker opens", async () => {
+  const p = typedPage(formless); p.click(); p.flush();
+  const password = p.showPassword(); p.document.activeElement = password;
+  p.mutate(); p.wait(200); await pause();
+  const actions = p.requests.map(r => r.action);
+  assert.ok(actions.indexOf("remember-step1-username") >= 0);
+  assert.ok(actions.indexOf("remember-step1-username") < actions.indexOf("automatic-login"));
+});
+test("a page-initiated same-origin navigation records at pagehide; Back, Reload, typed addresses and other origins do not", () => {
+  const go = (values, prepare = () => {}, options = formless) => {
+    const p = typedPage(options); prepare(p); p.click(); p.flush(); if (values) p.navigate(values); assert.deepEqual(p.recorded(), []); p.pagehide(); return p.recorded();
+  };
+  assert.deepEqual(go({destination: {url: "https://example.com/password"}}), [user]);
+  assert.deepEqual(go({navigationType: "replace", destination: {url: "https://example.com/password"}}, p => p.page.submit.push(prevent), {}), [user]);
+  assert.deepEqual(go(null), [], "an address typed in the browser");
+  assert.deepEqual(go({isTrusted: false}), []);
+  for (const navigationType of ["reload", "traverse"]) assert.deepEqual(go({navigationType}), []);
+  assert.deepEqual(go({destination: {url: "https://sso.example.net/start"}}), []);
+  // Back inside a single-page app changes the route too.
+  const p = typedPage(formless); p.click(); p.flush(); p.navigate({navigationType: "traverse", destination: {sameDocument: true}});
+  p.route("/"); p.entryChange(); assert.deepEqual(p.recorded(), []);
+});
+test("a native submission that is not a same-origin HTTPS POST in this tab never records", () => {
+  const set = (key, value) => p => { p.form[key] = value; }, method = value => p => { p.form.attributes.method = value; };
+  const cases = {
+    "explicit GET": [{method: "get"}], "explicit GET, prevented": [{method: "GET"}, prevent], "omitted method": [{method: null}], "invalid method": [{method: "put"}],
+    "dialog": [{method: "dialog"}], "formmethod GET": [{button: {attributes: {formmethod: "get"}}}],
+    "empty formmethod": [{button: {attributes: {formmethod: ""}}}], "other origin": [{action: "https://sso.example.net/start"}],
+    "HTTP action": [{action: "http://example.com/session"}], "new tab": [{target: "_blank"}], "a frame": [{target: "sink"}],
+    "formtarget": [{button: {attributes: {formtarget: "_blank"}}}],
+    "handler changes the method": [{}, null, method("get")], "handler removes the method": [{}, null, p => { delete p.form.attributes.method; }],
+    "handler changes the action": [{}, null, set("action", "https://attacker.invalid/")],
+    "handler replaces the value": [{}, null, p => { p.field.value = "other@example.com"; }],
+    "handler removes the form": [{}, null, p => { p.form.isConnected = p.field.isConnected = false; }],
+    "handler hides the username, then GET": [{method: null}, null, p => { p.field.style.display = "none"; }],
+  };
+  for (const [name, [options, handler, change]] of Object.entries(cases)) for (const submit of [p => p.click(), p => p.enter()]) {
+    const p = typedPage(options);
+    if (handler) p.page.submit.push(handler);
+    if (change) p.page.submit.push(() => change(p));
+    submit(p); p.navigate({destination: {url: "https://example.com/session?identifier=x"}}); p.flush(); p.mutate();
+    if (!handler) { p.route("/session"); p.mutate(); p.showPassword(); p.mutate(); }
+    p.pagehide(); assert.deepEqual(p.recorded(), [], name);
+  }
+  // The same GET when the click's own handler already moved the page.
+  const p = typedPage({method: null}); p.page.click.push(() => { p.field.style.display = "none"; });
+  p.click(); p.flush(); p.mutate(); p.pagehide(); assert.deepEqual(p.recorded(), []);
+});
+test("only the user's own text counts", () => {
+  const attempts = {
+    "script value, no event": p => { p.field.value = "script@example.com"; },
+    "script value after typing": p => { p.type(user); p.field.value = "script@example.com"; },
+    "untrusted input event": p => { p.type(user); p.type(user, false); },
+    "cleared by the user": p => { p.type(user); p.type(""); },
+    "text of another field": p => { p.type(user, true, p.add("INPUT", {type: "text", name: "comment"})); p.field.value = user; },
+    "filled by Vault with the same text": p => { p.type(user); p.scope.__vaultInline.filledByVault(p.field); },
+    "invalid value": p => { p.type("person"); p.field.valid = false; },
+    "blank": p => p.type("   "),
+    "257 bytes": p => p.type("a".repeat(257)), "258 bytes": p => p.type("é".repeat(129)),
+  };
+  for (const [name, prepare] of Object.entries(attempts)) {
+    const p = step1Page(); prepare(p); p.click(); p.flush(); p.route("/next"); p.mutate(); p.pagehide();
+    assert.deepEqual(p.recorded(), [], name);
+  }
+  for (const value of ["a".repeat(256), "é".repeat(128)]) { const p = step1Page(); p.type(value); p.click(); p.flush(); assert.deepEqual(p.recorded(), [value]); }
+});
+test("a page with a visible secret field, a second username or another form's submit is no step 1", () => {
+  const pages = {
+    password: p => p.showPassword(), "new password": p => p.showPassword({autocomplete: "new-password"}),
+    code: p => p.showPassword({type: "text", autocomplete: "one-time-code", name: "code"}),
+    "second username": p => p.add("INPUT", {type: "email", name: "email", value: "other@example.com"}),
+    "read-only username": p => { p.field.readOnly = true; }, "hidden username": p => { p.field.box = []; },
+  };
+  for (const [name, prepare] of Object.entries(pages)) {
+    const p = typedPage(); prepare(p); p.click(); p.flush(); p.route("/next"); p.mutate(); assert.deepEqual(p.recorded(), [], name);
+  }
+  // A secret field Vault would not fill now is still on screen; a hidden helper is not.
+  const secrets = {password: {}, "new-password": {autocomplete: "new-password"}, code: {type: "text", autocomplete: "one-time-code", name: "code"}};
+  for (const [name, values] of Object.entries(secrets)) for (const state of ["readOnly", "disabled"]) {
+    for (const act of [p => p.click(), p => p.enter()]) {
+      const shown = typedPage(); shown.showPassword({...values, [state]: true}); act(shown); shown.flush(); shown.route("/next"); shown.mutate(); shown.pagehide();
+      assert.deepEqual(shown.recorded(), [], `${name} ${state}`);
+      for (const hidden of [{box: []}, {attributes: {"aria-hidden": "true"}}, {style: {display: "none", visibility: "visible", opacity: "1"}}]) {
+        const p = typedPage(), helper = p.showPassword({...values, [state]: true, ...hidden}); act(p); p.flush(); assert.deepEqual(p.recorded(), [user], `hidden ${name} ${state}`);
+        assert.equal(p.scope.__vaultDetectFields().inputs.includes(helper), false);
+      }
+    }
+    // Filling still ignores these fields.
+    const p = typedPage(), field = p.showPassword({...values, [state]: true}), found = p.scope.__vaultDetectFields();
+    for (const key of ["inputs", "passwords", "codeFields", "codeTargets"]) assert.equal(found[key].includes(field), false, `${key} ${name} ${state}`);
+  }
+  const p = typedPage(), other = new p.Element("FORM", {action: "https://example.com/search", attributes: {method: "post"}});
+  p.listeners.submit({isTrusted: true, target: other, submitter: null, defaultPrevented: false}); p.flush(); p.route("/search"); p.mutate();
+  assert.deepEqual(p.recorded(), []);
+  // Hidden password helpers and an empty second username do not matter.
+  const q = typedPage(); q.showPassword({attributes: {"aria-hidden": "true"}}); q.add("INPUT", {type: "email", name: "newsletter_email"});
+  q.click(); q.flush(); assert.deepEqual(q.recorded(), [user]);
+});
+test("untrusted events, plain typing and gestures that submit nothing never record", () => {
+  const p = typedPage(formless);
+  p.click(p.next, {isTrusted: false}); p.enter({isTrusted: false}); p.flush(); p.route("/next"); p.mutate(); p.navigate({destination: {url: "https://example.com/x"}}); p.pagehide();
+  assert.deepEqual(p.recorded(), []);
+  const q = typedPage(); q.submit(null, false); q.flush(); q.route("/next"); q.mutate(); q.pagehide(); assert.deepEqual(q.recorded(), []);
+  for (const values of [{isComposing: true}, {shiftKey: true}, {ctrlKey: true}, {metaKey: true}, {altKey: true}, {key: "a"}]) {
+    const r = typedPage(formless); r.enter(values); r.flush(); r.route("/next"); r.mutate(); assert.deepEqual(r.recorded(), [], JSON.stringify(values));
+  }
+  // Cancelled by the page before anything moved: a click, Enter, and the implicit click of Enter.
+  for (const [cancel, act] of [["click", r => r.click()], ["keydown", r => r.enter()], ["click", r => r.enter()]]) {
+    const r = typedPage(); r.page[cancel].push(prevent); act(r); r.flush(); r.route("/later"); r.mutate(); r.pagehide();
+    assert.deepEqual(r.recorded(), [], cancel);
+  }
+});
+test("only a visible, enabled submit or Next button of this step arms it", () => {
+  const press = (values, options = formless) => { const p = typedPage(options), el = p.add("BUTTON", {type: "button", ...values}); p.click(el); p.flush(); p.showPassword(); p.mutate(); return p.recorded(); };
+  assert.deepEqual(press({textContent: "Continue"}), [user]);
+  assert.deepEqual(press({tagName: "DIV", attributes: {role: "button"}, textContent: "Next"}), [user]);
+  for (const values of [{textContent: "Forgot email?"}, {textContent: "Create account"}, {textContent: "Continue with SSO"}, {textContent: "Help"}, {textContent: "Next", box: []},
+    {textContent: "Next", attributes: {"aria-hidden": "true"}}, {textContent: "Next", attributes: {"aria-disabled": "true"}}, {textContent: "Next", disabled: true},
+    {tagName: "A", attributes: {href: "https://example.com/help"}, textContent: "Next"}]) assert.deepEqual(press(values), [], JSON.stringify(values));
+  assert.deepEqual(press({textContent: "Next"}, {}), [], "outside a form that has its own submit button");
+});
+test("a pending step ends after ten seconds, further typing, a script change or an unrelated control", () => {
+  const ends = {
+    "ten seconds": p => p.wait(10000), "further typing": p => p.type("other@example.com"), "retyping the same text": p => p.type(p.field.value),
+    "script value": p => { p.field.value = "script@example.com"; p.mutate(); }, "script value with the move": p => { p.field.value = "script@example.com"; },
+    "script clears it": p => { p.field.value = ""; p.mutate(); }, "untrusted input": p => p.type(p.field.value, false),
+    "Vault's pick": p => p.scope.__vaultInline.filledByVault(p.field), "a link": p => { p.click(p.add("A", {textContent: "Help"})); p.flush(); },
+    "a checkbox": p => { p.click(p.add("INPUT", {type: "checkbox"})); p.flush(); }, "dispose": p => p.dispose(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const p = typedPage(formless); p.click(); p.flush(); end(p); p.route("/next"); p.mutate(); assert.deepEqual(p.recorded(), [], name);
+  }
+  const p = typedPage(formless); p.click(); p.flush(); p.wait(9999);
+  p.click(p.field); p.flush(); p.route("/next"); p.mutate(); assert.deepEqual(p.recorded(), [user], "a click in the field itself changes nothing");
+});
+test("a submit inside an open shadow root is judged like any other", () => {
+  const p = typedPage({shadow: true}); p.click(); p.flush(); assert.deepEqual(p.recorded(), [user]);
+  const q = typedPage({shadow: true, method: null}); q.click(); q.flush(); q.navigate({destination: {url: "https://example.com/session?identifier=x"}}); q.pagehide();
+  assert.deepEqual(q.recorded(), []);
+  assert.ok(q.root.listeners.submit); q.dispose(); assert.equal(q.root.listeners.submit, undefined);
+});
+test("typed text does not outlive the page view, and dispose removes every capture listener", () => {
+  const p = typedPage(); p.pagehide(); p.click(); p.flush(); assert.deepEqual(p.recorded(), [], "restored from the back-forward cache");
+  p.dispose(); for (const name of ["input", "submit", "click", "keydown"]) assert.equal(p.listeners[name], undefined);
+});
+
+// The page turns the focused username field into the next step's field, on the same URL.
+const nextStep = {password: {type: "password", autocomplete: "current-password", name: "password", value: ""},
+  code: {type: "text", autocomplete: "one-time-code", name: "code", maxLength: 6, value: ""}};
+async function openUsernamePicker(safari = false) {
+  const f = fixture({username: true, webkit: false, offsetY: 0, height: 900, top: 100, safari, values: {form: null, checkValidity: () => true}}); await pause();
+  const at = values => ({isTrusted: true, defaultPrevented: false, composedPath: () => [f.input], ...values});
+  f.input.value = "person"; f.windowEvents.get("input")(at()); f.listeners.get("input")(at()); await settle();
+  assert.deepEqual(f.typed().at(-1), ["filter-inline", "public-token", "person"]); f.requests.length = 0;
+  return {...f, enter() { const event = at({key: "Enter"}); f.windowEvents.get("keydown")(event); f.listeners.get("keydown")(event); },
+    become(values) { Object.assign(f.input, values); f.mutate(); }};
+}
+for (const safari of [false, true]) for (const when of ["in the handler", "later"]) {
+  test(`an open username picker becomes the password picker when its field does (${safari ? "Safari" : "Chrome"}, ${when})`, async () => {
+    const f = await openUsernamePicker(safari); f.enter();
+    if (when === "later") await pause();
+    f.become(nextStep.password);
+    assert.equal(f.requests.find(r => r.action === "invalidate-inline").token, "public-token", "the old rows are withdrawn at once");
+    await settle(); await settle();
+    const actions = f.requests.map(r => r.action), open = f.requests.filter(r => r.action === "open-inline");
+    assert.equal(f.requests.filter(r => r.action === "remember-step1-username").map(r => r.username).join(), "person");
+    assert.equal(open.length, 1); assert.deepEqual([open[0].mode, open[0].field, open[0].replaces, "query" in open[0]], ["login", "password", "public-token", false]);
+    assert.ok(actions.indexOf("remember-step1-username") < actions.indexOf("open-inline")); assert.equal(actions.includes("filter-inline"), false);
+    assert.equal(f.frames.length, 2); assert.equal(f.hosts[0].removed, true); assert.equal(f.hosts[1].removed, undefined);
+    assert.equal(f.scope.document.activeElement, f.input); assert.equal(f.verify(), true);
+    f.mutate(); await settle(); assert.equal(f.frames.length, 2, "it stays open");
+    f.scope.__vaultInline.dispose();
+  });
+}
+test("a username picker follows its field to a code, and closes when there is nothing to pick for", async () => {
+  const f = await openUsernamePicker(); f.enter(); await pause(); f.become(nextStep.code); await settle();
+  assert.deepEqual(f.requests.filter(r => r.action === "open-inline").map(r => r.mode), ["code"]); f.scope.__vaultInline.dispose();
+  for (const values of [{...nextStep.password, value: "already-filled"}, {type: "text", autocomplete: "", name: "comment"}, {isConnected: false, getClientRects: () => []}]) {
+    const g = await openUsernamePicker(); g.become(values); await settle();
+    assert.equal(g.hosts[0].removed, true); assert.equal(g.requests.some(r => r.action === "open-inline"), false); g.scope.__vaultInline.dispose();
+  }
+  // A field that is only disabled while the page works keeps its picker.
+  const h = await openUsernamePicker(); h.become({disabled: true}); assert.equal(h.requests.length, 0); h.scope.__vaultInline.dispose();
 });

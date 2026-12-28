@@ -72,6 +72,18 @@ function actionButton(label, action, extra = {}) {
   });
   return button;
 }
+// The list holds only the step-1 username's logins. This asks for the host's other logins.
+function showAllButton() {
+  const button = document.createElement("button"); button.className = "entry all"; button.textContent = "Show all";
+  button.addEventListener("click", event => {
+    if (!event.isTrusted || !active || withdrawn) return;
+    confirmVisible(() => {
+      active = false; button.disabled = true; refinable = false;
+      port.postMessage({action: "show-all"});
+    });
+  });
+  return button;
+}
 function passwordTools(message) {
   tools.replaceChildren();
   if (message.passwordTools) tools.append(actionButton("Generate password", "generate"));
@@ -208,7 +220,9 @@ port.onMessage.addListener(message => {
       active = false; status.textContent = "Card filling is unavailable here."; resize(); return;
     }
     refinable = message.mode === "login";
-    countRows(message.suggestions.length, message.totalCount, cards ? "cards" : "logins");
+    const narrowed = message.mode === "login" && message.narrowed === true;
+    // A narrowed list has its own way to the other logins; the count line is for cut rows.
+    countRows(message.suggestions.length, narrowed ? undefined : message.totalCount, cards ? "cards" : "logins");
     const destination = cards ? `Fills into ${message.recipient}` : "";
     status.textContent = message.suggestions.length || message.passwordTools ? "" : cards ? "No card in Vault." : "No matching login.";
     for (const item of message.suggestions) {
@@ -235,6 +249,7 @@ port.onMessage.addListener(message => {
       });
       entries.append(button);
     }
+    if (narrowed) entries.append(showAllButton());
     if (hadFocus) entries.querySelector("button")?.focus();
   } else if (message.status === "icon") {
     const icon = icons.get(message.itemID);

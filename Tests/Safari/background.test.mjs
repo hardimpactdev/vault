@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 
-function fixture() {
+// `store` is Safari's session storage: it outlives an unloaded background script.
+function fixture(store={}) {
   const tab = {id: 7, active: true, url: 'https://id.laravel.com/login'};
-  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, onNative, visible = true, outcome = null;
+  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, updated, removed, onNative, visible = true, outcome = null;
   const requests = [], injections = [], replies = [], refreshed = [], messages = [], timers = new Set();
   const api = {
+    storage: {session: {async get(key){return {[key]:store[key]};},async set(values){Object.assign(store,values);},async remove(key){delete store[key];}}},
     runtime: {getManifest:()=>({version:'fixture'}),getURL:p=>`safari-web-extension://vault/${p}`,onMessage:{addListener:f=>onMessage=f},onConnect:{addListener:f=>onConnect=f},
       async sendNativeMessage(host, r) { requests.push(r);
         const scripted = await onNative?.(r); if (scripted) return {id:r.id,...scripted};
@@ -23,7 +25,7 @@ function fixture() {
         if (r.action === 'commit') return {id:r.id,status:'committed'};
         return {id:r.id,status:'unlocked'};
       }},
-    tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener(){}}},
+    tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener:f=>removed=f},onUpdated:{addListener:f=>updated=f}},
     scripting:{async executeScript({func,args,files,target}) {
       if (files) {refreshed.push({files,target});return [];}
       if (!args) return [{result:{document:documentID,url:tab.url,visible:true}}];
@@ -45,8 +47,8 @@ function fixture() {
       postMessage:r=>replies.push(r),disconnect(){disconnected=true},onMessage:{addListener:f=>message=f},onDisconnect:{addListener:f=>{disconnect=f}}};
     onConnect(port);return {send:m=>message?.(m),drop:()=>disconnect(),disconnected:()=>disconnected};
   }
-  return {tab,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
-    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),
+  return {tab,store,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
+    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),updated:(...args)=>updated(...args),removed:id=>removed(id),
     dispose(){for(const id of timers)clearTimeout(id)}};
 }
 const tick = () => new Promise(r=>setTimeout(r,20));
@@ -393,4 +395,109 @@ test('the picker height is passed on without a fixed limit, and only real height
     for(const height of [900,-5,NaN,Infinity,'80',undefined])f.port.send({action:'resize',height});await tick();
     assert.deepEqual(f.messages.filter(m=>m.action==='resize-inline').map(m=>m.height),[900,40]);
   } finally {f.dispose()}
+});
+
+// Step 1 of a multi-step login (security-review/70). Only Vault's memory keeps the username.
+const stepOne=(f,extra={},from)=>f.send({action:'remember-step1-username',username:'person@example.com',time:Date.now(),...extra},from);
+const remembered=f=>f.requests.filter(r=>r.action==='remember-username').map(r=>r.username);
+test('a submitted step-1 username goes to Vault once, also when its document is already gone',async()=>{
+  const f=fixture();try {
+    const from={tab:{id:7},frameId:0,url:f.tab.url};f.setDocument('landing');f.tab.url='https://id.laravel.com/password';
+    await stepOne(f,{documentID:'public-document'},from);await tick();
+    const request=f.requests[0];assert.deepEqual([request.action,request.username,request.tab,request.document,request.url,request.allowUnlock],
+      ['remember-username','person@example.com',7,'public-document',f.tab.url,false]);assert.equal(f.requests.length,1);
+  } finally {f.dispose()}
+});
+test('child frames, other origins, old scripts and invalid names never reach Vault',async()=>{
+  const f=fixture();try {
+    for(const from of [{tab:{id:7},frameId:1,url:f.tab.url},{tab:{},frameId:0,url:f.tab.url},{tab:{id:7},frameId:0,url:'https://forge.laravel.com'},{tab:{id:7},frameId:0,url:'http://id.laravel.com'},{tab:{id:7},frameId:0}])await stepOne(f,{},from);
+    for(const extra of [{username:''},{username:'  '},{username:'é'.repeat(129)},{username:{}},{contentVersion:'old'},{documentID:undefined},{time:undefined},{time:NaN},{time:Date.now()-300000}])await stepOne(f,extra);
+    await tick();assert.equal(f.requests.length,0);
+  } finally {f.dispose()}
+});
+test('closing the tab or leaving the origin forgets the step-1 username; the same origin keeps it',async()=>{
+  for(const how of ['close','origin','unknown']) {
+    const f=fixture();try {
+      await stepOne(f);f.updated(7,{status:'loading'},{url:f.tab.url});f.updated(7,{url:'https://id.laravel.com/password'},{});f.updated(7,{title:'x'},{url:'https://forge.laravel.com'});f.updated(8,{status:'loading'},{});await tick();
+      assert.deepEqual(remembered(f),['person@example.com'],how);
+      if(how==='close')f.removed(7);if(how==='origin')f.updated(7,{url:'https://forge.laravel.com/'},{});if(how==='unknown')f.updated(7,{status:'loading'},{});
+      await tick();assert.deepEqual(remembered(f),['person@example.com',undefined],how);assert.equal(f.requests.at(-1).url,'https://id.laravel.com');assert.deepEqual(f.store,{});
+      f.removed(7);await tick();assert.equal(remembered(f).length,2);
+    } finally {f.dispose()}
+  }
+});
+test('a password list waits for the step-1 username and names its field',async()=>{
+  const f=await listing('',{field:'password',load:false});try {
+    await stepOne(f);f.port.send({action:'load'});await tick();
+    assert.deepEqual(f.requests.map(r=>r.action),['remember-username','list']);assert.equal(f.requests[1].field,'password');assert.equal('showAll' in f.requests[1],false);
+  } finally {f.dispose()}
+  const g=await listing();try {assert.equal(g.requests[0].field,'username');} finally {g.dispose()}
+});
+test('Show all takes the new offer before the narrowed one goes, so an unused unlock survives',async()=>{
+  for(const ids of [['one'],[]]) {
+    const f=await listing('',{field:'password'});try {
+      const first=f.lists[0].reply(ids,{narrowed:true,totalCount:2});await tick();
+      assert.equal(f.shown()[0].narrowed,true);assert.equal(f.shown()[0].totalCount,2);
+      f.port.send({action:'show-all'});f.port.send({action:'show-all'});await tick();
+      assert.equal(f.lists.length,2);assert.equal(f.requests.filter(r=>r.action==='list')[1].showAll,true);assert.equal(f.lists[1].allowUnlock,false);
+      f.port.send({action:'select',itemID:'one'});await tick();assert.deepEqual(f.selects(),[],'the narrowed rows are gone');
+      assert.deepEqual([...f.held],[first]);const second=f.lists[1].reply(['one','two'],{narrowed:false});await tick();
+      assert.deepEqual([...f.held],[second]);assert.equal(f.relocked(),false);
+      assert.equal('narrowed' in f.shown()[1],false);assert.equal('filterUpdate' in f.shown()[1],false);
+      f.port.send({action:'show-all'});await tick();assert.equal(f.lists.length,2);
+      f.port.send({action:'select',itemID:'two'});await tick();assert.deepEqual(f.selects(),[[second,'two']]);
+    } finally {f.dispose()}
+  }
+});
+test('Show all is refused on a covered picker and on lists that are not narrowed',async()=>{
+  const f=await listing('',{field:'password'});try {
+    f.port.send({action:'show-all'});f.lists[0].reply(['one'],{narrowed:true,totalCount:2});await tick();assert.equal(f.lists.length,1);
+    f.setVisible(false);f.port.send({action:'show-all'});await tick();assert.equal(f.lists.length,1);assert.equal(f.replies.at(-1).status,'error');
+  } finally {f.dispose()}
+  const g=await listing();try {
+    g.lists[0].reply(['one'],{narrowed:true});await tick();assert.equal('narrowed' in g.shown()[0],false);
+    g.port.send({action:'show-all'});await tick();assert.equal(g.lists.length,1);
+  } finally {g.dispose()}
+});
+// The background script is unloaded and starts again; Vault and Safari's session storage live on.
+for(const how of ['close','origin'])test(`a restarted background still forgets the step-1 username (${how})`,async()=>{
+  const f=fixture(),submitted=Date.now();let g;try {
+    await stepOne(f,{time:submitted});await tick();assert.equal(f.requests[0].time,submitted);
+    assert.deepEqual(JSON.parse(JSON.stringify(f.store)),{'vault-step1:7':{origin:'https://id.laravel.com',document:'public-document',time:submitted}},'the username is never stored');
+    g=fixture(f.store);g.updated(7,{status:'loading'},{url:f.tab.url});g.updated(7,{url:'https://id.laravel.com/password'},{});g.updated(8,{url:'https://forge.laravel.com'},{});g.removed(8);await tick();
+    assert.equal(g.requests.length,0,'the same origin, and other tabs, keep it');
+    if(how==='close')g.removed(7);else g.updated(7,{url:'https://forge.laravel.com/'},{});await tick();
+    assert.deepEqual(g.requests.map(r=>[r.action,r.username,r.tab,r.url]),[['remember-username',undefined,7,'https://id.laravel.com']]);assert.deepEqual(f.store,{});
+    g.removed(7);await tick();assert.equal(g.requests.length,1);
+  } finally {f.dispose();g?.dispose()}
+});
+test('an entry that Vault has already let expire is dropped without a request',async()=>{
+  const g=fixture({'vault-step1:7':{origin:'https://id.laravel.com',document:'public-document',time:Date.now()-300000}});try {
+    g.removed(7);await tick();assert.equal(g.requests.length,0);assert.deepEqual(g.store,{});
+  } finally {g.dispose()}
+});
+test('a password picker that replaces an open username picker narrows, shows all, and keeps an unused unlock',async()=>{
+  const f=await listing('pub');try {
+    const first=f.lists[0].reply(['public','public-two']);await tick();
+    await f.invalidate({edit:1});await stepOne(f,{username:'public'});
+    const {token}=await f.send({action:'open-inline',mode:'login',field:'password',replaces:f.token});f.port.drop();
+    const port=f.connect(token);port.send({action:'load'});await tick();
+    assert.deepEqual([...f.held],[first],'held until the next list');assert.equal(f.relocked(),false);
+    f.port.send({action:'select',itemID:'public'});await tick();assert.deepEqual(f.selects(),[],'the username rows are withdrawn');
+    const list=f.requests.filter(r=>r.action==='list').at(-1);assert.deepEqual([list.field,list.query],['password',undefined]);
+    assert.ok(f.requests.findIndex(r=>r.action==='remember-username')<f.requests.indexOf(list));
+    const second=f.lists[1].reply(['public'],{narrowed:true,totalCount:2});await tick();assert.deepEqual([...f.held],[second]);assert.equal(f.shown().at(-1).narrowed,true);
+    port.send({action:'show-all'});await tick();const third=f.lists[2].reply(['public','public-two'],{narrowed:false});await tick();
+    assert.deepEqual([...f.held],[third]);assert.equal(f.relocked(),false);assert.equal(f.shown().at(-1).suggestions.length,2);
+    await f.send({action:'close-inline',token});await tick();assert.equal(f.held.size,0);
+  } finally {f.dispose()}
+});
+test('an offer is handed over only to its own document, and not kept when no picker opens',async()=>{
+  for(const [extra,from,left] of [[{},{tab:{id:8},frameId:0},1],[{},{tab:{id:7},frameId:3},1],[{documentID:'other'},undefined,1],[{contentVersion:'old'},undefined,0],[{mode:'code'},undefined,0]]) {
+    const f=await listing();try {
+      f.lists[0].reply(['one']);await tick();
+      await f.send({action:'open-inline',mode:'login',field:'password',replaces:f.token,...extra},from&&{url:f.tab.url,...from});await tick();
+      assert.equal(f.held.size,left,JSON.stringify([extra,from]));
+    } finally {f.dispose()}
+  }
 });

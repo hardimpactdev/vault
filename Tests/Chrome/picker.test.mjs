@@ -283,3 +283,34 @@ test("the list that follows a withdrawn pick settles in full",()=>{
   p.ids.entries.children[1].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-0"]);
   p.wait(300);p.ids.entries.children[1].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-0","public-1"]);
 });
+
+const narrowed=(suggestions,totalCount=5)=>list(suggestions,{totalCount,narrowed:true});
+const showAll=p=>p.ids.entries.children.find(el=>el.textContent==="Show all");
+const asked=p=>p.messages.filter(m=>m.action==="show-all").length;
+test("a narrowed list ends with Show all, with and without matching rows; no other list has it",()=>{
+  for(const rows of [logins(1),[]]){
+    const p=picker();p.clipFrame(900);p.receive(narrowed(rows));
+    assert.equal(p.ids.entries.children.length,rows.length+1);assert.equal(p.ids.entries.children.at(-1),showAll(p));
+    assert.equal(p.ids.status.textContent,rows.length?"":"No matching login.");
+    assert.equal(p.ids.more.hidden,true,"typing cannot narrow a password list");
+    assert.equal(p.messages.at(-1).height,12+45*(rows.length+1)+(rows.length?0:30),"the frame has room for it");
+    p.wait(600);showAll(p).events.click({isTrusted:true});showAll(p).events.click({isTrusted:true});
+    assert.equal(asked(p),1);assert.deepEqual({...p.messages.at(-1)},{action:"show-all"});
+    p.receive(list(logins(5)));assert.equal(showAll(p),undefined);assert.equal(p.ids.entries.children.length,5);
+    p.ids.entries.children[4].events.click({isTrusted:true});assert.deepEqual(selected(p),[],"the new rows settle first");
+    p.wait(600);p.ids.entries.children[4].events.click({isTrusted:true});assert.deepEqual(selected(p),["public-4"]);
+  }
+  for(const message of [list(logins(1),{totalCount:5}),list(logins(1),{narrowed:false}),{...narrowed(logins(1)),mode:"code"},{...narrowed([]),narrowed:"true"}]){
+    const p=picker();p.receive(message);assert.equal(showAll(p),undefined);
+  }
+});
+test("Show all needs a trusted click on a settled, uncovered picker",()=>{
+  let p=picker();p.receive(narrowed([]));p.wait(600);showAll(p).events.click({isTrusted:false});assert.equal(asked(p),0);
+  p=picker();p.receive(narrowed([]));p.wait(200);showAll(p).events.click({isTrusted:true});assert.equal(asked(p),0);
+  assert.match(p.ids.status.textContent,/covered or just changed/);
+  p=picker({occlusion:true});p.receive(narrowed(logins(1)));p.seen(false);p.wait(2000);showAll(p).events.click({isTrusted:true});p.wait(300);assert.equal(asked(p),0,"covered");
+  p.seen(true);p.wait(600);showAll(p).events.click({isTrusted:true});p.seen(false);p.wait(300);assert.equal(asked(p),0,"covered right after the click");
+  p.seen(true);p.wait(600);const stale=showAll(p);stale.events.click({isTrusted:true});p.receive({status:"locked"});p.wait(300);assert.equal(asked(p),0,"locked meanwhile");
+  p.receive(narrowed(logins(1)));p.wait(600);showAll(p).events.click({isTrusted:true});assert.equal(asked(p),0);p.wait(200);assert.equal(asked(p),1);
+  p.ids.entries.children[0].events.click({isTrusted:true});p.wait(300);assert.deepEqual(selected(p),[],"the narrowed rows are gone");
+});

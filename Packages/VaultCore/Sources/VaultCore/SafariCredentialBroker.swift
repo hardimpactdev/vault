@@ -20,6 +20,10 @@ import UniformTypeIdentifiers
         let revision: UUID?
         var nextPassword: Bool
     }
+    /// The username the user submitted on a login's first step (security-review/70). It lives
+    /// only here, for one profile, tab and exact origin.
+    private struct Step1User { let origin: String, username: String, until: Date }
+    private var step1Users: [String: Step1User] = [:]
     private struct PasswordProposal {
         let scope: String, origin: String, account: String, password: String, until: Date
         let username: String
@@ -71,6 +75,7 @@ import UniformTypeIdentifiers
     public func invalidate() {
         generation = UUID(); offers.removeAll(); recent.removeAll(); expiryTask?.cancel()
         passwords.removeAll(); passwordExpiry?.cancel(); passwordExpiry = nil
+        step1Users.removeAll()
         provisional = false
         if let owner = unlockRequest {
             unlockRequest = nil
@@ -97,6 +102,8 @@ import UniformTypeIdentifiers
     private func adoptSnapshot() {
         guard offerRevision != vault.authorizationGeneration else { return }
         offers.removeAll(); recent.removeAll(); passwords.removeAll()
+        // The first unlock keeps what was typed while locked. A lock since then does not.
+        if wasUnlocked { step1Users.removeAll() }
         offerRevision = vault.authorizationGeneration
     }
 
@@ -114,10 +121,13 @@ import UniformTypeIdentifiers
         if !vault.isUnlocked {
             if let owner = unlockRequest { unlockRequest = nil; provisional = false; vault.stopObservingLock(for: owner) }
             offers.removeAll(); recent.removeAll()
-            if wasUnlocked { passwords.removeAll() }
+            if wasUnlocked { passwords.removeAll(); step1Users.removeAll() }
         }
         wasUnlocked = vault.isUnlocked
         passwords = passwords.filter { now < $0.value.until && $0.value.account == account }
+        // Another origin in this tab ends the sign-in, as expiry does.
+        step1Users = step1Users.filter { now < $0.value.until && ($0.key != r.scope || $0.value.origin == r.origin) }
+        if r.action == "remember-username" { return reply(rememberUsername(r, now: now)) }
         if r.action == "stage-save" {
             guard let password = r.password, let username = r.username, vault.cache != nil,
                   !passwords.values.contains(where: { $0.scope == r.scope && $0.saving }) else { return reply("error", "Finish the current save first.") }
@@ -196,10 +206,10 @@ import UniformTypeIdentifiers
             }
         }
         guard vault.isUnlocked else { return reply("locked", vault.error) }
-        wasUnlocked = true
         // A shared desktop session can adopt another snapshot between steps.
         // An independent provider can still hold the old one in memory.
         adoptSnapshot()
+        wasUnlocked = true
         guard (r.action == "icon" ? vault.checkExternalStatus() : vault.canReleaseCredentials()) else {
             invalidate()
             return reply("locked")
@@ -228,8 +238,11 @@ import UniformTypeIdentifiers
             let groups = LoginMatchGroups(items: items, services: [r.url], preferredID: preferred)
             // Exact-host matches only, as in Chrome (note 12). A login that only shares the
             // registrable domain stays in the app's chooser, where it is marked as related.
+            let step = r.field == "password" && r.showAll != true
+                ? InlineLoginSearch.matching(groups.exact, username: step1Username(r, in: items)) : groups.exact
+            let narrowed = step.count < groups.exact.count
             let matches = switch r.mode {
-            case "login": InlineLoginSearch.filter(groups.exact, query: r.query)
+            case "login": InlineLoginSearch.filter(step, query: r.query)
             case "new-password": [VaultItem]()
             default: Array(groups.exact.prefix(40))
             }
@@ -244,7 +257,8 @@ import UniformTypeIdentifiers
                                   ids: Set(suggestions.map(\.id)), revisions: vault.itemRevisions, until: now.addingTimeInterval(60))
             var result = reply("suggestions"); result.token = token
             result.suggestions = suggestions
-            if r.mode == "login" { result.totalCount = matches.count }
+            if r.mode == "login" { result.totalCount = narrowed ? groups.exact.count : matches.count }
+            if r.field == "password" { result.narrowed = narrowed }
             return result
         }
         if r.action == "commit" {
@@ -254,6 +268,7 @@ import UniformTypeIdentifiers
                   r.mode == "code" ? r.stage == "code" : ["username", "password"].contains(r.stage ?? "") else { return reply("error") }
             if r.mode == "code" { recent.removeValue(forKey: r.scope) }
             else {
+                step1Users.removeValue(forKey: r.scope) // The pick replaces a typed username.
                 recent[r.scope] = Recent(origin: r.origin!, itemID: id, until: now.addingTimeInterval(300), revision: vault.itemRevisions[id], nextPassword: r.stage == "username")
             }
             if ownsSession && provisional {
@@ -308,6 +323,34 @@ import UniformTypeIdentifiers
                               ids: [item.id], revisions: vault.itemRevisions, until: now.addingTimeInterval(30), receipt: true)
         var result = reply("ok"); result.token = token; result.itemID = item.id; result.credential = credential
         return result
+    }
+    /// Allowed while locked, like `stage-save`: it stores the user's own text and reads nothing.
+    private func rememberUsername(_ r: SafariFillRequest, now: Date) -> String {
+        let username = (r.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !username.isEmpty, let origin = r.origin, let time = r.time else {
+            step1Users.removeValue(forKey: r.scope)
+            return "forgotten"
+        }
+        // The five minutes began with the user's submission. Queuing, or starting this app for
+        // the request, does not extend them.
+        let until = min(Date(timeIntervalSince1970: time / 1000), now).addingTimeInterval(300)
+        guard now < until else { return "expired" }
+        // The typed account replaces an earlier pick; its password must not follow.
+        recent.removeValue(forKey: r.scope)
+        step1Users[r.scope] = Step1User(origin: origin, username: username, until: until)
+        // Clears it even if Safari never sends another message.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(until.timeIntervalSince(now) + 1))
+            guard let self else { return }
+            self.step1Users = self.step1Users.filter { Date.now < $0.value.until }
+        }
+        return "remembered"
+    }
+    /// The active step 1 of this tab and origin: the submitted username, or Vault's pick.
+    private func step1Username(_ r: SafariFillRequest, in items: [VaultItem]) -> String? {
+        if let typed = step1Users[r.scope] { return typed.username }
+        guard let pick = recent[r.scope], pick.origin == r.origin, pick.nextPassword else { return nil }
+        return items.first { $0.id == pick.itemID }?.username
     }
     private func passwordRequest(_ r: SafariFillRequest, now: Date) async -> SafariFillResponse {
         func reply(_ status: String, _ message: String? = nil) -> SafariFillResponse {

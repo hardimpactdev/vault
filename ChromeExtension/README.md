@@ -115,10 +115,15 @@ No vault cryptography uses that code or library.
   and is created only after an actual username-only fill. It cannot be inferred
   from the generic recent-account hint.
   This storage stays restricted to trusted extension contexts. Tab closure clears
-  the reference; extension reload/browser restart clears session storage. Names,
-  passwords, codes and OTP seeds are never stored there. Matching is rechecked
+  the reference; extension reload/browser restart clears session storage. Login
+  names, passwords, codes and OTP seeds are never stored there. Matching is rechecked
   after unlock. Automatic attempts also retain only the tab/document reference
   to prevent a worker restart from repeating a cancelled prompt.
+- The one username in session storage is what the user typed and submitted on the
+  first step of a login, for its tab and exact origin, for at most five minutes.
+  The step-2 password list shows only that username's logins, with **Show all**
+  for the others. The `alarms` permission clears it when the worker is suspended.
+  See [note 70](../security-review/70-step1-username.md).
 - Laravel AuthKit's transparent interactive OTP input is supported only when it
   covers the expected decorative slots and is the actual pointer hit target.
   Hidden and noninteractive code fields remain blocked. Automatic-fill feedback

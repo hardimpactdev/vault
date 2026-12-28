@@ -138,12 +138,12 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     return others.some(other => other !== el && cardHint(other)?.role === "cc-number" && visible(other)) ? hint.role : null;
   }
   const numeric = el => ["numeric", "decimal"].includes(el.inputMode) || el.type === "number" || /\\d|\[0-9\]/.test(el.pattern ?? "");
-  function splitCodeGroup(marker) {
-    if (!["text", "tel", "number"].includes(marker.type) || !visible(marker)) return null;
+  function splitCodeGroup(marker, account = false) {
+    if (!["text", "tel", "number"].includes(marker.type) || !visible(marker, account)) return null;
     const boundary = marker.closest?.("fieldset,[role=group]") ?? marker.form;
     for (let container = nodeParent(marker); container; container = nodeParent(container)) {
       const all = queryAll(container, "input");
-      const group = all.filter(el => visible(el) && ["text", "tel", "number"].includes(el.type));
+      const group = all.filter(el => visible(el, account) && ["text", "tel", "number"].includes(el.type));
       if (group.length > 8) return null;
       if (group.length >= 6 && group.includes(marker) && !group.some(el =>
         unrelatedCode(tokens(`${el.name} ${el.id} ${labelText(el)}`)))) {
@@ -183,7 +183,7 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     if (explicitCode(el)) return "code";
     if (el.type === "password") return score.code >= 20 ? "code" : "password";
     if (score.password >= 20 && score.password > score.code) return "password";
-    return score.code >= 6 && score.code > score.username ? "code" : score.username >= 6 ? "username" : splitCodeGroup(el) ? "code" : null;
+    return score.code >= 6 && score.code > score.username ? "code" : score.username >= 6 ? "username" : splitCodeGroup(el, account) ? "code" : null;
   }
   // Safari's explicit save and generation flows require unambiguous fields
   // on one form. Only an explicit new/confirmation field can receive a secret.
@@ -409,6 +409,23 @@ globalThis.__vaultFormPolicy = (() => {
     return [...buttons].filter(button => button.form === form);
   }
 
+  // How clearly a button submits a login step. 0 for hidden buttons and for decoys: account
+  // recovery, sign-up, other sign-in methods and links to another page.
+  function submitScore(button, visible, pageURL) {
+    if (!visible(button, true) || button.getAttribute("aria-hidden") === "true") return 0;
+    const label = `${button.textContent ?? ""} ${button.value ?? ""} ${button.getAttribute("aria-label") ?? ""}`.toLowerCase();
+    if (/forgot|sign\s*up|register|create\s+account|use\s+another|another\s+method|\bsso\b|single.sign.on|social|(?:sign\s*in|log\s*in|continue)\s+with(?!\s+e?mail\b)/.test(label)) return 0;
+    if (button.hasAttribute?.("href")) {
+      try {
+        const destination = new URL(button.getAttribute("href"), pageURL), page = new URL(pageURL);
+        if (destination.origin !== page.origin || destination.pathname !== page.pathname || destination.search !== page.search) return 0;
+      }
+      catch { return 0; }
+    }
+    return (["submit", "image"].includes(button.type) ? 20 : 0) +
+      (/\b(sign\s*in|log\s*in|continue|next|verify|submit|inloggen|anmelden)\b/.test(label) ? 10 : 0);
+  }
+
   function preflight(form, field, {requirePost = false, submitter} = {}) {
     const allowed = button => {
       const {canFill, canPost} = destination(form, button);
@@ -432,7 +449,7 @@ globalThis.__vaultFormPolicy = (() => {
 
   const allowedAction = el => !el.form || preflight(el.form, el);
   return {formProperty, connectedForm, formInputs, formControls, controls, queryAll, listen, unlisten,
-    destination, safeSubmission, preflight, allowedAction};
+    destination, submitScore, safeSubmission, preflight, allowedAction};
 })();
 
 // A submit can run synchronously inside the first input handler or much later,
@@ -763,7 +780,7 @@ globalThis.__vaultFillPlan = (() => {
 // to fill without inheriting permission to submit.
 globalThis.__vaultAutoSubmit = (() => {
   const {formProperty, formControls, controls, queryAll, listen, unlisten,
-    destination, allowedAction} = globalThis.__vaultFormPolicy;
+    destination, submitScore, allowedAction} = globalThis.__vaultFormPolicy;
 
   function submissionPlan(targets, detection, expectedURL) {
     const {inputs, classify, visible} = detection;
@@ -771,20 +788,7 @@ globalThis.__vaultAutoSubmit = (() => {
     if (inputs.some(el => classify(el) === "new-password") || targets.some(el => !el.isConnected)) return null;
     const form = targets[0]?.form ?? null;
     if (targets.some(el => (el.form ?? null) !== form)) return null;
-    const score = button => {
-      if (!visible(button, true) || button.getAttribute("aria-hidden") === "true") return 0;
-      const label = `${button.textContent ?? ""} ${button.value ?? ""} ${button.getAttribute("aria-label") ?? ""}`.toLowerCase();
-      if (/forgot|sign\s*up|register|create\s+account|use\s+another|another\s+method|\bsso\b|single.sign.on|social|(?:sign\s*in|log\s*in|continue)\s+with(?!\s+e?mail\b)/.test(label)) return 0;
-      if (button.hasAttribute?.("href")) {
-        try {
-          const destination = new URL(button.getAttribute("href"), expectedURL), page = new URL(expectedURL);
-          if (destination.origin !== page.origin || destination.pathname !== page.pathname || destination.search !== page.search) return 0;
-        }
-        catch { return 0; }
-      }
-      return (["submit", "image"].includes(button.type) ? 20 : 0) +
-        (/\b(sign\s*in|log\s*in|continue|next|verify|submit|inloggen|anmelden)\b/.test(label) ? 10 : 0);
-    };
+    const score = button => submitScore(button, visible, expectedURL);
     let scope = form ?? targets[0]?.parentElement;
     while (scope && scope !== form && !targets.every(el => nodeContains(scope, el))) scope = parent(scope);
     let buttons = [];
@@ -965,6 +969,7 @@ globalThis.__vaultFillExecutor = (() => {
           return {error: "The form changed while filling. Check the fields before continuing."};
         }
         if (!write(el, value, {sensitive: sensitive(el), unchanged: el.value === value, splitCode})) return {error: "Vault cannot protect this form."};
+        globalThis.__vaultInline?.filledByVault?.(el);
       }
       const stage = mode === "code" ? {} : {loginStage: passwords.length ? "password" : "username"};
       if (observation && auto.handled(observation, mode, targets, expectedURL)) return {filled: true, ...stage};
