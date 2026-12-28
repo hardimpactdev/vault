@@ -118,6 +118,11 @@ import UniformTypeIdentifiers
         }
         return step1Users[r.scope]?.username
     }
+    /// Ends a login that waits for its password, whether its step 1 was typed or picked.
+    private func endStep1(_ scope: String) {
+        step1Users.removeValue(forKey: scope)
+        if recent[scope]?.nextPassword == true { recent.removeValue(forKey: scope) }
+    }
     private func adoptSnapshot() {
         guard offerRevision != vault.authorizationGeneration else { return }
         offers.removeAll(); recent.removeAll(); passwords.removeAll()
@@ -156,8 +161,8 @@ import UniformTypeIdentifiers
         step1Users = step1Users.filter { now < $0.value.until }
         if r.action == "remember-username" {
             let username = (r.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            // No username: the tab closed.
-            guard !username.isEmpty else { step1Users.removeValue(forKey: r.scope); return reply("forgotten") }
+            // No username: the tab closed or left the origin.
+            guard !username.isEmpty else { endStep1(r.scope); return reply("forgotten") }
             step1Users[r.scope] = Step1User(origin: r.origin!, username: username, until: now.addingTimeInterval(300))
             // Whatever Vault filled in this tab before belongs to another attempt: neither its
             // password nor its verification code may follow the account the user typed.
@@ -167,9 +172,8 @@ import UniformTypeIdentifiers
         }
         // The tab moved to another origin. Only requests from a live page count: a late cancel
         // for the page before it does not.
-        if ["list", "continue"].contains(r.action), let step1 = step1Users[r.scope], step1.origin != r.origin {
-            step1Users.removeValue(forKey: r.scope)
-        }
+        if ["list", "continue"].contains(r.action),
+           [step1Users[r.scope]?.origin, recent[r.scope]?.origin].contains(where: { $0 != nil && $0 != r.origin }) { endStep1(r.scope) }
         if r.action == "discard-save" {
             if let token = r.token, passwords[token]?.matches(r, account: account, now: now) == true,
                passwords[token]?.saving == false { passwords.removeValue(forKey: token) }

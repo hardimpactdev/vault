@@ -22,8 +22,8 @@ globalThis.chrome ??= globalThis.browser;
   let edit = 0;
   const filterDelay = 150;
   // Step 1 of a login (security-review/70). `trustedValues` holds the text the user last typed
-  // in each username field. `step1` is a submission the user started, until the page proves it
-  // by moving on. Both stay here; only a submitted username is sent, once.
+  // in each username field. `step1` is a submission the user started, until the page submits its
+  // form or moves on. Both stay here; only a submitted username is sent, once.
   let trustedValues = new WeakMap(), typedUsername = false, step1 = null, step1Timer;
   const step1Window = 10000, maxUsernameBytes = 256;
   const passiveKeys = ["Enter", "Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"];
@@ -174,13 +174,14 @@ globalThis.chrome ??= globalThis.browser;
     if (!event.isTrusted || el.tagName !== "INPUT" || !el.value || classify(el) !== "username") { trustedValues.delete(el); return; }
     trustedValues.set(el, el.value); typedUsername = true;
   }
-  const secretField = el => el.type === "password" || classify(el) === "new-password";
+  // On screen counts, also while the page keeps the field disabled or read-only.
+  const secretField = el => visible(el, true) && (el.type === "password" || ["password", "new-password", "code"].includes(classify(el, true)));
   // The username of a page that asks for nothing else, while it is exactly what the user typed.
   function typedStep1() {
     const policy = globalThis.__vaultFormPolicy;
     if (!typedUsername || !policy || !globalThis.__vaultAutoSubmit) return null;
     const fields = detector();
-    if (fields.passwords.length || fields.codeFields.length || fields.inputs.some(secretField)) return null;
+    if (fields.allInputs.some(secretField)) return null;
     const filled = fields.usernames.filter(el => el.value), el = filled[0];
     if (filled.length !== 1 || el.value !== trustedValues.get(el) || !el.checkValidity() || !policy.allowedAction(el)) return null;
     const username = el.value.trim();
@@ -189,32 +190,61 @@ globalThis.chrome ??= globalThis.browser;
   }
   function armStep1(typed, how = {}) {
     discardStep1();
-    if (!typed) return null;
+    if (!typed) return;
     const {el, value, username} = typed;
     step1 = {el, value, username, url: location.href, ...how};
     step1Timer = setTimeout(discardStep1, step1Window);
-    return step1;
   }
   function sendStep1() {
     const {username} = step1;
     discardStep1();
     send({action: "remember-step1-username", username});
   }
-  // Whether the page moved on from the submitted username. A lone "#" is a link without a target.
-  function step1Passed({el, value, url}) {
-    const address = value => value.replace(/#$/, "");
-    if (address(location.href) !== address(url)) return true;
+  // Whether the page now asks for something else. It showed no secret field when this began.
+  function step1Passed({el, value}) {
     const fields = detector();
-    if (fields.inputs.some(secretField)) return true;
+    if (fields.allInputs.some(secretField)) return true;
     // A redraw can replace the field with a copy of itself; that is still step 1.
     return (!el.isConnected || !visible(el, true)) && !fields.usernames.some(other => other !== el && other.value === value);
   }
+  // A navigation that the page started to another address of this origin. True, false, or null
+  // if it does not decide anything. A form that is sent by GET is no login step, also when a
+  // script sends it without a submit event.
+  function step1Moved({el, value, url}, {destination, defaultPrevented}) {
+    if (defaultPrevented) return null;
+    // A lone "#" is a link without a target.
+    const address = value => value.replace(/#$/, ""), to = new URL(destination.url), {form} = el;
+    if (to.origin !== location.origin) return false;
+    if (destination.sameDocument && address(to.href) === address(url)) return null;
+    const {safeSubmission, formProperty} = globalThis.__vaultFormPolicy;
+    return !form || safeSubmission(form, null) || to.pathname !== new URL(formProperty(form, "action"), location.href).pathname ||
+      to.searchParams.get(el.name) !== value;
+  }
   // Runs before anything that can open or fill step 2, so the worker hears of step 1 first.
+  // That the page goes away proves nothing: the user can reload it or go back.
   function settleStep1(leaving = false) {
     if (!step1) return;
-    const {el, value, click} = step1;
-    if (click?.defaultPrevented || (el.value && el.value !== value)) discardStep1();
-    else if (leaving || step1Passed(step1)) sendStep1();
+    const {el, value, click, submit, move} = step1;
+    if (click?.defaultPrevented || (el.value && el.value !== value)) return discardStep1();
+    if (submit && !submit.defaultPrevented && submit.target.isConnected !== false) {
+      // The browser sends the form as the page's handlers leave it: a method they changed counts.
+      const safe = globalThis.__vaultFormPolicy.safeSubmission(submit.target, submit.submitter);
+      if (!submit.eventPhase) return safe && el.value === value ? sendStep1() : discardStep1();
+      if (!safe) return; // A handler can still cancel it.
+    }
+    if (move && !move.eventPhase) {
+      step1.move = null;
+      const moved = step1Moved(step1, move);
+      if (moved !== null) return moved ? sendStep1() : discardStep1();
+    }
+    if (!leaving && step1Passed(step1)) sendStep1();
+  }
+  // The browser reports reloads and history steps as such, and its own address bar not at all.
+  function onNavigate(event) {
+    if (!step1 || event.downloadRequest != null) return;
+    if (["reload", "traverse"].includes(event.navigationType)) return discardStep1();
+    step1.move = event;
+    setTimeout(settleStep1, 0);
   }
   function onSubmit(event) {
     if (!event.isTrusted) return;
@@ -224,12 +254,9 @@ globalThis.chrome ??= globalThis.browser;
     const typed = armed ?? typedStep1();
     if (!typed || typed.el.form !== form || !globalThis.__vaultFormPolicy.allowedAction(typed.el) ||
         (event.submitter && globalThis.__vaultAutoSubmit.decoy(event.submitter))) return discardStep1();
-    const current = armStep1(typed);
+    armStep1(typed, {submit: event});
     // Decided after the page's handlers. A cancelled submit waits for the page to move on.
-    setTimeout(() => {
-      if (step1 !== current || event.defaultPrevented) return;
-      if (current.el.value === current.value) sendStep1(); else discardStep1();
-    }, 0);
+    setTimeout(settleStep1, 0);
   }
   function onClick(event) {
     if (!event.isTrusted || !typedUsername) return;
@@ -488,6 +515,7 @@ globalThis.chrome ??= globalThis.browser;
   globalThis.visualViewport?.addEventListener("resize", position);
   globalThis.visualViewport?.addEventListener("scroll", position);
   addEventListener("pagehide", onPageHide);
+  globalThis.navigation?.addEventListener("navigate", onNavigate);
   addEventListener("message", onPickerMessage);
   chrome.runtime.onMessage.addListener(onMessage);
   function automaticFill(mode) {
@@ -572,6 +600,7 @@ globalThis.chrome ??= globalThis.browser;
     globalThis.visualViewport?.removeEventListener("resize", position);
     globalThis.visualViewport?.removeEventListener("scroll", position);
     removeEventListener("pagehide", onPageHide);
+    globalThis.navigation?.removeEventListener("navigate", onNavigate);
     removeEventListener("message", onPickerMessage);
     chrome.runtime.onMessage.removeListener(onMessage);
   }

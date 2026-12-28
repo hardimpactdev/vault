@@ -138,12 +138,12 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     return others.some(other => other !== el && cardHint(other)?.role === "cc-number" && visible(other)) ? hint.role : null;
   }
   const numeric = el => ["numeric", "decimal"].includes(el.inputMode) || el.type === "number" || /\\d|\[0-9\]/.test(el.pattern ?? "");
-  function splitCodeGroup(marker) {
-    if (!["text", "tel", "number"].includes(marker.type) || !visible(marker)) return null;
+  function splitCodeGroup(marker, account = false) {
+    if (!["text", "tel", "number"].includes(marker.type) || !visible(marker, account)) return null;
     const boundary = marker.closest?.("fieldset,[role=group]") ?? marker.form;
     for (let container = nodeParent(marker); container; container = nodeParent(container)) {
       const all = queryAll(container, "input");
-      const group = all.filter(el => visible(el) && ["text", "tel", "number"].includes(el.type));
+      const group = all.filter(el => visible(el, account) && ["text", "tel", "number"].includes(el.type));
       if (group.length > 8) return null;
       if (group.length >= 6 && group.includes(marker) && !group.some(el =>
         unrelatedCode(tokens(`${el.name} ${el.id} ${labelText(el)}`)))) {
@@ -183,7 +183,7 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     if (explicitCode(el)) return "code";
     if (el.type === "password") return score.code >= 20 ? "code" : "password";
     if (score.password >= 20 && score.password > score.code) return "password";
-    return score.code >= 6 && score.code > score.username ? "code" : score.username >= 6 ? "username" : splitCodeGroup(el) ? "code" : null;
+    return score.code >= 6 && score.code > score.username ? "code" : score.username >= 6 ? "username" : splitCodeGroup(el, account) ? "code" : null;
   }
   // Safari's explicit save and generation flows require unambiguous fields
   // on one form. Only an explicit new/confirmation field can receive a secret.

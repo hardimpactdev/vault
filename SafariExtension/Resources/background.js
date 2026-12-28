@@ -8,9 +8,21 @@ const captureSources = new Map();
 const attempts = new Set();
 const pending = new Set();
 const refreshedDocuments = new Map();
-// Typed step-1 usernames live in Vault's memory only. This keeps where one was sent, to end it
-// with its tab, and what is on its way, because step 2 must not overtake it.
-const step1Tabs = new Map(), step1Pending = new Map();
+// Typed step-1 usernames and picks live in Vault's memory only. The mark says which page of a
+// tab began a login, never for whom, so that Vault can be told when the tab leaves that origin
+// or closes. Session storage is memory-only and outlives a stopped background page.
+const step1Mark = tabId => `vault-step1-page:${tabId}`;
+const setStep1Mark = ({tabId, document, url}) =>
+  api.storage.session.set({[step1Mark(tabId)]: {tabId, document, url: new URL(url).origin + "/"}});
+// Per tab, changes to step 1 run in the order of their events, and step 2 waits for them.
+const step1Pending = new Map();
+function changeStep1(tabId, change) {
+  const task = Promise.resolve(step1Pending.get(tabId)).then(change).catch(() => {}).then(() => {
+    if (step1Pending.get(tabId) === task) step1Pending.delete(tabId);
+  });
+  step1Pending.set(tabId, task);
+  return task;
+}
 const extensionURL = api.runtime.getURL("");
 const extensionOrigin = new URL(extensionURL).host;
 
@@ -98,15 +110,16 @@ async function rememberStep1(message, sender) {
   const url = new URL(sender.url), current = new URL((await api.tabs.get(tabId)).url);
   if (url.protocol !== "https:" || url.origin !== current.origin || current.username || current.password) return;
   const source = {tabId, document: message.documentID, url: current.href};
-  step1Tabs.set(tabId, source);
+  await setStep1Mark(source);
   await native(source, "remember-username", {username});
 }
-function forgetStep1(tabId) {
-  const source = step1Tabs.get(tabId);
-  if (!source) return;
-  step1Tabs.delete(tabId);
-  // Without a username, Vault forgets the one it has for this tab.
-  native(source, "remember-username").catch(() => {});
+// The tab closed, or shows another origin: that login is over, also if the user comes back.
+async function leaveStep1(tabId, origin = null) {
+  const key = step1Mark(tabId), source = (await api.storage.session.get(key))[key];
+  if (!source || new URL(source.url).origin === origin) return;
+  await api.storage.session.remove(key);
+  // Without a username, Vault forgets the step 1 it has for this tab.
+  await native(source, "remember-username");
 }
 function typed(message, sender) {
   // Synchronous: a click handled after this message must find the old rows gone. The
@@ -151,6 +164,7 @@ async function apply(source, response, automaticPassword = false, replacement = 
     if (!result?.filled) throw new Error(result?.error || "The form changed.");
     const stage = source.mode === "code" ? source.mode : result.loginStage;
     const committed = await native(source, "commit", {token: response.token, stage});
+    if (stage === "username") await changeStep1(source.tabId, () => setStep1Mark(source));
     if (committed.status !== "committed") throw new Error("Filled. Continue manually; the account handoff expired.");
     for (const key of attempts) if (key.startsWith(`${source.tabId}:`)) attempts.delete(key);
     // Payment forms are never submitted for the user.
@@ -371,12 +385,7 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (["invalidate-inline", "filter-inline"].includes(message?.action)) { typed(message, sender); reply({}); return; }
   if (message?.action === "remember-step1-username") {
-    const tabId = sender.tab?.id;
-    const task = Promise.resolve(step1Pending.get(tabId)).then(() => rememberStep1(message, sender)).catch(() => {}).then(() => {
-      if (step1Pending.get(tabId) === task) step1Pending.delete(tabId);
-      reply({});
-    });
-    step1Pending.set(tabId, task); return true;
+    changeStep1(sender.tab?.id, () => rememberStep1(message, sender)).then(() => reply({})); return true;
   }
   if (!["open-inline", "close-inline", "automatic-login", "automatic-code", "capture-password", "resume-save", "password-tools"].includes(message?.action)) return;
   (async () => {
@@ -499,8 +508,14 @@ api.runtime.onConnect.addListener(port => {
   }, 2500);
 });
 api.tabs.onRemoved.addListener(tabId => {
-  forgetSave(tabId); captureSources.delete(tabId); forgetStep1(tabId);
+  forgetSave(tabId); captureSources.delete(tabId); changeStep1(tabId, () => leaveStep1(tabId));
   refreshedDocuments.delete(tabId);
   for (const [token, session] of sessions) if (session.tabId === tabId) close(token);
   for (const key of attempts) if (key.startsWith(`${tabId}:`)) attempts.delete(key);
+});
+api.tabs.onUpdated.addListener((tabId, change, tab) => {
+  // Safari hides the address of a site Vault has no access to. That is never a login's origin.
+  let origin = null;
+  try { origin = new URL(tab?.url ?? change.url).origin; } catch { /* Hidden or empty. */ }
+  changeStep1(tabId, () => leaveStep1(tabId, origin));
 });

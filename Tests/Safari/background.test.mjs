@@ -6,8 +6,8 @@ import {webcrypto} from 'node:crypto';
 
 function fixture() {
   const tab = {id: 7, active: true, url: 'https://id.laravel.com/login'};
-  let documentID = 'public-document', onMessage, onConnect, onRemoved, nativeStatus = 'suggestions', nativeFails = false, poll, onNative, visible = true, outcome = null;
-  const requests = [], injections = [], replies = [], refreshed = [], messages = [], timers = new Set();
+  let documentID = 'public-document', onMessage, onConnect, onRemoved, onUpdated, nativeStatus = 'suggestions', nativeFails = false, poll, onNative, visible = true, outcome = null;
+  const stored = {}, requests = [], injections = [], replies = [], refreshed = [], messages = [], timers = new Set();
   const api = {
     runtime: {getManifest:()=>({version:'fixture'}),getURL:p=>`safari-web-extension://vault/${p}`,onMessage:{addListener:f=>onMessage=f},onConnect:{addListener:f=>onConnect=f},
       async sendNativeMessage(host, r) { requests.push(r);
@@ -23,7 +23,8 @@ function fixture() {
         if (r.action === 'commit') return {id:r.id,status:'committed'};
         return {id:r.id,status:'unlocked'};
       }},
-    tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener:f=>onRemoved=f}},
+    tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener:f=>onRemoved=f},onUpdated:{addListener:f=>onUpdated=f}},
+    storage:{session:{async get(key){return key in stored?{[key]:structuredClone(stored[key])}:{};},async set(value){Object.assign(stored,structuredClone(value));},async remove(key){delete stored[key];}}},
     scripting:{async executeScript({func,args,files,target}) {
       if (files) {refreshed.push({files,target});return [];}
       if (!args) return [{result:{document:documentID,url:tab.url,visible:true}}];
@@ -36,7 +37,9 @@ function fixture() {
   const context = {browser:api,URL,TextEncoder,TextDecoder,crypto:webcrypto,Date,console,
     setTimeout(fn,ms){const id=setTimeout(fn,ms);id.unref();timers.add(id);return id},clearTimeout,
     setInterval(fn){poll=fn;return 1},clearInterval(){}};
-  vm.runInNewContext(fs.readFileSync(new URL('../../SafariExtension/background.js',import.meta.url),'utf8'),context);
+  // Safari can stop the background page and start it again: variables go, session storage stays.
+  const run = () => vm.runInNewContext(fs.readFileSync(new URL('../../SafariExtension/background.js',import.meta.url),'utf8'),{...context});
+  run();
   const sender = () => ({tab:{id:7},frameId:0,url:tab.url});
   const send = (m,s=sender()) => new Promise(resolve=>{onMessage({documentID,contentVersion:'fixture',...m},s,resolve)});
   function connect(token, changes={}) {
@@ -46,7 +49,8 @@ function fixture() {
     onConnect(port);return {send:m=>message?.(m),drop:()=>disconnect(),disconnected:()=>disconnected};
   }
   return {tab,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
-    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),closeTab:id=>onRemoved(id),
+    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),closeTab:id=>onRemoved(id),stored,restart:()=>run(),
+    visit(url,{id=7,change={status:'loading'}}={}){if(id===7){tab.url=url;documentID+='+';}onUpdated(id,change,{id,url:url.startsWith('https:')?url:''});},
     dispose(){for(const id of timers)clearTimeout(id)}};
 }
 const tick = () => new Promise(r=>setTimeout(r,20));
@@ -447,4 +451,27 @@ test('Show all takes the full offer before the narrowed one goes, with rows and 
     g.lists[0].reply(['one'],{narrowed:true});await tick();assert.equal(g.requests.find(r=>r.action==='list').field,'username');
     assert.equal('narrowed' in g.shown()[0],false,'only a password picker is narrowed');g.port.send({action:'show-all'});await tick();assert.equal(g.lists.length,1);
   } finally {g.dispose()}
+});
+
+test('leaving the origin ends step 1 in Vault, typed or picked, also after the background page stopped',async()=>{
+  const starts={typed:f=>f.send({action:'remember-step1-username',username:'ann@example.com'}),
+    async picked(f){const {token}=await f.send({action:'open-inline',mode:'login',field:'username'}),port=f.connect(token);
+      port.send({action:'load'});await tick();port.send({action:'select',itemID:'second'});await tick();assert.equal(f.requests.find(r=>r.action==='commit').stage,'username');}};
+  for(const [name,start] of Object.entries(starts))for(const stopped of [false,true])for(const away of ['https://laravel.com/docs','https://id.laravel.com:8443/','http://id.laravel.com/']) {
+    const f=fixture();try {
+      const ends=()=>f.requests.filter(r=>r.action==='remember-username'&&!('username' in r));
+      await start(f);const [mark]=Object.values(f.stored);
+      assert.deepEqual(Object.keys(mark),['tabId','document','url']);assert.equal(mark.url,'https://id.laravel.com/');
+      assert.equal(JSON.stringify(f.stored).includes('ann'),false,'never for whom');
+      if(stopped)f.restart();
+      f.visit('https://id.laravel.com/password');f.visit('https://id.laravel.com/password',{change:{title:'Public'}});f.visit('https://other.example/',{id:8});
+      await tick();assert.equal(ends().length,0,'same origin and other tabs');
+      f.visit(away);f.visit('https://id.laravel.com/login');
+      // The user is back at once: the list still waits until Vault has forgotten.
+      const {token}=await f.send({action:'open-inline',mode:'login',field:'password'}),port=f.connect(token);port.send({action:'load'});await tick();
+      assert.equal(ends().length,1,`${name}, ${away}`);assert.deepEqual([ends()[0].tab,ends()[0].url],[7,'https://id.laravel.com/']);
+      assert.ok(f.requests.indexOf(ends()[0])<f.requests.findLastIndex(r=>r.action==='list'));
+      assert.deepEqual(f.stored,{});f.visit(away);f.closeTab(7);await tick();assert.equal(ends().length,1,'once');
+    } finally {f.dispose()}
+  }
 });

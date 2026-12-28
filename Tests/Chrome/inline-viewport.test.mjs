@@ -374,12 +374,21 @@ function step1Page({safari = false, button = {}, form: formValues = {}, extra = 
     chrome: {runtime: {id: "test", getManifest: () => ({version: "fixture"}), getURL: p => `chrome-extension://test/${p}`,
       async sendMessage(message) { requests.push(message); return {}; }, onMessage: {addListener() {}, removeListener() {}}}},
     MutationObserver: class {observe() {} disconnect() {}}, addEventListener: (name, fn) => windowEvents.set(name, fn), removeEventListener() {},
+    navigation: {addEventListener: (name, fn) => windowEvents.set(name, fn), removeEventListener: name => windowEvents.delete(name)},
     setTimeout(fn, ms) { if (ms === 10000) { timers.push(fn); return -timers.length; } return setTimeout(fn, ms); },
     clearTimeout(id) { if (id < 0) timers[-id - 1] = null; else clearTimeout(id); }, setInterval: () => 0, clearInterval() {}};
   vm.createContext(scope); vm.runInContext([detectorSource, helpers, source].join("\n"), scope);
   const dispatch = (type, target, init = {}) => {
     const event = {type, target, isTrusted: true, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, composedPath: () => [target, document, window], ...init};
-    listeners.get(type)?.(event); on[type]?.(event); return event;
+    event.eventPhase = 1; listeners.get(type)?.(event); on[type]?.(event); event.eventPhase = 0; return event;
+  };
+  // What the page starts: a new document, or a route of this one. The browser's own Reload and
+  // a Back to another document leave the page without such an event.
+  const navigate = (path, {sameDocument = false, type = "push", cancel = false, ...init} = {}) => {
+    const url = new URL(path, location.href).href;
+    const event = {navigationType: type, destination: {url, sameDocument}, downloadRequest: null, defaultPrevented: false, eventPhase: 2, ...init};
+    windowEvents.get("navigate")?.(event); event.defaultPrevented = cancel; event.eventPhase = 0;
+    if (sameDocument && !cancel) location.href = url;
   };
   const submit = (submitter = next, init) => dispatch("submit", form, {submitter, ...init});
   const click = (target = next, init) => {
@@ -387,7 +396,7 @@ function step1Page({safari = false, button = {}, form: formValues = {}, extra = 
     if (event.isTrusted && !event.defaultPrevented && target.type === "submit" && target.form) submit(target);
     return event;
   };
-  return {scope, input, next, form, inputs, buttons, field, node, location, on, requests, dispatch, submit, click, windowEvents,
+  return {scope, input, next, form, inputs, buttons, field, node, location, on, requests, dispatch, navigate, submit, click, windowEvents,
     type(value, init) { input.value = value; dispatch("input", input, init); },
     enter(init = {}) { const event = dispatch("keydown", input, {key: "Enter", ...init});
       if (event.isTrusted && !event.defaultPrevented && !event.isComposing && next.form && next.type === "submit") click(next, {detail: 0}); },
@@ -396,7 +405,8 @@ function step1Page({safari = false, button = {}, form: formValues = {}, extra = 
     passwordStep() { input.isConnected = false; const password = field({type: "password", autocomplete: "current-password"}); inputs.push(password); return password; },
     sent: () => requests.filter(r => r.action === "remember-step1-username").map(r => r.username)};
 }
-const settled = async p => { await pause(); p.inspect(); p.leave(); await pause(); return p.sent(); };
+// Everything that could still prove a submission: the page redraws, navigates and goes away.
+const settled = async p => { await pause(); p.inspect(); p.navigate("/password"); await pause(); p.leave(); await pause(); return p.sent(); };
 for (const safari of [false, true]) test(`a typed and submitted step-1 username is recorded once (${safari ? "Safari" : "Chrome"})`, async () => {
   for (const act of ["enter", "click", "submit"]) {
     const p = step1Page({safari}); p.type("a"); p.type(" ann@example.com ");
@@ -410,8 +420,10 @@ for (const safari of [false, true]) test(`a typed and submitted step-1 username 
   }
 });
 test("a submission that the page handles itself is recorded when the page moves on, before step 2 asks for anything", async () => {
-  const moves = {route: p => { p.location.href = "https://example.com/password"; p.inspect(); }, removed: p => { p.input.isConnected = false; p.inspect(); },
-    hidden: p => { p.input.style = {...p.input.style, display: "none"}; p.inspect(); }, leaving: p => p.leave(),
+  const moves = {route: p => p.navigate("/password", {sameDocument: true}), "hash route": p => p.navigate("#/password", {sameDocument: true}),
+    "new document": p => p.navigate("/password"), "new document that unloads at once": p => { p.navigate("/password"); p.leave(); },
+    "same address again": p => p.navigate("/login", {type: "replace"}), removed: p => { p.input.isConnected = false; p.inspect(); },
+    hidden: p => { p.input.style = {...p.input.style, display: "none"}; p.inspect(); },
     password: p => { p.inputs.push(p.field({type: "password"})); p.inspect(); },
     "password focused at once": p => { const password = p.passwordStep(); p.scope.document.activeElement = password; p.dispatch("focusin", password); }};
   const acts = {
@@ -444,11 +456,14 @@ test("Enter or a press that submits nothing never records", async () => {
     "Enter with a modifier": p => { p.next.type = "button"; p.enter({metaKey: true}); p.enter({shiftKey: true}); },
     "Enter in a composition": p => { p.next.type = "button"; p.enter({isComposing: true}); },
     "Enter in another field": p => { p.next.type = "button"; p.dispatch("keydown", p.next, {key: "Enter"}); },
-    "an empty link target": p => { p.next.type = "button"; p.click(); p.location.href += "#"; p.inspect(); p.expire(); },
+    "an empty link target": async p => { p.next.type = "button"; p.click(); p.navigate("#", {sameDocument: true}); await pause(); p.expire(); },
+    "a cancelled navigation": async p => { p.next.type = "button"; p.click(); p.navigate("/password", {cancel: true}); await pause(); p.expire(); },
+    "a download": async p => { p.next.type = "button"; p.click(); p.navigate("/file", {downloadRequest: ""}); await pause(); p.expire(); },
+    "another site": p => { p.next.type = "button"; p.click(); p.navigate("https://attacker.invalid/"); },
     "a redraw of the same field": p => { p.next.type = "button"; p.enter(); p.input.isConnected = false; p.inputs.push(p.field({type: "email", autocomplete: "username", value: p.input.value})); p.inspect(); p.expire(); },
   };
   for (const [name, act] of Object.entries(none)) {
-    const p = step1Page(); p.type("ann@example.com"); act(p);
+    const p = step1Page(); p.type("ann@example.com"); await act(p);
     assert.deepEqual(await settled(p), [], name); p.scope.__vaultInline.dispose();
   }
 });
@@ -499,4 +514,67 @@ test("only a same-site page that asks for one username is step 1", async () => {
   }
   const p = step1Page({extra: [{...email, value: ""}]}); p.type("é".repeat(128)); p.enter(); await pause();
   assert.deepEqual(p.sent(), ["é".repeat(128)], "an empty second field and the longest text are fine"); p.scope.__vaultInline.dispose();
+});
+
+test("Enter or a press that did nothing is not recorded when the user reloads the page or goes back", async () => {
+  const acts = {
+    "Enter without a handler": p => { p.next.type = "button"; p.enter(); },
+    "Enter that the page consumed": p => { p.on.keydown = event => event.preventDefault(); p.enter(); },
+    "Enter whose default click is cancelled": p => { p.on.click = event => event.preventDefault(); p.enter(); },
+    "press without a handler": p => { p.next.type = "button"; p.click(); },
+    "cancelled submit": p => { p.on.submit = event => event.preventDefault(); p.enter(); },
+  };
+  const leaves = {
+    "Reload or Back to another page": p => p.leave(),
+    "Reload that is reported": p => { p.navigate(p.location.href, {type: "reload"}); p.leave(); },
+    "Back to another page that is reported": p => { p.navigate("/start", {type: "traverse"}); p.leave(); },
+    "Back within the page": p => { p.navigate("/start", {type: "traverse", sameDocument: true}); p.passwordStep(); p.inspect(); },
+  };
+  for (const [act, start] of Object.entries(acts)) for (const [how, leave] of Object.entries(leaves)) {
+    const p = step1Page(); p.type("ann@example.com"); start(p); await pause(); p.inspect(); // Seconds later, well before it expires.
+    leave(p); await pause(); assert.deepEqual(p.sent(), [], `${act}, ${how}`); p.scope.__vaultInline.dispose();
+  }
+  // The page's own navigation after the same key still counts, once.
+  const p = step1Page(); p.on.keydown = event => event.preventDefault(); p.type("ann@example.com"); p.enter(); await pause();
+  p.navigate("/password"); await pause(); p.leave(); assert.deepEqual(p.sent(), ["ann@example.com"]); p.scope.__vaultInline.dispose();
+});
+test("a form that the browser sends by GET is not recorded, whatever its method said before", async () => {
+  const query = "/session?email=ann%40example.com", late = value => p => { p.on.submit = () => { p.form.method = value; }; };
+  const cases = {"no method": [{form: {method: undefined}}], "invalid method": [{form: {method: "put"}}],
+    "changed to GET": [{}, late("get")], "method removed": [{}, late(undefined)],
+    "changed action": [{}, p => { p.on.submit = () => { p.form.action = "https://attacker.invalid/"; }; }],
+    "no method, though the page shows step 2 meanwhile": [{form: {method: undefined}}, p => { p.on.submit = () => { const password = p.passwordStep(); p.scope.document.activeElement = password; p.dispatch("focusin", password); }; }],
+    "GET button": [{}, p => { p.on.submit = () => { p.next.attrs.formmethod = "get"; }; }]};
+  for (const [name, [options, change]] of Object.entries(cases)) for (const act of ["enter", "click", "submit"]) for (const how of ["submit", "navigation", "pagehide"]) {
+    const p = step1Page(options); p.type("ann@example.com"); change?.(p); p[act]();
+    if (how === "navigation") p.navigate(query, {userInitiated: true}); // Before Vault's own decision.
+    if (how === "pagehide") p.leave();
+    assert.deepEqual(await settled(p), [], `${name}, ${act}, ${how}`); p.scope.__vaultInline.dispose();
+  }
+  // form.submit() sends no submit event.
+  const q = step1Page({form: {method: undefined}, button: {type: "button"}}); q.type("ann@example.com"); q.click(); q.navigate(query);
+  assert.deepEqual(await settled(q), []); q.scope.__vaultInline.dispose();
+  // POST, also at the last moment, and forms without a method that a script handles, still count.
+  for (const [options, change, move] of [[{form: {method: undefined}}, late("post")], [{form: {method: "POST"}}],
+    [{form: {method: undefined}}, p => { p.on.submit = event => event.preventDefault(); }, p => p.passwordStep()],
+    [{form: {method: undefined}}, p => { p.on.submit = event => event.preventDefault(); }, p => p.navigate("/password?login_hint=ann@example.com")],
+    [{form: {method: undefined}}, p => { p.on.submit = event => { event.preventDefault(); p.scope.document.activeElement = p.passwordStep(); p.dispatch("focusin", p.scope.document.activeElement); }; }]]) {
+    const p = step1Page(options); p.type("ann@example.com"); change?.(p); p.enter(); await pause(); move?.(p); p.inspect(); await pause();
+    assert.deepEqual(p.sent(), ["ann@example.com"]); p.scope.__vaultInline.dispose();
+  }
+});
+test("a secret field that is on screen, though disabled or read-only, means this is not step 1", async () => {
+  const none = {display: "none", visibility: "visible", opacity: "1"};
+  const code = {type: "text", autocomplete: "one-time-code", name: "code"}, digit = {type: "text", inputMode: "numeric", maxLength: 1};
+  const digits = extra => Array.from({length: 6}, (_, i) => ({...digit, ...extra, getBoundingClientRect: () => ({x: i * 40, y: 60, left: i * 40, top: 60, width: 30, height: 30, right: i * 40 + 30, bottom: 90})}));
+  const secrets = {password: [{type: "password"}], "new password": [{type: "password", autocomplete: "new-password"}], code: [code], "code by name": [{type: "text", name: "otp"}], "split code": digits({})};
+  for (const [name, extra] of Object.entries(secrets)) for (const state of [{disabled: true}, {readOnly: true}]) for (const act of ["enter", "click", "submit"]) {
+    const p = step1Page({extra: extra.map(values => ({...values, ...state}))}); p.type("ann@example.com"); p.on.submit = event => event.preventDefault(); p[act]();
+    p.inputs.slice(1).forEach(el => { el.disabled = el.readOnly = false; }); // Next enables what was there all along.
+    assert.deepEqual(await settled(p), [], `${name}, ${JSON.stringify(state)}, ${act}`); p.scope.__vaultInline.dispose();
+  }
+  for (const extra of Object.values(secrets)) for (const hidden of [{style: none}, {attrs: {"aria-hidden": "true"}}, {getClientRects: () => []}]) for (const act of ["enter", "click"]) {
+    const p = step1Page({extra: extra.map(values => ({...values, ...hidden, disabled: true}))}); p.type("ann@example.com"); p[act](); await pause();
+    assert.deepEqual(p.sent(), ["ann@example.com"], JSON.stringify(hidden)); p.scope.__vaultInline.dispose();
+  }
 });

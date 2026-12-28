@@ -122,7 +122,7 @@ No vault cryptography uses that code or library.
   the reference; extension reload/browser restart clears session storage. Names,
   passwords, codes and OTP seeds are never stored there. One separate entry holds the
   username you typed and submitted on step 1 of a login, for five minutes, in that tab
-  and exact origin only (see ../security-review/70-step1-username.md). Matching is rechecked
+  and exact origin only. An alarm removes it on time, and leaving the site ends it (see ../security-review/70-step1-username.md). Matching is rechecked
   after unlock. Automatic attempts also retain only the tab/document reference
   to prevent a worker restart from repeating a cancelled prompt.
 - Laravel AuthKit's transparent interactive OTP input is supported only when it

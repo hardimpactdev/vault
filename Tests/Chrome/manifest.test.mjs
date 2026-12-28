@@ -12,6 +12,9 @@ for (const directory of ["ChromeExtension", "SafariExtension/Resources"]) {
       manifest.action.default_popup, manifest.options_page, ...Object.values(manifest.icons),
       ...Object.values(manifest.action.default_icon), ...exposed,
       ...(manifest.content_scripts ?? []).flatMap(entry => [...(entry.js ?? []), ...(entry.css ?? [])])];
+    // Session storage holds the step-1 state; in Chrome an alarm removes the username on time.
+    assert.ok(manifest.permissions.includes("storage"));
+    assert.equal(manifest.permissions.includes("alarms"), directory === "ChromeExtension");
     for (const file of new Set(paths.filter(Boolean))) {
       assert.ok(fs.statSync(new URL(file, root)).isFile(), file);
     }

@@ -9,9 +9,21 @@ import {bounded, diagnostics} from "./diagnostics.js";
 const recent = recentAccounts(chrome.storage?.session);
 const nextPassword = recentAccounts(chrome.storage?.session, "vault-login-next");
 // Step 1 of a login leaves a Vault pick (nextPassword) or a typed username, never both.
-const step1Username = step1Usernames(chrome.storage?.session);
-// Messages are handled in parallel. Step 2 waits until a step 1 that was sent before it counts.
+const step1Username = step1Usernames(chrome.storage?.session, chrome.alarms);
+// Changes to step 1 run in the order of their events, and step 2 waits for those before it.
 let step1Recorded = Promise.resolve();
+function changeStep1(change) { return step1Recorded = step1Recorded.then(change).catch(() => {}); }
+// The tab shows another origin, so the login that began on the earlier one is over, also if the
+// user comes back. A pick that never reached its password takes its recent account along.
+async function leaveStep1(tabId, origin) {
+  await step1Username.get(tabId, origin);
+  const picked = await nextPassword.get(tabId);
+  if (picked && picked.origin !== origin) { await nextPassword.delete(tabId); await recent.delete(tabId); }
+}
+chrome.alarms?.onAlarm.addListener(alarm => {
+  const tabId = step1Username.alarmTab(alarm.name);
+  if (tabId !== null) changeStep1(() => step1Username.expire(tabId));
+});
 const log = diagnostics(chrome.storage?.session);
 globalThis.addEventListener?.("error", event => log.record("worker", event.error ?? event.message));
 globalThis.addEventListener?.("unhandledrejection", event => log.record("worker", event.reason));
@@ -219,8 +231,7 @@ async function rememberStep1(message, sender) {
 }
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.action !== "remember-step1-username") return;
-  step1Recorded = step1Recorded.then(() => rememberStep1(message, sender)).catch(() => {});
-  step1Recorded.then(() => reply({}));
+  changeStep1(() => rememberStep1(message, sender)).then(() => reply({}));
   return true;
 });
 // What the host narrows a password picker by. Null without a step 1 in this tab and origin.
@@ -750,10 +761,12 @@ chrome.tabs.onActivated?.addListener(info => {
   activateInline(info.tabId).catch(() => {});
   for (const session of inlineSessions.values()) if (!session.interactive && session.tabId !== info.tabId) destroyInline(session.token);
 });
-chrome.tabs.onUpdated?.addListener((tabId, change) => {
+chrome.tabs.onUpdated?.addListener((tabId, change, tab) => {
   if (change.status === "loading" || change.url) { closeInline(tabId); report(tabId, ""); }
-  // Reading a typed step 1 for another origin drops it.
-  if (change.url) { try { step1Username.get(tabId, new URL(change.url).origin).catch(() => {}); } catch { /* No origin. */ } }
+  // Chrome hides the address of a site Vault has no access to. That is never a login's origin.
+  let origin = null;
+  try { origin = new URL(tab?.url ?? change.url).origin; } catch { /* Hidden or empty. */ }
+  changeStep1(() => leaveStep1(tabId, origin));
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   closeInline(tabId); frameTabs.delete(tabId);

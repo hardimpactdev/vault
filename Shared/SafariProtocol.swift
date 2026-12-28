@@ -53,6 +53,11 @@ struct SafariFillRequest: Codable, Sendable {
         (password == nil || (action == "stage-save" && !password!.isEmpty && password!.utf8.count <= 4096)) &&
         (!allowUnlock || ["list", "review-save"].contains(action)) && profile.utf8.count <= 80
     }
+    /// Only these start a Vault app that is not running, in the background and without an
+    /// unlock. A typed step-1 username has to be in memory before the first unlock asks for it.
+    var startsVault: Bool {
+        allowUnlock || action == "ping" || (action == "remember-username" && username?.contains { !$0.isWhitespace } == true)
+    }
     var scope: String { profile + ":" + String(tab) }
 }
 

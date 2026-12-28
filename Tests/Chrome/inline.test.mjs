@@ -16,6 +16,7 @@ globalThis.chrome = {
   runtime: {onInstalled: event(), onMessage: event(), onConnect: event(), getURL: p => `${origin}/${p}`,
     connectNative() {const value = port(); nativePorts.push(value); return value;}},
   action: {onClicked: event(), setBadgeText() {}, setTitle() {}, setPopup() {}},
+  alarms: {onAlarm: event(), created: new Map(), async create(name, {when}) {this.created.set(name, when);}, async clear(name) {this.created.delete(name);}},
   contextMenus: {onClicked: event()}, commands: {onCommand: event()},
   permissions: {onAdded: event(), onRemoved: event(), async contains() {return true;}},
   tabs: {onRemoved: event(), onUpdated: event(), onActivated: event(), async get(id) {return {...tab, id, active, url: currentURL};},
@@ -515,4 +516,40 @@ test("Show all needs a visible picker, and a reconnect keeps the full list", asy
   p = await passwordPicker(); p.reply([account], {narrowed: true, totalCount: 2}); await pause();
   p.click("show-all"); await pause(); p.native.disconnect(); p.click("load"); await pause();
   assert.deepEqual(step(nativePorts.at(-1).messages[0]), ["password", undefined, true, null]); p.value.disconnect(); reset();
+});
+
+test("leaving the origin ends step 1, typed or picked, also when the user comes back", async () => {
+  const visit = async (url, change = {status: "loading"}) => {
+    currentURL = url; currentDocument += "+"; chrome.tabs.onUpdated.emit(7, change, {...tab, url: url.startsWith("https:") ? url : undefined}); await pause();
+  };
+  const hint = async () => { const p = await passwordPicker(), found = step(p.request); p.value.disconnect(); return found; };
+  const starts = {typed: () => remember("public@example.com"), picked: pickUsername};
+  const kept = {typed: ["password", "public@example.com", undefined, null], picked: ["password", undefined, undefined, account.id]};
+  for (const [name, start] of Object.entries(starts)) {
+    // Another page of the site, a reload, and whatever other tabs do, change nothing.
+    reset(); await start(); await visit("https://example.com/password"); await visit("https://example.com/password", {title: "Public"});
+    chrome.tabs.onUpdated.emit(8, {status: "loading"}, {id: 8, url: "https://other.example/"}); await pause();
+    assert.deepEqual(await hint(), kept[name], name);
+    // No Vault field on the other site. Chrome hides an address that Vault may not read.
+    for (const away of ["https://help.example.com/", "https://example.com:8443/", "http://example.com/", "chrome://settings/"]) {
+      reset(); await start(); await visit(away); await visit("https://example.com/password");
+      assert.deepEqual(await hint(), ["password", undefined, true, null], `${name}, ${away}`);
+      const ports = nativePorts.length;
+      assert.deepEqual(await message({action: "automatic-login"}), {}); assert.deepEqual(await message({action: "automatic-code"}), {});
+      assert.equal(nativePorts.length, ports, "neither password nor code follows");
+    }
+  }
+  reset();
+});
+test("the alarm of an expired username ends it, and other alarms do nothing", async () => {
+  reset(); const now = Date.now; await remember("public@example.com");
+  const [[name, when]] = chrome.alarms.created;
+  try {
+    chrome.alarms.onAlarm.emit({name}); chrome.alarms.onAlarm.emit({name: "other"}); await pause();
+    let p = await passwordPicker(); assert.equal(p.request.usernameHint, "public@example.com", "not expired yet"); p.value.disconnect();
+    assert.equal(chrome.alarms.created.size, 1);
+    Date.now = () => when; chrome.alarms.onAlarm.emit({name}); await pause();
+    assert.equal(chrome.alarms.created.size, 0);
+  } finally { Date.now = now; }
+  const p = await passwordPicker(); assert.equal(p.request.usernameHint, undefined, "gone, not merely expired"); p.value.disconnect(); reset();
 });

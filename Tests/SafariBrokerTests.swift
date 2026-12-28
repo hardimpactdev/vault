@@ -436,6 +436,83 @@ final class SafariBrokerTests: XCTestCase {
             XCTAssertEqual(continued.status, "none", mode); XCTAssertNil(continued.credential)
         }
     }
+    @MainActor func testLeavingTheOriginEndsATypedOrPickedStep1() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        vault.items = stepLogins()
+        for picked in [false, true] { for told in [false, true] {
+            let broker = SafariCredentialBroker(vault: vault)
+            if picked {
+                var r = request()
+                let list = await broker.handle(r)
+                r.action = "select"; r.token = list.token; r.itemID = loginID(3)
+                let selected = await broker.handle(r)
+                r.action = "commit"; r.itemID = nil; r.token = try XCTUnwrap(selected.token); r.stage = "username"
+                _ = await broker.handle(r)
+            } else { _ = await remember(broker, "ben@example.com") }
+            var other = passwordList(); other.tab += 1; other.url = "https://forge.laravel.com"
+            _ = await broker.handle(other)
+            let kept = await broker.handle(passwordList())
+            XCTAssertEqual(kept.suggestions?.map(\.id), [loginID(3)], "Another tab changes nothing")
+            // The extension tells Vault, or the other site asks for a list itself.
+            if told { _ = await remember(broker, nil) }
+            else { var there = passwordList(); there.url = "https://forge.laravel.com"; _ = await broker.handle(there) }
+            let back = await broker.handle(passwordList())
+            XCTAssertEqual(back.narrowed, false); XCTAssertEqual(back.suggestions?.count, 4)
+            for mode in ["login", "code"] {
+                var r = request("continue"); r.mode = mode
+                let continued = await broker.handle(r); XCTAssertEqual(continued.status, "none", mode)
+            }
+        } }
+    }
+    #if os(macOS)
+    /// Vault is not running when the user submits step 1. The transport starts it, and the name
+    /// is in the new broker's memory when the user unlocks from the password picker.
+    @MainActor func testTypedStep1UsernameStartsVaultWithoutUnlockingAndNarrowsTheFirstUnlock() async throws {
+        for (typed, rows) in [(" ANN@example.com", 2), ("nobody@example.com", 0)] {
+            let vault = try await fixture(); defer { vault.lock() }
+            vault.biometricEnabled = true
+            vault.lock()
+            let items = stepLogins()
+            var app: SafariCredentialBroker?, launches = 0, unlocks = 0
+            let transport = SafariMacTransport(isRunning: { app != nil }, launch: {
+                launches += 1
+                app = SafariCredentialBroker(vault: vault)
+                app?.unlockSession = { session, _, owner in
+                    unlocks += 1
+                    let unlocked = await session.unlock(password: TEST_PASSWORD, request: owner)
+                    session.items = items
+                    return unlocked
+                }
+            }, exchange: { try await XCTUnwrap(app).handle($0) })
+            // Nothing else starts Vault: not a passive list, and not the end of a step 1.
+            for passive in [passwordList(), request("status"), request("remember-username"), request("continue")] {
+                let reply = await transport.send(passive); XCTAssertEqual(reply.status, "locked", passive.action)
+            }
+            XCTAssertEqual(launches, 0)
+            var r = request("remember-username"); r.username = typed
+            let remembered = await transport.send(r)
+            XCTAssertEqual(remembered.status, "remembered")
+            XCTAssertEqual(launches, 1); XCTAssertEqual(unlocks, 0); XCTAssertFalse(vault.isUnlocked)
+            r = passwordList()
+            let locked = await transport.send(r)
+            XCTAssertEqual(locked.status, "locked"); XCTAssertEqual(unlocks, 0)
+            r.allowUnlock = true
+            let first = await transport.send(r)
+            XCTAssertEqual(first.status, "suggestions"); XCTAssertEqual(unlocks, 1); XCTAssertEqual(launches, 1)
+            XCTAssertEqual(first.narrowed, true); XCTAssertEqual(first.suggestions?.count, rows); XCTAssertEqual(first.totalCount, 4)
+            let all = await transport.send(passwordList(showAll: true))
+            XCTAssertEqual(all.narrowed, false); XCTAssertEqual(all.suggestions?.count, 4)
+        }
+    }
+    @MainActor func testTransportReportsAnAppThatDoesNotStartOrAnswersAnotherRequest() async {
+        struct Failed: Error {}
+        var r = request("remember-username"); r.username = "ann"
+        let failed = await SafariMacTransport(isRunning: { false }, launch: { throw Failed() }, exchange: { .init(id: $0.id, status: "remembered") }).send(r)
+        XCTAssertEqual(failed.status, "error")
+        let other = await SafariMacTransport(isRunning: { true }, launch: {}, exchange: { _ in .init(id: "other", status: "remembered") }).send(r)
+        XCTAssertEqual(other.status, "error"); XCTAssertEqual(other.id, r.id)
+    }
+    #endif
     @MainActor func testTypedStep1UsernameSurvivesTheFirstUnlockButNotALock() async throws {
         let vault = try await fixture(); defer { vault.lock() }
         vault.biometricEnabled = true
