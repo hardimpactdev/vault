@@ -171,18 +171,18 @@ jobs:
 
   vault-core:
     name: "Vault: VaultCore tests"
-    # Plain `swift test`: no app, simulator, signing or logged-in session, so it can run self-hosted.
-    runs-on: *apple-runner
+    # VaultCoreTests writes files with .completeFileProtection (APFS Class A), which needs an
+    # unlocked, logged-in session. orbit-studio runners are background services without one and
+    # get EPERM, so this job always uses a GitHub-hosted runner.
+    runs-on: xcode-27
     timeout-minutes: 30
     defaults: *vault-directory
     steps:
       - *checkout-vault
       - *select-xcode
-      - *isolate-build
       - *fetch-sdk
       - name: Run VaultCore tests
         run: bash Scripts/test-ci.sh --core
-      - *clean-build
 
   ssh-agent:
     name: "Vault: SSH agent tests"
