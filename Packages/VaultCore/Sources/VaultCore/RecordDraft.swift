@@ -87,7 +87,7 @@ public struct RecordDraft: Sendable {
         return CardView(cardholderName: value("cardholderName"), expMonth: value("expMonth"), expYear: value("expYear"),
             code: value("code"), brand: value("brand"), number: value("number"))
     }
-    var identity: IdentityView? {
+    public var identity: IdentityView? {
         guard kind == .identity else { return nil }
         return IdentityView(title: value("title"), firstName: value("firstName"), middleName: value("middleName"), lastName: value("lastName"),
             address1: value("address1"), address2: value("address2"), address3: value("address3"), city: value("city"), state: value("state"),

@@ -16,6 +16,9 @@ public final class VaultSession {
 
     #if VAULT_STUDIO
     @ObservationIgnored public var studioAction: (String) -> Void = { _ in }
+    /// The made-up account and SSH key come from the Studio app, which owns the demo data.
+    @ObservationIgnored public var studioAccount: () -> EncryptedVault? = { nil }
+    @ObservationIgnored public var studioSSHKey: () -> SshKeyView? = { nil }
     @ObservationIgnored private var studioConflict: VaultConflict?
     private func studioPassword(_ value: String) -> Bool {
         guard value == "studio" else { error = "Use studio as the demo password."; return false }
@@ -947,7 +950,7 @@ public final class VaultSession {
     public func login(server: String, email: String, password: String, code: String, provider: Int) async {
         #if VAULT_STUDIO
         guard studioPassword(password) else { return }
-        cache = VaultDemo.session(offlineOnly: true).cache
+        cache = studioAccount()
         twoFactorProviders = []; isUnlocked = true; error = nil
         studioAction("Signed in to the demo vault"); return
         #endif
@@ -1981,7 +1984,7 @@ public final class VaultSession {
         guard !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         var item = VaultItem(id: itemID ?? UUID().uuidString, name: draft.name, username: nil, password: nil,
             notes: draft.notes, uris: [], requiresMasterPassword: false)
-        let key = draft.replacement ?? VaultDemo.savedSSHKey
+        guard let key = draft.replacement ?? studioSSHKey() else { return false }
         item.type = .sshKey; item.sshPublicKey = key.publicKey; item.sshFingerprint = key.fingerprint
         studioStore(item, properties: draft.properties); return true
         #endif

@@ -13,6 +13,11 @@ public struct FolderDeletionPreview: Identifiable, Sendable {
         let source: Data
         public let alreadyTrashed: Bool
         public let issue: String?
+
+        public init(id: String, name: String, source: Data, alreadyTrashed: Bool, issue: String?) {
+            self.id = id; self.name = name; self.source = source
+            self.alreadyTrashed = alreadyTrashed; self.issue = issue
+        }
     }
     public let id = UUID()
     let session: UUID

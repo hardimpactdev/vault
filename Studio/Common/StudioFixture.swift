@@ -118,6 +118,8 @@ import VaultCore
         }
         #endif
         vault.studioAction = { [weak self] message in self?.finish(message) }
+        vault.studioAccount = { VaultDemo.session(offlineOnly: true).cache }
+        vault.studioSSHKey = { VaultDemo.savedSSHKey }
     }
 
     static func itemID(_ kind: String) -> String {
