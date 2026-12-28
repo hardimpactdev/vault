@@ -173,6 +173,9 @@ import WebKit
             ("sent by a script by GET", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); i.name = 'login'; i.disabled = true; const c = document.createElement('input'); c.type = 'hidden'; c.name = 'user'; c.value = i.value; f.append(c); f.submit() })", false),
             ("GET only while a script sends it", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); f.method = 'get'; f.submit(); f.method = 'post' })", false),
             ("another form by GET", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); const g = document.createElement('form'); g.action = '/other'; g.innerHTML = '<input type=hidden name=q value=1>'; document.body.append(g); g.submit() })", false),
+            ("GET, method restored in a microtask", "method=post action=/session", "f.addEventListener('submit', e => { if (e.submitter) { e.preventDefault(); f.requestSubmit(); return } f.method = 'get'; queueMicrotask(() => { f.method = 'post' }) })", false),
+            ("a form that is removed at once by GET", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); const g = document.createElement('form'); g.action = '/other'; g.innerHTML = '<input type=hidden name=q>'; g.q.value = i.value; document.body.append(g); g.submit(); g.remove() })", false),
+            ("React action without a method", "action=\"javascript:throw new Error('React form unexpectedly submitted.')\"", "", false),
             ("sent by a script by POST", "method=post action=/session", "f.addEventListener('submit', e => { e.preventDefault(); f.submit() })", true),
             ("a script navigates at once", "action=/session", "f.addEventListener('submit', e => { e.preventDefault(); location.href = '/password' })", true),
         ]

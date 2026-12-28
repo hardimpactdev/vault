@@ -19,6 +19,8 @@ const spinner = `addEventListener("beforeunload", () => { i.style.display = "non
 const shadow = (attributes, inner) => `<x-login><template shadowrootmode="open">${form(attributes, inner)}</template></x-login>`;
 // Shows and focuses a password field while the username stays in the form, hidden.
 const cover = `i.style.display = "none"; i.insertAdjacentHTML("afterend", '<input type="password">'); i.nextElementSibling.focus();`;
+const framed = attributes => `<iframe width="500" height="200" data-form='${form(attributes)}'></iframe>`;
+const react = `action="javascript:throw new Error('React form unexpectedly submitted.')"`;
 const beside = (extra, inner = user) => form(post, inner + extra + next);
 // [name, html, page script, key or press, what the user does next, recorded]. `step2()` swaps
 // the username for a password field. i, f and b are the username field, form and button.
@@ -61,6 +63,18 @@ export const cases = [
   ["the name is copied and sent by form.submit() by GET", form(`action="/session"`, user + `<input type="hidden" name="login">` + next), `f.addEventListener("submit", e => { e.preventDefault(); f.login.value = i.value; i.disabled = true; f.submit(); });`, "enter", "", false],
   ["GET only while form.submit() runs", form(post, user + script), `b.addEventListener("click", () => { f.method = "get"; f.submit(); f.method = "post"; });`, "click", "", false],
   ["POST to an address with a query of a control's name", form(`method="post" action="/session?next=1"`, user + `<input type="hidden" name="next" value="1">` + next), "", "enter", "", true],
+  ["a form that is removed at once sends the name by GET", form(post, user + script), `b.addEventListener("click", () => { const g = document.createElement("form"); g.action = "/other"; g.innerHTML = '<input type="hidden" name="q">'; g.q.value = i.value; document.body.append(g); g.submit(); g.remove(); });`, "click", "", false],
+  ["GET, method restored in a microtask", form(post, user + script), `b.addEventListener("click", () => f.requestSubmit()); f.addEventListener("submit", () => { f.method = "get"; queueMicrotask(() => { f.method = "post"; }); });`, "click", "", false],
+  ["script navigates with the name in the query", form(""), handled(`location.href = "/password?login_hint=" + encodeURIComponent(i.value);`), "enter", "", false],
+  ["new route with the name in the query", form(""), handled(`history.pushState({}, "", "/password?login_hint=" + encodeURIComponent(i.value)); step2();`), "enter", "", true],
+  ["React action, no method, not handled", form(react), "", "enter", "", false],
+  ["React action, no method, handled", form(react), handled("step2();"), "enter", "", true],
+  ["method dialog, nothing sent", form(`method="dialog"`), "", "enter", "", false],
+  ["no method, step 2 shown, the page stops the submit event before Vault sees it", form(`action="/session"`), `addEventListener("submit", e => e.stopImmediatePropagation(), true); b.addEventListener("click", () => { ${cover} });`, "click", "", false],
+  ["form in a frame, POST", framed(`method="post" action="/session"`), "", "enter", "", true],
+  ["POST into a hidden frame, step 2", `<iframe name="sink" hidden></iframe>` + form(`${post} target="sink"`), `f.addEventListener("submit", () => setTimeout(step2, 300));`, "enter", "", true],
+  ["no method, into a hidden frame, step 2", `<iframe name="sink" hidden></iframe>` + form(`action="/session" target="sink"`), `f.addEventListener("submit", () => setTimeout(step2, 300));`, "enter", "", false],
+  ["form in a frame, no method", framed(`action="/session"`), "", "enter", "", false],
   ["another form sends the name by GET", form(post, user + script), `b.addEventListener("click", () => { const g = document.createElement("form"); g.action = "/other"; g.innerHTML = '<input type="hidden" name="q">'; g.q.value = i.value; document.body.append(g); g.submit(); });`, "click", "", false],
   ["no method, the page stops the submit event before Vault sees it", form(`action="/session"`), `addEventListener("submit", e => e.stopImmediatePropagation(), true);`, "enter", "", false],
   ["POST, the page stops the submit event before Vault sees it", form(post), `addEventListener("submit", e => e.stopImmediatePropagation(), true);`, "enter", "", true],
@@ -84,7 +98,9 @@ export const cases = [
   ["shadow root, cancelled submit, Reload", shadow(post), handled(""), "enter", "reload", false],
   ["shadow root, handled submit, step 2", shadow(post), handled("step2();"), "enter", "", true],
 ].map(([name, html, js, act, then, recorded]) => ({name, act, then, recorded, page: `<!doctype html><title>login</title><style>input,button{height:30px}</style>${html}<script>
-const root = document.querySelector("x-login")?.shadowRoot ?? document, i = root.querySelector("[autocomplete=username]"), f = root.querySelector("form"), b = root.querySelector("button");
+const frame = document.querySelector("iframe[data-form]")?.contentDocument;
+if (frame) frame.body.innerHTML = document.querySelector("iframe[data-form]").dataset.form;
+const root = document.querySelector("x-login")?.shadowRoot ?? frame ?? document, i = root.querySelector("[autocomplete=username]"), f = root.querySelector("form"), b = root.querySelector("button");
 const step2 = () => { i.insertAdjacentHTML("afterend", '<input type="password" autocomplete="current-password">'); i.remove(); };
 window.pressed = false; b.addEventListener("click", () => { window.pressed = true; }, true);${js}</script>`}));
 if (process.argv[2] === "--cases") { process.stdout.write(JSON.stringify(cases)); process.exit(0); }

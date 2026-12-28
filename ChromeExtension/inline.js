@@ -211,19 +211,23 @@
     // A redraw can replace the field with a copy of itself; that is still step 1.
     return (!el.isConnected || !visible(el, true)) && !fields.usernames.some(other => other !== el && other.value === value);
   }
-  // Whether the browser sends a form by GET with this navigation. The address shows it: the
-  // form's action, with a query of its own controls instead of the action's own. The event's
-  // form data does not, because a script can restore the method in between. For another form
-  // than the username's, the event names the element that started it.
-  function sentByGet(form, {destination, formData, sourceElement}) {
-    if (form) {
-      const {formProperty} = globalThis.__vaultFormPolicy;
-      const to = new URL(destination.url), action = new URL(formProperty(form, "action"), location.href);
-      const names = new Set([...formProperty(form, "elements")].map(control => control.name).filter(Boolean));
+  // Whether this navigation sends the username, or its form, by GET. The address decides, as
+  // the browser made it: a script can restore a form's method, or remove the form, in between.
+  function sentByGet({el, value, username}, {destination, formData, sourceElement}) {
+    if (destination.sameDocument) return false; // A route: nothing is sent.
+    const to = new URL(destination.url), source = sourceElement?.form ?? sourceElement;
+    if ([...to.searchParams.values()].some(text => text === value || text === username)) return true;
+    // A form's address: its action, with a query of its own controls instead of the action's own.
+    const {formProperty} = globalThis.__vaultFormPolicy;
+    for (const form of new Set([el.form, source])) {
+      if (!form || typeof formProperty(form, "action") !== "string") continue;
+      const action = new URL(formProperty(form, "action"), location.href);
+      const names = new Set([...(formProperty(form, "elements") ?? [])].map(control => control.name).filter(Boolean));
       if (to.pathname === action.pathname && to.href !== action.href && to.href.includes("?") &&
           [...to.searchParams.keys()].every(name => names.has(name))) return true;
     }
-    return !formData && Boolean(sourceElement?.form || sourceElement?.tagName === "FORM");
+    // Only links, forms and their buttons are named as the source.
+    return !formData && Boolean(source) && !["A", "AREA"].includes(source.tagName?.toUpperCase?.());
   }
   // A navigation that the page started. True for another page of this origin, also at the same
   // address; false if it is no login step; null if it does not decide anything.
@@ -238,7 +242,23 @@
   // While the key, press, submit or navigation is still with the page's handlers, they can
   // cancel it or change the form, and only then does the browser act on it.
   function step1Running() {
-    return Boolean(step1) && [step1.key, step1.click, step1.submit?.event, step1.move?.event].some(event => event?.eventPhase);
+    return Boolean(step1) && [step1.key, step1.click?.event, step1.submit?.event, step1.move?.event].some(event => event?.eventPhase);
+  }
+  // How the browser itself sends the form for this submission: "get"; "post", which Vault's own
+  // page will show as a navigation; "posted", which it will not; or null if a handler stopped it.
+  // A page can hide the submit event from Vault, but not the button's click.
+  function nativeSubmission({click, submit}) {
+    const control = click?.control, form = submit?.form ?? (["submit", "image"].includes(control?.type) ? control.form : null);
+    if (!form || form.isConnected === false || (submit?.event ?? click.event).defaultPrevented) return null;
+    // The form as the page's handlers left it: a method they changed counts.
+    const {destination, formAttribute} = globalThis.__vaultFormPolicy, submitter = submit ? submit.submitter : control;
+    const {method, canFill} = destination(form, submitter);
+    if (method === "dialog") return null;
+    if (method !== "post" || !canFill) return "get";
+    // Another window or frame receives it, or the form is in a blank frame, which reports none.
+    const target = String(submitter?.getAttribute?.("formtarget") ?? formAttribute(form, "target") ?? "").toLowerCase();
+    const {navigation} = form.ownerDocument?.defaultView ?? globalThis;
+    return ["", "_self", "_top", "_parent"].includes(target) && navigation?.currentEntry ? "post" : "posted";
   }
   // A handler can show step 2, and focus it or announce a new route, before it is known what
   // becomes of step 1. Opening and filling step 2 wait until it is.
@@ -247,19 +267,17 @@
   // That the page goes away proves nothing: the user can reload it or go back.
   function settleStep1() {
     if (!step1 || step1Running()) return;
-    const {el, value, click, submit, move, leaving} = step1;
-    if (click?.defaultPrevented || (el.value && el.value !== value)) return discardStep1();
-    if (submit && !submit.event.defaultPrevented && submit.form.isConnected !== false) {
-      // The browser sends the form as the page's handlers leave it: a method they changed counts.
-      const sent = el.value === value && globalThis.__vaultFormPolicy.safeSubmission(submit.form, submit.submitter);
-      return sent ? sendStep1() : discardStep1();
-    }
+    const {el, value, click, move, leaving} = step1, native = nativeSubmission(step1);
+    if (click?.event.defaultPrevented || (el.value && el.value !== value)) return discardStep1();
+    if (native === "get" || (native && el.value !== value)) return discardStep1();
+    if (native === "posted") return sendStep1();
     if (move) {
       step1.move = null;
       const moved = step1Moved(step1, move);
       if (moved !== null) return moved ? sendStep1() : discardStep1();
     }
-    if (!leaving && step1Passed(step1)) sendStep1();
+    // While the browser sends the form, its navigation decides, not what the page shows meanwhile.
+    if (!native && !leaving && step1Passed(step1)) sendStep1();
   }
   // The page is about to go. Decide now: what its own handlers do to the form from here on, such
   // as hiding it behind a spinner, says nothing about step 1. A handler that navigates at once
@@ -275,7 +293,7 @@
   function onNavigate(event) {
     if (!step1 || event.downloadRequest != null) return;
     if (event.navigationType === "traverse") return discardStep1();
-    step1.move = {event, byGet: sentByGet(step1.el.form, event)};
+    step1.move = {event, byGet: sentByGet(step1, event)};
     setTimeout(settleStep1, 0);
   }
   function onSubmit(event) {
@@ -297,11 +315,11 @@
     const control = path.find(node => node.matches?.("a,button,input,select,textarea,label,summary,[role=button],[role=link]"));
     // Enter clicks the form's default button. If the page cancels that click, nothing was submitted.
     if (step1?.key && event.detail === 0 && control?.form && control.form === step1.el.form && ["submit", "image"].includes(control.type)) {
-      step1.click = event; return;
+      step1.click = {event, control}; return;
     }
     const typed = typedStep1();
     const button = typed && globalThis.__vaultAutoSubmit.submissionPlan([typed.el], typed.fields, location.href)?.submitter;
-    if (button && path.includes(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true") armStep1(typed, {click: event});
+    if (button && path.includes(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true") armStep1(typed, {click: {event, control: button}});
     else if (control) discardStep1();
   }
   function onStep1Key(event) {
@@ -590,6 +608,8 @@
         scope.addEventListener("keydown", onKey, true);
         scope.addEventListener("input", onInput, true);
         scope.addEventListener("click", onClick, true);
+        // A form in a frame of this page navigates that frame.
+        scope.defaultView?.navigation?.addEventListener("navigate", onNavigate);
       }
       // Submit does not leave a shadow root.
       if (scope !== document) scope.addEventListener("submit", onSubmit, true);
@@ -623,6 +643,7 @@
       scope.removeEventListener("focusin", onFocus, true); scope.removeEventListener("focusout", onFocusOut, true);
       scope.removeEventListener("pointerdown", onPointer, true); scope.removeEventListener("keydown", onKey, true);
       scope.removeEventListener("input", onInput, true); scope.removeEventListener("click", onClick, true);
+      scope.defaultView?.navigation?.removeEventListener("navigate", onNavigate);
     }
     for (const scope of observedRoots) if (scope !== document) scope.removeEventListener("submit", onSubmit, true);
     observedRoots.clear();

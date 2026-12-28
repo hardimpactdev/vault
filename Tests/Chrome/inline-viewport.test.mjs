@@ -348,7 +348,7 @@ const helpers = (await Promise.all(["form-policy.js", "auto-submit.js"].map(file
 // A username-first login page. `on` holds the page's own handlers, which run after Vault's
 // capture listeners. The helpers dispatch what a browser does for a key or a press, including
 // the click that Enter makes on the default button and the submit that an allowed click starts.
-function step1Page({safari = false, button = {}, form: formValues = {}, extra = [], outside = false, shadow = false} = {}) {
+function step1Page({safari = false, button = {}, form: formValues = {}, extra = [], outside = false, shadow = false, sendsLater = false, quiet = false} = {}) {
   const listeners = new Map(), windowEvents = new Map(), requests = [], timers = [];
   const style = {display: "block", visibility: "visible", opacity: "1"};
   const node = values => ({attrs: {}, isConnected: true, disabled: false, style, getClientRects() { return this.isConnected ? [{}] : []; },
@@ -379,7 +379,7 @@ function step1Page({safari = false, button = {}, form: formValues = {}, extra = 
     chrome: {runtime: {id: "test", getManifest: () => ({version: "fixture"}), getURL: p => `chrome-extension://test/${p}`,
       async sendMessage(message) { requests.push(message); return {}; }, onMessage: {addListener() {}, removeListener() {}}}},
     MutationObserver: class {observe() {} disconnect() {}}, addEventListener: (name, fn) => windowEvents.set(name, fn), removeEventListener: name => windowEvents.delete(name),
-    navigation: {addEventListener: (name, fn) => windowEvents.set(name, fn), removeEventListener: name => windowEvents.delete(name)},
+    navigation: {currentEntry: {}, addEventListener: (name, fn) => windowEvents.set(name, fn), removeEventListener: name => windowEvents.delete(name)},
     setTimeout(fn, ms) { if (ms === 10000) { timers.push(fn); return -timers.length; } return setTimeout(fn, ms); },
     clearTimeout(id) { if (id < 0) timers[-id - 1] = null; else clearTimeout(id); }, setInterval: () => 0, clearInterval() {}};
   vm.createContext(scope); vm.runInContext([detectorSource, helpers, source].join("\n"), scope);
@@ -397,7 +397,19 @@ function step1Page({safari = false, button = {}, form: formValues = {}, extra = 
     windowEvents.get("navigate")?.(event); event.defaultPrevented = cancel; event.eventPhase = 0;
     if (sameDocument && !cancel) location.href = url;
   };
-  const submit = (submitter = next, init) => dispatch("submit", form, {submitter, ...init});
+  // What the browser makes of a form nothing cancelled: its method and address at this moment.
+  function native(sender) {
+    const own = sender?.attrs ?? {}, action = new URL(own.formaction ? sender.formAction : form.action, location.href);
+    const method = String(own.formmethod ?? form.method ?? "").toLowerCase();
+    if (method === "dialog" || form.isConnected === false) return;
+    if (method !== "post") action.search = new URLSearchParams(form.elements.filter(el => el.tag === "input" && el.name && !el.disabled).map(el => [el.name, el.value]));
+    navigate(action.href, {formData: method === "post" ? {} : null, sourceElement: sender ?? form, userInitiated: true});
+  }
+  const submit = (submitter = next, init) => {
+    const event = dispatch("submit", form, {submitter, ...init});
+    if (event.isTrusted && !event.defaultPrevented && !quiet) { if (sendsLater) setTimeout(native, 0, submitter); else native(submitter); }
+    return event;
+  };
   const click = (target = next, init) => {
     const event = dispatch("click", target, {detail: 1, ...init});
     if (event.isTrusted && !event.defaultPrevented && target.type === "submit" && target.form) submit(target);
@@ -576,7 +588,8 @@ test("a form that the browser sends by GET is not recorded, whatever its method 
   // POST, also at the last moment, and forms without a method that a script handles, still count.
   for (const [options, change, move] of [[{form: {method: undefined}}, late("post")], [{form: {method: "POST"}}],
     [{form: {method: undefined}}, p => { p.on.submit = event => event.preventDefault(); }, p => p.passwordStep()],
-    [{form: {method: undefined}}, p => { p.on.submit = event => event.preventDefault(); }, p => p.navigate("/password?login_hint=ann@example.com")],
+    [{form: {method: undefined}}, p => { p.on.submit = event => event.preventDefault(); }, p => p.navigate("/password?step=2")],
+    [{form: {method: undefined}}, p => { p.on.submit = event => event.preventDefault(); }, p => p.navigate("/password?login_hint=ann@example.com", {sameDocument: true})],
     [{form: {method: undefined}}, p => { p.on.submit = event => { event.preventDefault(); p.scope.document.activeElement = p.passwordStep(); p.dispatch("focusin", p.scope.document.activeElement); }; }]]) {
     const p = step1Page(options); p.type("ann@example.com"); change?.(p); p.enter(); await pause(); move?.(p); p.inspect(); await pause();
     assert.deepEqual(p.sent(), ["ann@example.com"]); p.scope.__vaultInline.dispose();
@@ -670,4 +683,39 @@ test("a script that sends a form by GET is recognized by the navigation, not by 
     const p = step1Page({...options, button: {type: "button"}}); p.type("ann@example.com"); p.click(); p.navigate(to, init); if (leave) p.leave();
     await pause(); p.leave(); await pause(); assert.deepEqual(p.sent(), sent, name); p.scope.__vaultInline.dispose();
   }
+});
+
+test("the browser's own navigation decides about a form it sends, not what the page shows or hides meanwhile", async () => {
+  const react = "javascript:throw new Error('React form unexpectedly submitted.')", stop = p => { p.listeners.delete("submit"); };
+  const cover = p => { p.input.style = {...p.input.style, display: "none"}; p.inputs.push(p.field({type: "password"})); };
+  const cases = {
+    "POST": [{}, null, ["ann@example.com"]], "POST, step 2 shown": [{}, p => { p.on.submit = () => cover(p); }, ["ann@example.com"]],
+    "no method, step 2 shown": [{form: {method: undefined}}, p => { p.on.submit = () => cover(p); }, []],
+    "React action without a method": [{form: {method: undefined, action: react}}, null, []], "React action by GET": [{form: {method: "bogus", action: react}}, null, []],
+    "React action, handled": [{form: {method: undefined, action: react}}, p => { p.on.submit = event => { event.preventDefault(); cover(p); }; }, ["ann@example.com"]],
+    "dialog, nothing sent": [{form: {method: "dialog"}}, null, []], "dialog, step 2 shown": [{form: {method: "dialog"}}, p => { p.on.submit = () => cover(p); }, ["ann@example.com"]],
+    "hidden submit event, no method, not yet sent": [{form: {method: undefined}, quiet: true}, p => { stop(p); p.on.click = () => cover(p); }, []],
+    // The page keeps the submit event from Vault. The click of its button is known.
+    "hidden submit event, no method": [{form: {method: undefined}}, p => { stop(p); p.on.click = () => cover(p); }, []],
+    "hidden submit event, POST": [{}, p => { stop(p); p.on.click = () => cover(p); }, ["ann@example.com"]],
+    "POST into another frame": [{form: {target: "sink"}, quiet: true}, null, ["ann@example.com"]], "no method, into another frame": [{form: {target: "sink", method: undefined}, quiet: true}, p => { p.on.submit = () => cover(p); }, []],
+  };
+  for (const [name, [options, change, sent]] of Object.entries(cases)) for (const sendsLater of [false, true]) for (const act of ["enter", "click"]) {
+    const p = step1Page({...options, sendsLater}); p.type("ann@example.com"); change?.(p); p[act](); await pause(); p.inspect(); await pause(); p.unload(); p.leave(); await pause();
+    assert.deepEqual(p.sent(), sent, `${name}, ${act}, later=${sendsLater}`); p.scope.__vaultInline.dispose();
+  }
+  // GET as the browser sent it, although the form says POST again when Vault looks.
+  for (const act of ["enter", "click", "submit"]) {
+    const p = step1Page(); p.type("ann@example.com"); p.on.submit = () => { p.form.method = "get"; setTimeout(() => { p.form.method = "post"; }, 0); };
+    p.listeners.set("submit", (original => event => { original(event); })(p.listeners.get("submit"))); p[act](); p.form.method = "post"; await pause(); p.leave(); await pause();
+    assert.deepEqual(p.sent(), [], `restored, ${act}`); p.scope.__vaultInline.dispose();
+  }
+  // A temporary form is gone when its navigation starts; the name is in the address.
+  for (const [to, options, sent] of [["/other?q=ann%40example.com", {}, []], ["/other?q=+ann%40example.com+", {}, []], ["/other?q=ann%40example.com", {sameDocument: true}, ["ann@example.com"]], ["/other?q=1", {}, ["ann@example.com"]]]) {
+    const p = step1Page({button: {type: "button"}}); p.type(" ann@example.com "); p.click(); p.navigate(to, options); await pause(); p.leave(); await pause();
+    assert.deepEqual(p.sent(), sent, to); p.scope.__vaultInline.dispose();
+  }
+  // Until the navigation starts, nothing is recorded, and without one nothing is.
+  const p = step1Page({quiet: true}); p.type("ann@example.com"); p.enter(); await pause(); cover(p); p.inspect(); await pause(); assert.deepEqual(p.sent(), []);
+  p.navigate("/session", {formData: {}}); await pause(); assert.deepEqual(p.sent(), ["ann@example.com"]); p.scope.__vaultInline.dispose();
 });

@@ -17,15 +17,19 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
   all its submit buttons must pass `allowedAction`: same origin, HTTPS, no explicit GET.
 - A trusted submit, a trusted click on the button Vault itself would press, or a trusted
   plain Enter starts a submission. It is sent only when one of these proves it real:
-  - The browser sends the form: the submit was not cancelled, and after the page's handlers
-    the form goes to this origin by POST (`safeSubmission`). A missing or invalid method, or
-    one changed to GET at the last moment, is a GET and is not recorded. Nothing is decided
+  - The browser sends the form by POST: the submit was not cancelled, the form as the page's
+    handlers left it is a POST of this origin, and the navigation that follows is not a GET.
+    Until that navigation starts, nothing the page shows counts. A missing or invalid method,
+    also with React's placeholder action, or one changed to GET at the last moment, is a GET.
+    A form that goes to another window or frame, or is in a blank frame, reports no
+    navigation; there the form decides alone. `method=dialog` sends nothing. Nothing is decided
     while a key, press, submit or navigation is still with the page's handlers, even if they
     already show step 2. Opening and filling step 2 wait for that decision.
   - The page starts a navigation of this origin (`navigate` event of the Navigation API),
-    also a reload. A form that a script sends by GET is recognized by the address, which is
-    its action with a query of its own controls, whatever its method says before or after.
-    For another form the event names the element (`sourceElement`) and has no form data.
+    also a reload. It is a GET submission, and not recorded, if the username is in the query,
+    or if the address is a form's action with a query of its own controls, whatever that
+    form's method says before or after. A new route of the same document sends nothing, so
+    its query does not matter.
   - The username field goes away, or a password or code field appears.
 - That the page goes away proves nothing. The browser's own Reload and address bar send no
   `navigate` event, and a step through the history (`traverse`) ends the attempt. It is
@@ -85,8 +89,10 @@ Builds on the contracts of notes 68 and 69. No click check of note 58 changes.
 - A page that cancels the click itself and then moves on without a submit is not recorded.
 - A page that handles the submission and then goes back with `history.back()` is not
   recorded, because that looks like the user's Back.
-- A script-started navigation to a GET form's own address, with only that form's controls in
-  the query, is taken for that form and not recorded.
+- A page that handles the submission and then opens another page with the username in the
+  query is not recorded, because that sends the name by GET.
+- A form that a script sends by GET into another frame is not seen. If the page then shows
+  step 2, the name is recorded.
 - A page can measure the picker's height (note 58), so it can tell a short list from a long one.
 
 ## Tests

@@ -465,7 +465,7 @@ globalThis.__vaultFormPolicy = (() => {
   }
 
   const allowedAction = el => !el.form || preflight(el.form, el);
-  return {formProperty, connectedForm, formInputs, formControls, controls, queryAll, listen, unlisten,
+  return {formProperty, formAttribute, connectedForm, formInputs, formControls, controls, queryAll, listen, unlisten,
     destination, safeSubmission, preflight, allowedAction};
 })();
 
