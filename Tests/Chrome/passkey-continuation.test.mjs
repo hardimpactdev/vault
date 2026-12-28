@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {pageFields} from '../../ChromeExtension/fields.js';
 import {recentAccounts} from '../../ChromeExtension/recent-account.js';
+import {step1Usernames} from '../../ChromeExtension/step1-username.js';
 import {bounded, diagnostics} from '../../ChromeExtension/diagnostics.js';
 const sources = await Promise.all(['background.js','browser-content.js','passkeys-main.js','picker.js'].map(p=>fs.readFile(new URL(`../../ChromeExtension/${p}`,import.meta.url),'utf8')));
 const event=()=>({listeners:[],addListener(f){this.listeners.push(f);},removeListener(f){this.listeners=this.listeners.filter(x=>x!==f);},emit(...a){return this.listeners.map(f=>f(...a));}});
@@ -43,7 +44,7 @@ async function fixture({locked=false,match=true,unavailable=false,bridge=true,de
    }
    if(holdValidation)return new Promise(resolve=>validations.push(()=>resolve([{documentId:currentDocument,result:true}])));return [{documentId:currentDocument,result:o.args[0]===url}];}}};
  const common={URL,Date,crypto:webcrypto,console:{warn(){},error:console.error},setTimeout,clearTimeout};
- vm.runInNewContext(sources[0].replace(/^import .*;\n/gm,''),{...common,chrome,pageFields,recentAccounts,bounded,diagnostics});
+ vm.runInNewContext(sources[0].replace(/^import .*;\n/gm,''),{...common,chrome,pageFields,recentAccounts,step1Usernames,bounded,diagnostics});
  const shared={...common,window,location:{protocol:'https:',origin:'https://example.com',href:url},
   addEventListener(n,f){if(n==='message')messages.addListener(f);},removeEventListener(n,f){if(n==='message')messages.removeListener(f);},performance:{now:()=>now}};
  const page={...shared,isSecureContext:true,ArrayBuffer,Uint8Array,DOMException,AbortController,AbortSignal,btoa,atob,
@@ -85,7 +86,7 @@ function mountPicker(port,now) {
   append(...nodes){this.children.push(...nodes);} replaceChildren(...nodes){this.children=nodes;}
   setAttribute(){} addEventListener(name,fn){this.events[name]=fn;} getBoundingClientRect(){return {height:60};}
  }
- const ids=Object.fromEntries(['status','unlock','entries','panel','retry','more'].map(id=>[id,new Element()]));
+ const ids=Object.fromEntries(['status','unlock','entries','panel','retry','more','show-all'].map(id=>[id,new Element()]));
  document.getElementById=id=>ids[id];document.createElement=()=>new Element();document.createElementNS=()=>new Element();
  document.querySelectorAll=()=>[];
  const incoming=event(),post=port.postMessage;
