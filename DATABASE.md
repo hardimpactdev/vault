@@ -45,7 +45,7 @@ The Conn bridge returns the agent socket with entries that use SSH.
 ## Conn
 
 Turn on **Settings → Connected apps → Conn** on Mac. Release accepts
-the production app `com.nckrtl.conn` signed by team `9SVJ4SYB9B`. Only Debug
+the production app `dev.hardimpact.conn` signed by team `9SVJ4SYB9B`. Only Debug
 also accepts the team's development runtime. The Chrome relay refuses Conn requests.
 
 - `list-database` returns the connection details without a password.

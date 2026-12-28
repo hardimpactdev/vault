@@ -113,7 +113,7 @@ struct AccessRequester: Equatable, Sendable {
 
     static let vault = AccessRequester(name: "Vault", bundleIdentifier: Bundle.main.bundleIdentifier, path: Bundle.main.bundlePath)
     static let chrome = AccessRequester(name: "Google Chrome", bundleIdentifier: "com.google.Chrome")
-    static let conn = AccessRequester(name: "Conn", bundleIdentifier: "com.nckrtl.conn")
+    static let conn = AccessRequester(name: "Conn", bundleIdentifier: "dev.hardimpact.conn")
     static let safari = AccessRequester(name: "Safari", bundleIdentifier: "com.apple.Safari")
     /// The macOS passkey sheet (Safari and other apps). The provider is not told which app asked.
     static let passkeySheet = AccessRequester(name: "macOS passkey sheet")

@@ -515,8 +515,8 @@ esac
             self.assertIn("Contents/Vault (x86_64): public release requires distribution signing", problems)
             self.assertIn("Contents/MacOS/Vault: missing signed executable", problems)
             for encoding in ("ascii", "utf-16le", "utf-16be"):
-                binary.write_bytes(b"fixture" + "com.nckrtl.conn.dev".encode(encoding))
-                self.assertEqual(release.debug_marker(binary), "com.nckrtl.conn.dev")
+                binary.write_bytes(b"fixture" + "dev.hardimpact.conn.dev".encode(encoding))
+                self.assertEqual(release.debug_marker(binary), "dev.hardimpact.conn.dev")
 
     def test_launch_agent_uses_only_the_vault_group_and_sandboxed_executable(self):
         service = "group.com.nckrtl.vault.connected-apps"

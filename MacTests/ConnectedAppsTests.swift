@@ -45,6 +45,36 @@ extension ConnectedAppRegistry {
         XCTAssertFalse(ConnectedAppRegistry(defaults: defaults, domain: suite).apps[0].enabled)
     }
 
+    func testRenamedConnKeepsItsStoredOptIn() throws {
+        let current = "connectedApps.dev.hardimpact.conn.enabled"
+        let previous = "connectedApps.com.nckrtl.conn.enabled"
+        let legacy = "connIntegrationEnabled"
+        let cases: [(stored: [String: Bool], expected: Bool?)] = [
+            ([previous: true], true), ([previous: false], false), ([legacy: true], true),
+            ([previous: true, legacy: false], true), ([previous: false, legacy: true], false),
+            ([current: false, previous: true, legacy: true], false),
+            ([current: true, previous: false, legacy: false], true), ([:], nil)
+        ]
+        for (stored, expected) in cases {
+            let suite = "vault-connected-\(UUID())"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            // Opposite registration defaults must never decide the outcome.
+            let registered = expected != true
+            defaults.register(defaults: [current: registered, previous: registered, legacy: registered])
+            defer { defaults.register(defaults: [current: false, previous: false, legacy: false]) }
+            for (key, value) in stored { defaults.set(value, forKey: key) }
+            for _ in 0..<2 {
+                let registry = ConnectedAppRegistry(defaults: defaults, domain: suite)
+                XCTAssertEqual(registry.apps[0].enabled, expected == true, "\(stored)")
+                let domain = defaults.persistentDomain(forName: suite) ?? [:]
+                XCTAssertEqual(domain[current] as? Bool, expected, "\(stored)")
+                XCTAssertNil(domain[previous], "\(stored)")
+                XCTAssertNil(domain[legacy], "\(stored)")
+            }
+        }
+    }
+
     /// Drive the desktop controller directly, bypassing both relays.
     func testCrossProtocolFramesNeverUnlockOrDispatchOnDesktop() async throws {
         let registry = ConnectedAppRegistry.enabledFixture()

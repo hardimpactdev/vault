@@ -322,4 +322,35 @@ final class AccessRequesterTests: XCTestCase {
             XCTAssertEqual(migrated.operation, operation)
         }
     }
+
+    func testRetiredConnEntriesDisplayAsConnAndAreStoredOnceUnderTheCurrentID() throws {
+        let suite = "vault-access-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "vault.mac.accessHistory"
+        let ids = (0..<4).map { _ in UUID() }
+        let raw = #"""
+        [{"id":"\#(ids[0])","date":4,"operation":"otp","outcome":"allowed","client":{"connectedApp":{"id":"com.nckrtl.conn","signer":{"teamID":"9SVJ4SYB9B","signingIdentifier":"com.nckrtl.conn"}}}},
+         {"id":"\#(ids[1])","date":3,"operation":"revoke","outcome":"allowed","client":{"connectedApp":{"id":"com.nckrtl.conn"}}},
+         {"id":"\#(ids[2])","date":2,"name":"Renamed","bundleIdentifier":"com.nckrtl.conn","outcome":"denied"},
+         {"id":"\#(ids[3])","date":1,"operation":"login","outcome":"allowed","client":{"connectedApp":{"id":"org.example.other"}}}]
+        """#
+        defaults.set(Data(raw.utf8), forKey: key)
+        let history = AccessHistory(defaults: defaults)
+        XCTAssertEqual(history.entries.map(\.id), ids)
+        XCTAssertEqual(history.entries.map(\.operation), [.otp, .revoke, .unlock, .login])
+        XCTAssertEqual(history.entries.map(\.outcome), [.allowed, .allowed, .denied, .allowed])
+        for entry in history.entries.prefix(3) {
+            XCTAssertEqual(entry.client, .connectedApp(id: ConnectedApp.conn.id, signer: nil))
+            XCTAssertEqual(entry.name, "Conn")
+            XCTAssertEqual(entry.requester.bundleIdentifier, "dev.hardimpact.conn")
+        }
+        XCTAssertEqual(history.entries[3].client, .connectedApp(id: "org.example.other", signer: nil))
+        let stored = try XCTUnwrap(defaults.data(forKey: key))
+        XCTAssertFalse(String(decoding: stored, as: UTF8.self).contains("com.nckrtl.conn"))
+        XCTAssertEqual(AccessHistory(defaults: defaults).entries, history.entries)
+        XCTAssertEqual(defaults.data(forKey: key), stored, "A migrated history is not rewritten")
+        XCTAssertEqual(AccessClient.connectedApp(id: "com.nckrtl.conn", signer: nil).requester.name, "Connected app",
+                       "The retired identifier has no runtime fallback")
+    }
 }
