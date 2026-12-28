@@ -21,8 +21,7 @@ final class VaultTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; vault.lock() }
         host.view.frame = window.bounds
-        try await Task.sleep(for: .milliseconds(200))
-        host.view.layoutIfNeeded()
+        try await settleLayout(host.view)
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }

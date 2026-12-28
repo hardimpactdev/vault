@@ -50,20 +50,14 @@ import BitwardenSdk
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        sdk = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        sdk.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await sdk.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY), method: .masterPasswordUnlock(password: TEST_PASSWORD,
-                masterPasswordUnlock: MasterPasswordUnlockData(kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        sdk = try await fixtureClient()
         var initial = draft; initial.password = "public-old-password"
         let initialPayload = try await LoginDraft.payload(raw: nil, draft: initial, client: sdk)
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: initialPayload) as? [String: Any])
         object["id"] = itemID; object["revisionDate"] = revision
         object["opaqueFutureCiphertext"] = object["notes"]
         server = [object]; disk = try cache(server)
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? "")
         OfflineProtocol.handler = { [self] request in
             guard online else { throw URLError(.notConnectedToInternet) }
@@ -125,7 +119,7 @@ import BitwardenSdk
         serverFolders = [["id": id, "name": encrypted.name]]
         for i in server.indices { server[i]["folderId"] = id }
         if trashed { server[server.count - 1]["deletedDate"] = revision }
-        disk = try cache(server); vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        disk = try cache(server); vault.lock(); vault = session(); await vault.unlockFixture()
         return try XCTUnwrap(vault.folders.first)
     }
 
@@ -143,7 +137,7 @@ import BitwardenSdk
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
         object["id"] = "00000000-0000-0000-0000-000000000072"; object["revisionDate"] = revision
         server.append(object); disk = try cache(server)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         return Set(vault.items.map(\.id))
     }
 
@@ -188,7 +182,7 @@ import BitwardenSdk
             }
         }
         server = [object]; disk = try cache(server)
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? "")
     }
 

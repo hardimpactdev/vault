@@ -27,13 +27,7 @@ import XCTest
         let recovery = probe.observing(.init(directory: directory))
         self.recovery = recovery
         let user = "00000000-0000-0000-0000-000000000001"
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(userId: user, kdfParams: kdf,
-            email: TEST_EMAIL, accountCryptographicState: .v1(privateKey: PRIVATE_KEY),
-            method: .masterPasswordUnlock(password: TEST_PASSWORD, masterPasswordUnlock: MasterPasswordUnlockData(
-                kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        let client = try await fixtureClient(userID: user)
         let login = LoginDraft(name: "Public login", username: "public", password: "public-password",
             websites: "https://example.com", totp: "JBSWY3DPEHPK3PXP")
         var database = RecordDraft(kind: .secureNote)
@@ -78,8 +72,8 @@ import XCTest
         }
         desktop = session()
         writer = session()
-        await desktop.unlock(password: TEST_PASSWORD)
-        await writer.unlock(password: TEST_PASSWORD)
+        await desktop.unlockFixture()
+        await writer.unlockFixture()
         XCTAssertTrue(desktop.canReleaseCredentials())
         XCTAssertTrue(writer.canReleaseCredentials())
         XCTAssertEqual(desktop.items.count, 4)

@@ -165,7 +165,7 @@ import XPC
 
         XCTAssertFalse(storage.desktop.isUnlocked)
         XCTAssertTrue(storage.desktop.items.isEmpty)
-        let reopened = await storage.desktop.unlock(password: TEST_PASSWORD)
+        let reopened = await storage.desktop.unlockFixture()
         XCTAssertTrue(reopened)
         XCTAssertEqual(storage.desktop.items.map(\.id), [itemID])
         pending.confirmRelease()
@@ -480,7 +480,7 @@ extension ConnectedAppsXPCTests {
     private func pairingFixture(_ registry: ConnectedAppRegistry) async throws -> ConnectedAppsXPC {
         let vault = coordinator.vault
         vault.cache = cache()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked)
         let login = VaultItem(id: itemID, name: "Example login", username: "fixture-user", password: "fixture-secret",
             notes: "private-note", uris: [LoginUriView(uri: "https://example.com", match: .host, uriChecksum: nil)],

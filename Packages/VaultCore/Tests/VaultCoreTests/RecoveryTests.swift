@@ -31,7 +31,7 @@ final class RecoveryTests: RecoveryFixture {
         let stored = try Self.cache(object)
         let vault = isolatedVaultSession()
         vault.cache = stored
-        await vault.unlock(password: TEST_PASSWORD); defer { vault.lock() }
+        await vault.unlockFixture(); defer { vault.lock() }
         let item = try XCTUnwrap(vault.items.first)
         XCTAssertEqual(item.password, "current-public-password")
         XCTAssertTrue(item.historyUnavailable)
@@ -81,7 +81,7 @@ final class RecoveryTests: RecoveryFixture {
             apiFactory: { try VaultAPI(server: $0, protocolClasses: [RecoveryProtocol.self]) }, loadCache: { nil },
             persistCache: { persisted = $0 }, refreshToken: { "public-refresh" }, localPreferences: nil)
         vault.cache = try Self.cache(server)
-        await vault.unlock(password: TEST_PASSWORD); defer { vault.lock() }
+        await vault.unlockFixture(); defer { vault.lock() }
         XCTAssertTrue(vault.isUnlocked, vault.error ?? "")
         var mutations: [String] = []
         RecoveryProtocol.handler = { request in
@@ -136,7 +136,7 @@ final class RecoveryTests: RecoveryFixture {
                 apiFactory: { try VaultAPI(server: $0, protocolClasses: [RecoveryProtocol.self]) }, loadCache: { nil },
                 persistCache: { _ in if mode == "cache-failure" { throw VaultError.message("Public failure") } }, refreshToken: { "public-refresh" }, localPreferences: nil)
             vault.cache = try Self.cache(original)
-            await vault.unlock(password: TEST_PASSWORD)
+            await vault.unlockFixture()
             XCTAssertTrue(vault.isUnlocked)
             var mutations = 0
             RecoveryProtocol.handler = { request in

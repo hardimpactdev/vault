@@ -72,13 +72,7 @@ import BitwardenSdk
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         recovery = VaultWriteRecovery(directory: directory)
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY), method: .masterPasswordUnlock(password: TEST_PASSWORD,
-                masterPasswordUnlock: MasterPasswordUnlockData(kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        let client = try await fixtureClient()
         var draft = LoginDraft(); draft.name = "Public sync fixture"; draft.password = "public-password"
         draft.websites = "https://login.example.com"
         draft.totp = "JBSWY3DPEHPK3PXP"
@@ -89,7 +83,7 @@ import BitwardenSdk
         disk = cache(server)
         notifications = NotificationFixture()
         vault = session()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         await vault.scheduledIndexUpdate?.value
         XCTAssertTrue(vault.isUnlocked, vault.error ?? "")
         SyncProtocol.handler = { [self] request in

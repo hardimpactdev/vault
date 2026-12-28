@@ -83,7 +83,7 @@ import BitwardenSdk
                 try VaultStorage.save(updated, to: url)
             }, credentials: store, localPreferences: nil)
         checking = reader
-        await reader.unlock(password: TEST_PASSWORD)
+        await reader.unlockFixture()
         let revision = reader.accessRevision
         let outcome = await reader.sync()
         XCTAssertEqual(outcome, .adopted)
@@ -201,7 +201,7 @@ import BitwardenSdk
         let first = try abandonedStage()
         XCTAssertNil(try VaultPendingStore(directory: directory).load())
         XCTAssertTrue(files.fileExists(atPath: first.path))
-        vault.lock(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? "")
         XCTAssertFalse(files.fileExists(atPath: first.path))
 
@@ -283,7 +283,7 @@ import BitwardenSdk
         XCTAssertEqual(keychain["refreshToken"], previous)
         SyncProtocol.handler = { _ in XCTFail("No refresh to the replacement server"); throw CancellationError() }
         vault = session()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         await vault.sync()
         XCTAssertEqual(vault.syncIssue, .signInRequired)
         XCTAssertThrowsError(try store.refreshToken(for: next))
@@ -359,7 +359,7 @@ import BitwardenSdk
             XCTAssertEqual(received, status)
             ready.fulfill()
         })
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         SyncProtocol.holdBodyOpen = true
         SyncProtocol.handler = { request in
             XCTAssertEqual(request.url?.path, "/identity/connect/token")
@@ -403,7 +403,7 @@ import BitwardenSdk
             XCTAssertNotNil(keychain["unlockKey"])
             XCTAssertEqual(disk, saved)
             let relaunched = session()
-            await relaunched.unlock(password: TEST_PASSWORD)
+            await relaunched.unlockFixture()
             XCTAssertTrue(relaunched.isUnlocked)
             relaunched.lock()
         }
@@ -411,7 +411,7 @@ import BitwardenSdk
 
     func testConcurrentSessionsSerializeSingleUseRefreshAndAdoptTheSameSnapshot() async throws {
         let other = session()
-        await other.unlock(password: TEST_PASSWORD)
+        await other.unlockFixture()
         let epoch = try XCTUnwrap(markers.state()?.epoch)
         let started = expectation(description: "First exchange reached the server")
         server = try changedServer()
@@ -524,7 +524,7 @@ import BitwardenSdk
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh")
             return (200, server)
         }
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         await vault.sync()
         XCTAssertEqual(refreshes, 1)
         XCTAssertEqual(persisted, 1)
@@ -540,7 +540,7 @@ import BitwardenSdk
             vault = session(receivedStatus: { status in
                 if status == 200 { headers.fulfill() }
             })
-            await vault.unlock(password: TEST_PASSWORD)
+            await vault.unlockFixture()
             SyncProtocol.holdBodyOpen = true
             SyncProtocol.handler = { request in
                 XCTAssertEqual(request.url?.path, "/identity/connect/token")
@@ -560,7 +560,7 @@ import BitwardenSdk
             XCTAssertFalse(markers.blocked(saved))
             XCTAssertEqual(vault.isUnlocked, !lock)
             vault.busy = false
-            if lock { await vault.unlock(password: TEST_PASSWORD) }
+            if lock { await vault.unlockFixture() }
             // No access token from the cancelled sync may be reused.
             var calls = 0
             SyncProtocol.handler = { [self] request in
@@ -590,7 +590,7 @@ import BitwardenSdk
         await fulfillment(of: [submitted], timeout: 3)
         let held = try XCTUnwrap(SyncProtocol.held)
         vault.lock()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         SyncProtocol.holdBodyOpen = false
         SyncProtocol.held = nil
         var tokens = 0
@@ -634,7 +634,7 @@ import BitwardenSdk
             disk = original
             try store.store("submitted", for: original)
             vault = session()
-            await vault.unlock(password: TEST_PASSWORD)
+            await vault.unlockFixture()
             let before = try XCTUnwrap(markers.state())
             SyncProtocol.handler = { [self] _ in
                 vault.lock()
@@ -657,7 +657,7 @@ import BitwardenSdk
     func testConfirmedRejectionAfterLockRevokesAndNotifiesOtherProviders() async throws {
         let saved = try XCTUnwrap(disk)
         let provider = session(.autoFill(recordID: nil))
-        await provider.unlock(password: TEST_PASSWORD)
+        await provider.unlockFixture()
         XCTAssertTrue(provider.isUnlocked)
         let notified = expectation(description: "Another process checks the durable marker")
         provider.unlockStateChanged = { [weak provider] in
@@ -704,7 +704,7 @@ import BitwardenSdk
             XCTAssertEqual(try store.refreshToken(for: next), "rotated")
             XCTAssertNotNil(keychain["unlockKey"])
             vault = session()
-            await vault.unlock(password: TEST_PASSWORD)
+            await vault.unlockFixture()
             XCTAssertTrue(vault.canReleaseCredentials())
         }
     }
@@ -741,7 +741,7 @@ import BitwardenSdk
 
     func testProviderDeniesCompletionOnSignOutEvenIfCacheStillExists() async throws {
         let provider = session(.autoFill(recordID: nil))
-        await provider.unlock(password: TEST_PASSWORD)
+        await provider.unlockFixture()
         let receipt = try XCTUnwrap(provider.providerReceipt())
         XCTAssertTrue(provider.acceptsProviderReceipt(receipt))
         let services = ["https://login.example.com"]
@@ -763,7 +763,7 @@ import BitwardenSdk
         let original = try XCTUnwrap(disk)
         for change in ["missing", "unreadable", "credential epoch", "account", "session epoch"] {
             let provider = session(.autoFill(recordID: nil))
-            await provider.unlock(password: TEST_PASSWORD)
+            await provider.unlockFixture()
             let receipt = try XCTUnwrap(provider.providerReceipt())
             switch change {
             case "missing": disk = nil
@@ -874,7 +874,7 @@ import BitwardenSdk
 
     func testReplacementNotifiesUnlockedProviderAndClearsSuggestionsBeforePublishing() async throws {
         let provider = session(.autoFill(recordID: nil))
-        await provider.unlock(password: TEST_PASSWORD)
+        await provider.unlockFixture()
         await provider.scheduledIndexUpdate?.value
         let old = try XCTUnwrap(provider.providerReceipt())
         let notified = expectation(description: "Replacing the account invalidates an unlocked provider")
@@ -910,7 +910,7 @@ import BitwardenSdk
         failIndexCleanup = false
         indexCleared = nil
         vault = session()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked)
         await vault.scheduledIndexUpdate?.value
         XCTAssertEqual(suggestionEvents, ["clear", "clear", "publish"])
@@ -1081,7 +1081,7 @@ import BitwardenSdk
         // Also simulate a legacy copy left behind by a pre-fix installation.
         try VaultStorage.save(old, to: legacy)
         let provider = launch(desktop: false)
-        await provider.unlock(password: TEST_PASSWORD)
+        await provider.unlockFixture()
         SyncProtocol.handler = { _ in (401, Data()) }
         await provider.sync()
         XCTAssertTrue(try marker.isMarked(current))
@@ -1119,7 +1119,7 @@ import BitwardenSdk
         vault.lock()
         coversLegacyGroup = false
         let provider = session(.autoFill(recordID: nil))
-        await provider.unlock(password: TEST_PASSWORD)
+        await provider.unlockFixture()
         SyncProtocol.handler = { _ in (401, Data()) }
         _ = await provider.saveLogin(LoginDraft(), itemID: nil, revision: nil)
         XCTAssertNil(disk)
@@ -1213,7 +1213,7 @@ import BitwardenSdk
         XCTAssertEqual(remaining.changes.map(\.payload), [legacy.changes[1].payload])
         XCTAssertEqual(vault.pendingItems.map(\.id), [legacy.changes[1].id])
         vault.lock()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked)
         XCTAssertEqual(vault.pendingItems.map(\.id), [legacy.changes[1].id])
     }
@@ -1647,7 +1647,7 @@ import BitwardenSdk
                 disk = saved
                 try recovery.clear()
                 vault.lock()
-                await vault.unlock(password: TEST_PASSWORD)
+                await vault.unlockFixture()
                 vault.items[0].database = DatabaseConnection(driver: "mysql", host: "db.example.com", port: 3306,
                     database: "fixture", username: "user", password: "public", tls: "required")
                 let item = try XCTUnwrap(vault.items.first)
@@ -1699,7 +1699,7 @@ import BitwardenSdk
                 }
                 return read
             }, snapshotURL: url, credentials: store, localPreferences: nil)
-        await reader.unlock(password: TEST_PASSWORD)
+        await reader.unlockFixture()
         try VaultStorage.save(candidate, to: url)
         replaceAfterRead = true
         do {
@@ -1723,7 +1723,7 @@ import BitwardenSdk
                 loads += 1
                 return try VaultStorage.loadSharedWithoutMigration(from: url)
             }, snapshotURL: url, credentials: store, localPreferences: nil)
-        await reader.unlock(password: TEST_PASSWORD)
+        await reader.unlockFixture()
         let baseline = loads
         for _ in 0..<20 { reader.checkForDurableChanges() }
         XCTAssertEqual(loads, baseline)
@@ -1734,7 +1734,7 @@ import BitwardenSdk
         reader.checkForDurableChanges()
         for _ in 0..<100 where reader.isUnlocked { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(reader.isUnlocked)
-        await reader.unlock(password: TEST_PASSWORD)
+        await reader.unlockFixture()
         XCTAssertTrue(reader.isUnlocked)
         try recovery.mark()
         reader.checkForDurableChanges()
@@ -1745,7 +1745,7 @@ import BitwardenSdk
         var root = try JSONSerialization.jsonObject(with: server!) as! [String: Any]
         var ciphers = root["ciphers"] as! [[String: Any]]; ciphers[0]["reprompt"] = 1; root["ciphers"] = ciphers
         server = try JSONSerialization.data(withJSONObject: root); disk = cache(server)
-        vault.lock(); vault.cache = disk; await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault.cache = disk; await vault.unlockFixture()
         let authorized = await vault.authorizeItem(Self.itemID, password: TEST_PASSWORD)
         XCTAssertTrue(authorized)
         await vault.sync(); XCTAssertTrue(vault.canReveal(try XCTUnwrap(vault.items.first)))

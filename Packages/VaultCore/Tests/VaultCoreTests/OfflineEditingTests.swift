@@ -23,7 +23,7 @@ import BitwardenSdk
         try await enqueue()
         let previous = try XCTUnwrap(vault.pendingItems.first).snapshot
         vault.lock()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         await vault.discardPendingChange(previous)
         XCTAssertTrue(vault.hasPendingChanges)
         XCTAssertFalse(reviewed.reviewed.matches(item, in: vault.unlockedSessionID))
@@ -84,7 +84,7 @@ import BitwardenSdk
         XCTAssertEqual(vault.pendingItems.first?.snapshot, pending.snapshot)
         OfflineProtocol.handler = previous
         vault.lock()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         await vault.sync()
         XCTAssertEqual(writes, 1)
         XCTAssertFalse(vault.hasPendingChanges)
@@ -210,7 +210,7 @@ import BitwardenSdk
 
     func testSaveAsNewKeepsOpaqueMetadataFilteredWebsitesAndLegacyTOTP() async throws {
         let records = try await installMixedWebsites()
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         var edit = draft
         edit.username = "jbswy3dp"
         edit.websiteRows = LoginDraft.WebsiteRow.rows(vault.items.first)
@@ -391,7 +391,7 @@ import BitwardenSdk
         var login = try XCTUnwrap(server[0]["login"] as? [String: Any])
         login["totp"] = try XCTUnwrap(cipher.login?.username)
         server[0]["login"] = login
-        vault.lock(); disk = try cache(server); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); disk = try cache(server); vault = session(); await vault.unlockFixture()
         online = true
         changed = draft
         changed.password = "public-old-password"
@@ -413,7 +413,7 @@ import BitwardenSdk
         login["uris"] = modes.map { value in var row = first; row["match"] = value; return row }
         server[0]["login"] = login
         disk = try cache(server)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let item = try XCTUnwrap(vault.items.first)
         XCTAssertEqual(item.rawURIMatches, modes.map(Optional.some))
         XCTAssertEqual(item.uris.last?.match, .never)
@@ -445,7 +445,7 @@ import BitwardenSdk
         XCTAssertEqual(decrypted.login?.password, draft.password)
         XCTAssertEqual(vault.items.first?.password, "public-old-password") // Authoritative fill cache stays intact.
         vault.lock(); XCTAssertTrue(vault.pendingItems.isEmpty)
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.pendingItems.first?.item.password, draft.password)
         await vault.signOut(); XCTAssertTrue(vault.isUnlocked); XCTAssertNotNil(try store.load())
     }
@@ -487,7 +487,7 @@ import BitwardenSdk
     func testDeletedOrRestrictedEntryBecomesConflict() async throws {
         for mode in ["missing", "restricted"] {
             if mode == "restricted" { // Restore the public cache for an independent draft.
-                disk = try cache(server); vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+                disk = try cache(server); vault.lock(); vault = session(); await vault.unlockFixture()
             }
             try await enqueue()
             let original = server
@@ -504,7 +504,7 @@ import BitwardenSdk
         await vault.sync()
         XCTAssertEqual(writes, 1); XCTAssertFalse(vault.isUnlocked); XCTAssertTrue(recovery.required)
         XCTAssertEqual(try store.load()?.changes.first?.state, .uncertain)
-        lostReply = false; await vault.unlock(password: TEST_PASSWORD); await vault.sync()
+        lostReply = false; await vault.unlockFixture(); await vault.sync()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? ""); XCTAssertFalse(recovery.required)
         XCTAssertEqual(writes, 1); XCTAssertEqual(server.count, 2); XCTAssertFalse(vault.hasPendingChanges)
     }
@@ -512,7 +512,7 @@ import BitwardenSdk
     func testUnconfirmedWriteIsNotRetriedEvenWhenServerHasNoCopy() async throws {
         try await enqueue(existing: false); online = true; failBeforeCommit = true
         await vault.sync(); XCTAssertEqual(writes, 1); XCTAssertFalse(vault.isUnlocked)
-        failBeforeCommit = false; await vault.unlock(password: TEST_PASSWORD); await vault.sync(); await vault.sync()
+        failBeforeCommit = false; await vault.unlockFixture(); await vault.sync(); await vault.sync()
         // The recovery sync found no match: the change moves to review and is never resent.
         XCTAssertEqual(writes, 1); XCTAssertEqual(vault.pendingItems.first?.state, .conflict)
         XCTAssertEqual(try store.load()?.changes.first?.state, .conflict)
@@ -529,7 +529,7 @@ import BitwardenSdk
         XCTAssertEqual(writes, 1); XCTAssertFalse(vault.isUnlocked); XCTAssertTrue(recovery.required)
         XCTAssertEqual(try store.load()?.changes.first?.state, .uncertain)
         failAfterWrite = false; failCache = false
-        await vault.unlock(password: TEST_PASSWORD); await vault.sync()
+        await vault.unlockFixture(); await vault.sync()
         XCTAssertTrue(vault.isUnlocked); XCTAssertFalse(vault.hasPendingChanges); XCTAssertEqual(writes, 1)
         XCTAssertEqual(vault.items.first?.password, draft.password)
     }
@@ -539,7 +539,7 @@ import BitwardenSdk
         await vault.sync()
         XCTAssertEqual(writes, 1); XCTAssertFalse(vault.isUnlocked); XCTAssertTrue(vault.items.isEmpty)
         XCTAssertTrue(vault.pendingItems.isEmpty); XCTAssertTrue(recovery.required)
-        lockDuringWrite = false; await vault.unlock(password: TEST_PASSWORD); await vault.sync()
+        lockDuringWrite = false; await vault.unlockFixture(); await vault.sync()
         XCTAssertTrue(vault.isUnlocked); XCTAssertFalse(vault.hasPendingChanges); XCTAssertEqual(writes, 1)
     }
 
@@ -674,7 +674,7 @@ import BitwardenSdk
         _ = await vault.deleteFolder(try vault.previewFolderDeletion(folder), destination: .noFolder)
         XCTAssertEqual(writes, 1); XCTAssertTrue(recovery.required)
         lostReply = false; renewAttachmentURL()
-        await vault.unlock(password: TEST_PASSWORD); await vault.sync(force: true)
+        await vault.unlockFixture(); await vault.sync(force: true)
         XCTAssertEqual(writes, 2)
         XCTAssertNil(try store.load()); XCTAssertTrue(vault.folders.isEmpty)
         XCTAssertEqual(vault.items.map(\.id), [itemID])
@@ -712,7 +712,7 @@ import BitwardenSdk
         // Admission counts encrypted payload bytes, independent of JSON framing.
         vault.lock()
         vault = session(limit: size - 1)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         online = true
         let refused = await vault.deleteFolder(try vault.previewFolderDeletion(folder), destination: destination)
         XCTAssertNil(refused.id)
@@ -749,7 +749,7 @@ import BitwardenSdk
         defer { afterWrite = nil }
         vault.lock()
         vault = session(limit: limit)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         _ = await vault.deleteFolder(try vault.previewFolderDeletion(folder), destination: destination)
         XCTAssertEqual(writes, 3)
         XCTAssertTrue(recovery.required)
@@ -759,7 +759,7 @@ import BitwardenSdk
         XCTAssertEqual(interrupted.effectiveState, .uncertain)
         lostReply = false
         vault = session(limit: limit)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         await vault.sync(force: true)
         XCTAssertEqual(writes, 4)
         XCTAssertEqual(sizes.count, 4)
@@ -791,7 +791,7 @@ import BitwardenSdk
         renewAttachmentURL()
         lostReply = false
         vault = session()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         await vault.sync(force: true)
         XCTAssertNil(try store.load())
         XCTAssertFalse(recovery.required)
@@ -839,7 +839,7 @@ import BitwardenSdk
         for plaintext in ["Public project", "Public offline login", "public-private-note", "public-old-password"] {
             XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(plaintext))
         }
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.pendingFolders.count, 1)
         online = true; await vault.sync(force: true)
         XCTAssertEqual(writes, 3); XCTAssertTrue(vault.items.isEmpty); XCTAssertEqual(vault.trash.count, 2)
@@ -877,7 +877,7 @@ import BitwardenSdk
         _ = await vault.deleteFolder(try vault.previewFolderDeletion(folder), destination: .noFolder)
         XCTAssertFalse(vault.isUnlocked); XCTAssertEqual(writes, 2); XCTAssertTrue(recovery.required)
         failWriteNumber = nil
-        await vault.unlock(password: TEST_PASSWORD); await vault.sync(force: true)
+        await vault.unlockFixture(); await vault.sync(force: true)
         let job = try XCTUnwrap(try store.load()?.folderDeletions.first)
         XCTAssertEqual(job.completed, 1); XCTAssertEqual(job.members.filter { $0.state.submitted }.count, 1)
         XCTAssertEqual(writes, 2); XCTAssertEqual(vault.folders.count, 1)
@@ -891,7 +891,7 @@ import BitwardenSdk
         online = true; lostReply = true
         _ = await vault.deleteFolder(try vault.previewFolderDeletion(folder), destination: .trash)
         XCTAssertFalse(vault.isUnlocked); XCTAssertEqual(writes, 1)
-        lostReply = false; await vault.unlock(password: TEST_PASSWORD); await vault.sync(force: true)
+        lostReply = false; await vault.unlockFixture(); await vault.sync(force: true)
         XCTAssertEqual(writes, 2); XCTAssertTrue(vault.folders.isEmpty); XCTAssertEqual(vault.trash.count, 1)
         XCTAssertNil(try store.load())
     }
@@ -901,7 +901,7 @@ import BitwardenSdk
         online = true; lostReply = true
         _ = await vault.deleteFolder(try vault.previewFolderDeletion(folder), destination: .noFolder)
         XCTAssertFalse(vault.isUnlocked); XCTAssertEqual(writes, 1)
-        lostReply = false; await vault.unlock(password: TEST_PASSWORD); await vault.sync(force: true)
+        lostReply = false; await vault.unlockFixture(); await vault.sync(force: true)
         XCTAssertEqual(writes, 1); XCTAssertNil(try store.load()); XCTAssertEqual(vault.trash.count, 1)
     }
 
@@ -941,11 +941,11 @@ import BitwardenSdk
     func testFolderDeletionEmptyAndRestrictedEntries() async throws {
         let folder = try await folderFixture(two: false)
         server[0]["reprompt"] = 1; disk = try cache(server)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let blocked = try vault.previewFolderDeletion(folder)
         XCTAssertFalse(blocked.canApply); XCTAssertEqual(blocked.entries[0].name, "Restricted entry")
         server = []; disk = try cache(server)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         online = true
         let result = await vault.deleteFolder(try vault.previewFolderDeletion(folder), destination: .noFolder)
         XCTAssertTrue(result.deleted, result.issue ?? ""); XCTAssertEqual(writes, 1)
@@ -1009,7 +1009,7 @@ import BitwardenSdk
         XCTAssertEqual(try store.load()?.changes.count, 2)
         let text = String(decoding: try operationBytes(), as: UTF8.self)
         for name in ["Orbit", "Project", "Platform", VaultTags.fieldName] { XCTAssertFalse(text.contains(name)) }
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertEqual(Set(vault.displayItems.map(\.id)), ids)
         XCTAssertTrue(vault.displayItems.allSatisfy { $0.tags == ["Platform"] })
         online = true; await vault.sync()
@@ -1038,7 +1038,7 @@ import BitwardenSdk
         XCTAssertEqual(rejected.completed, 0); XCTAssertNotNil(rejected.issue)
         XCTAssertTrue(vault.displayItems.allSatisfy { $0.tags == ["Orbit"] })
         let unlockedPreview = try vault.previewTags(.remove("Orbit"))
-        vault.lock(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); await vault.unlockFixture()
         let relocked = await vault.applyTags(unlockedPreview)
         XCTAssertEqual(relocked.completed, 0); XCTAssertNotNil(relocked.issue)
     }
@@ -1096,7 +1096,7 @@ import BitwardenSdk
     func testTagManagementPreviewPreservesReadOnlyAndProtectedEntries() async throws {
         let ids = try await tagManagementFixture()
         server[0]["edit"] = false; server[1]["reprompt"] = 1
-        vault.lock(); disk = try cache(server); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); disk = try cache(server); vault = session(); await vault.unlockFixture()
         let preview = try vault.previewTags(.assign("Orbit", ids))
         XCTAssertEqual(preview.changed.count, 0); XCTAssertEqual(preview.skipped.count, 1)
         XCTAssertEqual(preview.skipped.first?.issue, "Read-only entry")
@@ -1121,7 +1121,7 @@ import BitwardenSdk
         XCTAssertEqual(vault.displayItems.first?.fields.first?.value, "Corrected local value")
         XCTAssertEqual(try store.load()?.changes.count, 1)
         vault.lock(); XCTAssertTrue(vault.displayItems.isEmpty)
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.displayItems.first?.fields.first?.value, "Corrected local value")
         let encoded = String(decoding: try XCTUnwrap(store.load()?.changes.first?.payload), as: UTF8.self)
         XCTAssertFalse(encoded.contains("Corrected local value"))
@@ -1282,7 +1282,7 @@ import BitwardenSdk
 
     func testRegularLoginEditPreservesEveryEncryptedWebsiteAndRawPolicy() async throws {
         let records = try await installMixedWebsites()
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         let item = try XCTUnwrap(vault.items.first)
         var changed = draft
         changed.name = "Renamed login"
@@ -1303,7 +1303,7 @@ import BitwardenSdk
 
     func testRegularLoginUpdatesOnlySelectedWebsiteAfterBlankRecords() async throws {
         let records = try await installMixedWebsites()
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         let item = try XCTUnwrap(vault.items.first)
         var rows = LoginDraft.WebsiteRow.rows(item)
         let index = try XCTUnwrap(rows.indices.last)
@@ -1337,7 +1337,7 @@ import BitwardenSdk
         records.insert(records.remove(at: 1), at: 2)
         var login = try XCTUnwrap(server[0]["login"] as? [String: Any])
         login["uris"] = records; server[0]["login"] = login
-        disk = try cache(server); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        disk = try cache(server); vault = session(); await vault.unlockFixture()
         var rows = LoginDraft.WebsiteRow.rows(try XCTUnwrap(vault.items.first))
         XCTAssertEqual(rows.count, 5)
         rows.removeFirst()
@@ -1362,7 +1362,7 @@ import BitwardenSdk
     func testExplicitAutoFillUpdateKeepsEveryEncryptedWebsiteAndRawPolicy() async throws {
         let records = try await installMixedWebsites()
         vault = session(readScope: .autoFill(recordID: nil))
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         online = true
         for website in ["https://added.example.org", "https://example.com"] {
             let request = PasswordSaveRequest(service: website, username: "new-user", password: "new-public-password")
@@ -1393,7 +1393,7 @@ import BitwardenSdk
         server[0] = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         disk = try cache(server)
         vault.lock()
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         online = true
         let previous = try XCTUnwrap(vault.items.first)
         let request = PasswordSaveRequest(service: draft.websites, username: draft.username, password: decomposed)
@@ -1416,7 +1416,7 @@ import BitwardenSdk
         server[0] = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
         disk = try cache(server)
         vault.lock()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         let item = try XCTUnwrap(vault.items.first)
         var edited = draft
         edited.password = try XCTUnwrap(item.password)
@@ -1490,7 +1490,7 @@ import BitwardenSdk
         XCTAssertNotNil(vault.error); XCTAssertEqual(writes, 1)
         online = false; await vault.unlock(password: TEST_PASSWORD)
         XCTAssertFalse(vault.isUnlocked); XCTAssertTrue(recovery.required)
-        online = true; lostReply = false; await vault.unlock(password: TEST_PASSWORD)
+        online = true; lostReply = false; await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? ""); XCTAssertFalse(recovery.required)
         await vault.recheckPasswordSave(request)
         XCTAssertFalse(vault.passwordSaveNeedsReview); XCTAssertNil(vault.error)
@@ -1662,7 +1662,7 @@ import BitwardenSdk
         let result = await vault.saveCode(setup, confirmation: OTPSetupConfirmation(try XCTUnwrap(vault.items.first), in: vault.sessionGeneration))
         XCTAssertFalse(result); XCTAssertTrue(recovery.required); XCTAssertFalse(vault.isUnlocked)
         XCTAssertTrue(vault.items.isEmpty); XCTAssertEqual(writes, 1)
-        lostReply = false; await vault.unlock(password: TEST_PASSWORD)
+        lostReply = false; await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? ""); XCTAssertFalse(recovery.required)
         XCTAssertEqual(vault.items.first?.totp, setup.uri); XCTAssertEqual(writes, 1)
     }
@@ -1671,7 +1671,7 @@ import BitwardenSdk
         let cipher = try JSONDecoder().decode(EncryptedCipher.self, from: data(server[0]))
         let encrypted = try AttachmentUpload.encrypt(bytes: Data("public-file".utf8), name: "public.txt", cipher: cipher.sdkValue(), client: sdk)
         server[0]["attachments"] = [["id": "public-attachment", "fileName": encrypted.attachment.fileName!, "key": encrypted.attachment.key!, "size": String(encrypted.contents.count)]]
-        disk = try cache(server); vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        disk = try cache(server); vault.lock(); vault = session(); await vault.unlockFixture()
         online = true
         let original = try XCTUnwrap(OfflineProtocol.handler)
         OfflineProtocol.handler = { [self] request in
@@ -1684,7 +1684,7 @@ import BitwardenSdk
         let result = await vault.removeAttachment(itemID: itemID, attachmentID: "public-attachment")
         XCTAssertFalse(result); XCTAssertTrue(recovery.required); XCTAssertFalse(vault.isUnlocked)
         XCTAssertTrue(vault.items.isEmpty); XCTAssertEqual(writes, 1)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? ""); XCTAssertFalse(recovery.required)
         XCTAssertTrue(try XCTUnwrap(vault.items.first).attachments.isEmpty); XCTAssertEqual(writes, 1)
     }
@@ -1730,7 +1730,7 @@ import BitwardenSdk
         let result = await vault.saveSSHKey(SSHKeyDraft(name: "Public key", replacement: key), itemID: nil, revision: nil)
         XCTAssertFalse(result); XCTAssertTrue(recovery.required); XCTAssertFalse(vault.isUnlocked)
         XCTAssertTrue(vault.sshKeys.isEmpty); XCTAssertTrue(vault.items.isEmpty); XCTAssertEqual(writes, 1)
-        lostReply = false; await vault.unlock(password: TEST_PASSWORD)
+        lostReply = false; await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? ""); XCTAssertFalse(recovery.required)
         XCTAssertEqual(vault.items.first(where: { $0.type == .sshKey })?.sshFingerprint, key.fingerprint)
         XCTAssertEqual(writes, 1)
@@ -1755,7 +1755,7 @@ import BitwardenSdk
 
     func testConflictResolutionRefreshesMissingTokenAfterOfflineRelaunch() async throws {
         let previous = try await makeConflict()
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let stale = await vault.resolveConflict(previous, choices: choices(previous, side: .local))
         XCTAssertFalse(stale)
         let review = try vault.conflictReview(for: XCTUnwrap(vault.pendingItems.first))
@@ -1839,7 +1839,7 @@ import BitwardenSdk
         let review = try await makeConflict()
         let resolved = await vault.resolveConflict(review, choices: choices(review, side: .local))
         XCTAssertTrue(resolved)
-        online = false; vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        online = false; vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.displayItems.first?.password, draft.password)
         // A change after review but before PUT must return to review, even within a second.
         server[0]["opaqueFutureCiphertext"] = server[0]["name"]
@@ -1866,7 +1866,7 @@ import BitwardenSdk
         XCTAssertTrue(resolved)
         lostReply = true; await vault.sync()
         XCTAssertFalse(vault.isUnlocked); XCTAssertEqual(writes, 1)
-        lostReply = false; await vault.unlock(password: TEST_PASSWORD); await vault.sync()
+        lostReply = false; await vault.unlockFixture(); await vault.sync()
         XCTAssertEqual(writes, 1); XCTAssertFalse(vault.hasPendingChanges)
     }
 
@@ -1909,7 +1909,7 @@ import BitwardenSdk
         disk = try cache(server)
         vault.lock()
         vault = session()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         let item = try XCTUnwrap(vault.items.first)
         XCTAssertNil(item.database)
         var properties = EntryProperties(item: item)
@@ -1940,7 +1940,7 @@ import BitwardenSdk
         let initialNote = try await RecordDraft.payload(raw: nil, draft: note, client: sdk)
         server[0] = try XCTUnwrap(JSONSerialization.jsonObject(with: initialNote) as? [String: Any])
         server[0]["id"] = itemID; server[0]["revisionDate"] = revision
-        disk = try cache(server); vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        disk = try cache(server); vault.lock(); vault = session(); await vault.unlockFixture()
         note.notes = "Local note"
         let saved = await vault.saveRecord(note, itemID: itemID, revision: revision)
         XCTAssertNotNil(saved)
@@ -2012,7 +2012,7 @@ import BitwardenSdk
 
     func testConflictOfflineRelaunchExplainsHowToResumeReview() async throws {
         let previous = try await makeConflict()
-        online = false; vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        online = false; vault.lock(); vault = session(); await vault.unlockFixture()
         let stale = await vault.resolveConflict(previous, choices: choices(previous, side: .local))
         XCTAssertFalse(stale)
         let review = try vault.conflictReview(for: XCTUnwrap(vault.pendingItems.first))
@@ -2037,7 +2037,7 @@ import BitwardenSdk
             let encrypted = String(decoding: try XCTUnwrap(store.load()?.changes.first?.payload), as: UTF8.self)
             for secret in [record.name, record.notes] + Array(record.values.values) { XCTAssertFalse(encrypted.contains(secret)) }
             vault.lock(); XCTAssertTrue(vault.pendingItems.isEmpty)
-            vault = session(); await vault.unlock(password: TEST_PASSWORD)
+            vault = session(); await vault.unlockFixture()
             XCTAssertEqual(vault.displayItems.first?.notes, record.notes)
             XCTAssertEqual(vault.items.first?.notes, "Original public notes")
             online = true; await vault.sync(); await vault.sync()
@@ -2094,7 +2094,7 @@ import BitwardenSdk
         let other = try sdk.ssh().generateSshKey(keyAlgorithm: .ed25519)
         let otherPayload = try await SSHKeyDraft.payload(raw: nil, draft: SSHKeyDraft(name: "Other key", replacement: other), client: sdk)
         server.append(try XCTUnwrap(JSONSerialization.jsonObject(with: otherPayload) as? [String: Any]))
-        disk = try cache(server); vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        disk = try cache(server); vault.lock(); vault = session(); await vault.unlockFixture()
         let before = disk.sync
         let value = try await vault.sshPrivateKey(itemID: itemID, source: sshSource())
         XCTAssertEqual(value, key.privateKey)
@@ -2117,7 +2117,7 @@ import BitwardenSdk
             XCTAssertFalse(vault.isUnlocked)
             disk = original
             try recovery.clear()
-            await vault.unlock(password: TEST_PASSWORD)
+            await vault.unlockFixture()
         }
     }
 
@@ -2161,7 +2161,7 @@ import BitwardenSdk
         let item = try XCTUnwrap(vault.items.first)
         let source = try sshSource()
         for scope in [VaultReadScope.autoFill(recordID: nil), .autoFill(recordID: itemID)] {
-            vault.lock(); vault = session(readScope: scope); await vault.unlock(password: TEST_PASSWORD)
+            vault.lock(); vault = session(readScope: scope); await vault.unlockFixture()
             vault.items = [item] // A caller's stale metadata cannot widen the session scope.
             XCTAssertNil(vault.sshPrivateKeySource(itemID: itemID))
             await expectSSHKeyDenied(source)
@@ -2237,7 +2237,7 @@ import BitwardenSdk
         XCTAssertTrue(saved, vault.error ?? "")
         draft.replacement = nil; reveal.clear()
         let id = try XCTUnwrap(vault.pendingItems.first?.item.id)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let reopened = try await vault.sshPrivateKey(itemID: id, source: sshSource(id))
         XCTAssertEqual(reopened, key.privateKey)
         XCTAssertNil(reveal.value)
@@ -2282,7 +2282,7 @@ import BitwardenSdk
         for change in try XCTUnwrap(store.load()).changes {
             XCTAssertFalse(String(decoding: change.payload, as: UTF8.self).contains(key.privateKey))
         }
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.pendingItems.count, 3)
         online = true; await vault.sync(); await vault.sync()
         XCTAssertEqual(writes, 3); XCTAssertFalse(vault.hasPendingChanges)
@@ -2298,7 +2298,7 @@ import BitwardenSdk
         let opaque = (server[0]["sshKey"] as? [String: Any])?["futureEncryptedField"] as? String
         let stored = String(decoding: try XCTUnwrap(store.load()?.changes.first?.payload), as: UTF8.self)
         XCTAssertFalse(stored.contains(local.privateKey))
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         await vault.sync(); XCTAssertEqual(writes, 1); XCTAssertFalse(vault.hasPendingChanges)
         let cipher = try JSONDecoder().decode(EncryptedCipher.self, from: data(server[0]))
         let view = try await sdk.vault().ciphers().decrypt(cipher: cipher.sdkValue())
@@ -2332,7 +2332,7 @@ import BitwardenSdk
             }
             online = true; lostReply = true; await vault.sync()
             XCTAssertEqual(writes, 1); XCTAssertEqual(try store.load()?.changes.first?.state, .uncertain)
-            lostReply = false; await vault.unlock(password: TEST_PASSWORD); await vault.sync()
+            lostReply = false; await vault.unlockFixture(); await vault.sync()
             XCTAssertEqual(writes, 1); XCTAssertFalse(vault.hasPendingChanges, vault.pendingIssue ?? "")
         }
     }
@@ -2373,14 +2373,14 @@ import BitwardenSdk
             } catch {}
         }
         server[0]["reprompt"] = 1; disk = try cache(server)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let result = await vault.saveSSHKey(SSHKeyDraft(name: "Blocked"), itemID: itemID, revision: revision)
         XCTAssertFalse(result); XCTAssertNil(try store.load()); XCTAssertEqual(writes, 0)
     }
 
     func testIncompleteWebsiteComparisonDoesNotGuessPolicyIndexes() async throws {
         let records = try await installMixedWebsites()
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         var item = try XCTUnwrap(vault.items.first)
         let comparison = VaultConflict.Websites(item)
         XCTAssertTrue(comparison.incomplete)
@@ -2397,7 +2397,7 @@ import BitwardenSdk
         let payload = try await olderEditorPayload(1, edited: true)
         let id = UUID()
         try legacyFile([oldDraft(payload, id: id)])
-        vault.lock(); vault = session(limit: 1); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(limit: 1); await vault.unlockFixture()
         let path = try store.url(id)
         let bytes = try Data(contentsOf: path)
         let first = await vault.reviewLegacy(try XCTUnwrap(vault.isolatedPending.first))
@@ -2405,7 +2405,7 @@ import BitwardenSdk
         let fits = await vault.saveLegacyAsNew(limited)
         XCTAssertFalse(fits)
         XCTAssertEqual(try Data(contentsOf: path), bytes)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let record = try XCTUnwrap(vault.isolatedPending.first)
         let opened = await vault.reviewLegacy(record)
         let review = try XCTUnwrap(opened)
@@ -2433,7 +2433,7 @@ import BitwardenSdk
         var missingID = oldDraft(payload)
         missingID["revision"] = revision
         try legacyFile([missingID, oldDraft(data(damaged)), oldDraft(data(incomplete))])
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         online = true; await vault.sync(force: true)
         XCTAssertEqual(vault.isolatedPending.count, 3)
         for record in vault.isolatedPending {
@@ -2450,12 +2450,12 @@ import BitwardenSdk
         await vault.discardPendingChange(try XCTUnwrap(vault.pendingItems.first).snapshot)
         let raw = oldDraft(change.payload, id: change.id)
         try legacyFile([raw, raw])
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.isolatedPending.count, 2)
         let retained = try XCTUnwrap(vault.isolatedPending.first)
         await vault.discardIsolated(try XCTUnwrap(vault.isolatedPending.last))
         XCTAssertEqual(try store.load()?.isolated, [retained])
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         online = true; await vault.sync(force: true)
         XCTAssertEqual(vault.isolatedPending, [retained])
         XCTAssertTrue(vault.pendingItems.isEmpty); XCTAssertEqual(writes, 0)
@@ -2467,7 +2467,7 @@ import BitwardenSdk
         let id = UUID().uuidString
         let cipher = try sdk.vault().folders().encrypt(folder: FolderView(id: id, name: "Other", revisionDate: .now))
         serverFolders.append(["id": id, "name": cipher.name])
-        disk = try cache(server); vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        disk = try cache(server); vault.lock(); vault = session(); await vault.unlockFixture()
         return try XCTUnwrap(vault.folders.first { $0.id == id })
     }
 
@@ -2478,7 +2478,7 @@ import BitwardenSdk
         let job = try XCTUnwrap(vault.pendingFolders.first?.job)
         await vault.stopFolderDeletion(job)
         try legacyFile([], jobs: [["id": job.id.uuidString, "folderID": job.folderID]], version: 1)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let retained = try XCTUnwrap(vault.isolatedPending.first)
         _ = await vault.deleteFolder(try vault.previewFolderDeletion(other), destination: .trash)
         let upgraded = try XCTUnwrap(store.load())
@@ -2502,7 +2502,7 @@ import BitwardenSdk
         XCTAssertTrue(recovery.required); XCTAssertEqual(writes, 2)
         serverFolders[0]["name"] = try sdk.vault().folders().encrypt(folder: FolderView(id: folder.id, name: "Renamed", revisionDate: .now)).name
         failWriteNumber = nil; afterWrite = nil; lostReply = false
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         await vault.sync(force: true); await vault.sync(force: true)
         let job = try XCTUnwrap(store.load()?.folderDeletions.first)
         try job.validateMetadata()
@@ -2562,7 +2562,7 @@ import BitwardenSdk
         server.append(duplicate)
         vault.lock()
         disk = try cache(server)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertEqual(vault.items.filter { $0.sshFingerprint == key.fingerprint }.count, 2)
         let saved = await vault.saveSSHKey(SSHKeyDraft(name: "Renamed", replacement: key),
                                            itemID: itemID, revision: revision)
@@ -2637,13 +2637,13 @@ import BitwardenSdk
                              "changes": [record], "quarantined": [[header, legacy], [header, ["broken": true]]]])
         let path = directory.appendingPathComponent("pending.json")
         try file.write(to: path)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
         XCTAssertEqual(vault.pendingItems.first?.existingID, itemID)
         XCTAssertEqual(Set(vault.isolatedPending.map(\.reason)), [.legacy, .malformed])
         let bytes = try operationBytes()
         try file.write(to: path)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
         XCTAssertEqual(try operationBytes(), bytes)
         online = true; await vault.sync(force: true)
@@ -2661,7 +2661,7 @@ import BitwardenSdk
             if url.lastPathComponent == bad.lastPathComponent { throw CocoaError(.fileReadNoPermission) }
             return try Data(contentsOf: url)
         })
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertEqual(vault.pendingItems.count, 1)
         XCTAssertEqual(vault.isolatedPending.first?.filename, bad.lastPathComponent)
         online = true; await vault.sync(force: true)
@@ -2684,7 +2684,7 @@ import BitwardenSdk
         ]
         let records = invalid.map { oldDraft(payload).merging($0) { _, value in value } }
         try legacyFile(records + [oldDraft(create)])
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.isolatedPending.count, invalid.count)
         XCTAssertEqual(vault.pendingItems.count, 1)
         online = true; await vault.sync(force: true)
@@ -2755,7 +2755,7 @@ import BitwardenSdk
             ["id": UUID().uuidString, "folderID": folder.id, "encryptedName": folder.encryptedName,
              "destination": "No folder", "members": [], "state": "queued"]
         })
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertTrue(vault.isolatedPending.isEmpty)
         XCTAssertEqual(try store.load()?.folderDeletions.map(\.folderID), [changed.id, empty.id])
 
@@ -2785,7 +2785,7 @@ import BitwardenSdk
             ["id": UUID().uuidString, "folderID": folder.id, "encryptedName": folder.encryptedName,
              "destination": "Trash", "members": empty ? [member] : [], "state": "queued", "emptyPreview": empty]
         })
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.isolatedPending.map(\.reason), [.malformed, .malformed])
         XCTAssertTrue(vault.pendingFolders.isEmpty)
     }
@@ -2811,7 +2811,7 @@ import BitwardenSdk
             try legacyFile([], jobs: [raw, ["broken": true]])
             let before = server
             server = [reply]; disk = try cache(server)
-            vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+            vault.lock(); vault = session(); await vault.unlockFixture()
             let migrated = try XCTUnwrap(vault.pendingFolders.first?.job)
             XCTAssertEqual(migrated.completed, 1)
             XCTAssertEqual(vault.isolatedPending.count, 1)
@@ -2836,7 +2836,7 @@ import BitwardenSdk
         try legacyFile([], jobs: [["id": UUID().uuidString, "folderID": folder.id, "encryptedName": folder.encryptedName,
             "destination": FolderEntryDestination.trash.rawValue, "members": members, "state": "queued"]])
         disk = try cache(server)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let job = try XCTUnwrap(vault.pendingFolders.first?.job)
         XCTAssertEqual(job.completed, 1)
         XCTAssertTrue(job.members[1].state.submitted)
@@ -2863,7 +2863,7 @@ import BitwardenSdk
         queue.changes[0].payload.append(32)
         XCTAssertThrowsError(try exact.admit(.draft(queue.changes[0]), in: queue))
         XCTAssertEqual(try exact.load()?.changes.first?.payload, draft.payload)
-        vault.lock(); vault = session(limit: 1); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(limit: 1); await vault.unlockFixture()
         await vault.discardPendingChange(try XCTUnwrap(vault.pendingItems.first).snapshot)
         XCTAssertNil(try store.load())
     }
@@ -2871,7 +2871,7 @@ import BitwardenSdk
     func testExactlyFullDraftCanPublishOrConflict() async throws {
         try await enqueue()
         let limit = try XCTUnwrap(store.load()).payloadSize
-        vault.lock(); vault = session(limit: limit); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(limit: limit); await vault.unlockFixture()
         online = true; await vault.sync(force: true)
         XCTAssertEqual(writes, 1)
         XCTAssertNil(try store.load())
@@ -2921,7 +2921,7 @@ import BitwardenSdk
         let sibling = try store.url(XCTUnwrap(vault.pendingItems.first).id)
         let broken = try store.ops.appendingPathComponent("broken.json")
         try Data([0xff]).write(to: broken)
-        vault.lock(); vault = session(limit: 1); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(limit: 1); await vault.unlockFixture()
         let old = try XCTUnwrap(vault.isolatedPending.first)
         let attrs = try FileManager.default.attributesOfItem(atPath: sibling.path)
         let lease = try recovery.acquire()
@@ -3091,7 +3091,7 @@ import BitwardenSdk
             kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
             encryptedKey: rotated.encryptedUserKey, encryptedPrivateKey: rotated.keys.private,
             sync: try data(["profile": ["id": serverAccountID], "ciphers": [] as [Any], "folders": [] as [Any]]), syncedAt: .now)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? "")
         let isolated = try XCTUnwrap(vault.isolatedPending.first)
         XCTAssertEqual(isolated.reason, .keyRotated)
@@ -3112,7 +3112,7 @@ import BitwardenSdk
         XCTAssertFalse(first); XCTAssertTrue(vault.sshSaveNeedsReview); XCTAssertFalse(vault.isUnlocked)
         lostReply = false
         disk = try cache(server); try recovery.clear() // Another process reconciled.
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked, vault.error ?? ""); XCTAssertFalse(vault.sshSaveNeedsReview)
         let other = try sdk.ssh().generateSshKey(keyAlgorithm: .ed25519)
         let saved = await vault.saveSSHKey(SSHKeyDraft(name: "Public second key", replacement: other), itemID: nil, revision: nil)
@@ -3124,7 +3124,7 @@ import BitwardenSdk
         let folderID = UUID().uuidString.lowercased()
         let folder = try sdk.vault().folders().encrypt(folder: FolderView(id: folderID, name: "Public folder", revisionDate: .now))
         serverFolders = [["id": folderID, "name": folder.name, "revisionDate": "2026-10-12T00:00:00Z"]]
-        disk = try cache(server); vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        disk = try cache(server); vault.lock(); vault = session(); await vault.unlockFixture()
         var first = draft; first.name = "Public draft in folder"
         var properties = EntryProperties(); properties.folderID = folderID; first.properties = properties
         let queuedFirst = await vault.saveLogin(first, itemID: nil, revision: nil)

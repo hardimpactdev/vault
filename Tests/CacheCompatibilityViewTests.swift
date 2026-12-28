@@ -27,7 +27,7 @@ import UIKit
                 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
                 window.contentViewController = host; window.setContentSize(NSSize(width: 900, height: 600))
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); window.makeKeyAndOrderFront(nil)
-                try await Task.sleep(for: .milliseconds(200)); host.view.layoutSubtreeIfNeeded()
+                try await settleLayout(host.view)
                 let bitmap = try XCTUnwrap(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
                 host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
                 let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
@@ -38,7 +38,7 @@ import UIKit
                 let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
                 let window = UIWindow(windowScene: scene); window.rootViewController = host
                 window.overrideUserInterfaceStyle = dark ? .dark : .light; window.makeKeyAndVisible()
-                host.view.frame = window.bounds; try await Task.sleep(for: .milliseconds(200)); host.view.layoutIfNeeded()
+                host.view.frame = window.bounds; try await settleLayout(host.view)
                 let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
                 let attachment = XCTAttachment(image: image); window.isHidden = true
                 #endif

@@ -156,7 +156,7 @@ import BitwardenSdk
                 credentials: .init(read: { nil }, save: { _ in }, delete: { _ in }, deleteCache: {}), localPreferences: nil)
         }
         let vault = provider(), receiver = provider()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         defer { vault.lock() }
         let assertion = PasskeyRequest(rpID: request.rpID, clientDataHash: request.clientDataHash,
             allowedIDs: [created.result.credentialId], freshlyVerified: true)
@@ -196,7 +196,7 @@ import BitwardenSdk
         let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {},
             readScope: .autoFill(recordID: nil), recovery: recovery, loadCache: { self.disk },
             credentials: .init(read: { nil }, save: { _ in }, delete: { _ in }, deleteCache: {}), localPreferences: nil)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         let assertion = PasskeyRequest(rpID: request.rpID, clientDataHash: request.clientDataHash,
             allowedIDs: [created.result.credentialId], freshlyVerified: true)
         await vault.loadPasskeys(for: assertion)
@@ -753,8 +753,8 @@ import BitwardenSdk
         }
         let native = provider(.autoFill(recordID: nil)), safari = provider(.browser)
         let receiver = provider(.autoFill(recordID: nil))
-        await native.unlock(password: TEST_PASSWORD)
-        await safari.unlock(password: TEST_PASSWORD)
+        await native.unlockFixture()
+        await safari.unlockFixture()
         defer { native.lock(); safari.lock(); receiver.lock() }
         let assertion = PasskeyRequest(rpID: request.rpID, clientDataHash: request.clientDataHash,
             allowedIDs: [created.result.credentialId], freshlyVerified: true)
@@ -799,7 +799,7 @@ import BitwardenSdk
                     if request.url?.path == "/identity/connect/token" { return (200, Data(#"{"access_token":"public-token"}"#.utf8)) }
                     return (200, snapshot.sync)
                 }
-                await receiver.unlock(password: TEST_PASSWORD)
+                await receiver.unlockFixture()
                 XCTAssertTrue(receiver.isUnlocked, receiver.error ?? "")
                 XCTAssertEqual(writes, 1)
             }

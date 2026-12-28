@@ -96,7 +96,7 @@ final class RecordEditorTests: RecordEditorFixture {
             let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {}, recovery: recovery,
                 apiFactory: { try VaultAPI(server: $0, protocolClasses: [RecordProtocol.self]) }, loadCache: { nil },
                 persistCache: { persisted = $0 }, refreshToken: { "public-refresh" }, localPreferences: nil)
-            vault.cache = try Self.cache([]); await vault.unlock(password: TEST_PASSWORD)
+            vault.cache = try Self.cache([]); await vault.unlockFixture()
             RecordProtocol.handler = { request in
                 if request.url?.path == "/identity/connect/token" { return (200, Data(#"{"access_token":"public-token"}"#.utf8)) }
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer public-token")
@@ -136,7 +136,7 @@ final class RecordEditorTests: RecordEditorFixture {
             let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {}, recovery: recovery,
                 apiFactory: { try VaultAPI(server: $0, protocolClasses: [RecordProtocol.self]) }, loadCache: { nil },
                 persistCache: { _ in if mode == "cache" { throw VaultError.message("Public cache failure") } }, refreshToken: { "public-refresh" }, localPreferences: nil)
-            vault.cache = try Self.cache([original]); await vault.unlock(password: TEST_PASSWORD)
+            vault.cache = try Self.cache([original]); await vault.unlockFixture()
             var writes = 0
             RecordProtocol.handler = { request in
                 if request.url?.path == "/identity/connect/token" { return (200, Data(#"{"access_token":"public-token"}"#.utf8)) }

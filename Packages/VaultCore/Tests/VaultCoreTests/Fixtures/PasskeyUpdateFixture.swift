@@ -26,13 +26,7 @@ import BitwardenSdk
     let request = PasskeyRegistrationRequest(rpID: "example.com", userName: "public-passkey-user",
         userHandle: Data("public-account".utf8), clientDataHash: Data(repeating: 7, count: 32), algorithms: [-7], excludedIDs: [])
     override func setUp() async throws {
-        sdk = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        sdk.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await sdk.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY), method: .masterPasswordUnlock(password: TEST_PASSWORD,
-                masterPasswordUnlock: MasterPasswordUnlockData(kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        sdk = try await fixtureClient()
         var draft = LoginDraft(); draft.name = "Public preserved login"; draft.username = "different-login-username"
         draft.password = "public-preserved-password"; draft.notes = "public-preserved-notes"; draft.websites = "https://example.com"
         draft.totp = "JBSWY3DPEHPK3PXP"; draft.properties = EntryProperties()
@@ -70,7 +64,7 @@ import BitwardenSdk
         let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {}, recovery: recovery,
             apiFactory: { try VaultAPI(server: $0, protocolClasses: [PasskeyUpdateProtocol.self]) }, loadCache: { self.disk },
             persistCache: { if self.failPersistence { throw URLError(.cannotWriteToFile) }; self.disk = $0; self.writes += 1 }, refreshToken: { "public-refresh" }, localPreferences: nil)
-        session = vault; await vault.unlock(password: TEST_PASSWORD); XCTAssertTrue(vault.isUnlocked)
+        session = vault; await vault.unlockFixture(); XCTAssertTrue(vault.isUnlocked)
         PasskeyUpdateProtocol.handler = { [self] request in
             if request.url?.path == "/identity/connect/token" { return (200, Data(#"{"access_token":"public-token"}"#.utf8)) }
             if request.url?.path == "/api/sync" {

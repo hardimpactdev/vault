@@ -16,7 +16,7 @@ import BitwardenSdk
                 readScope: scope, recovery: .init(directory: directory),
                 loadCache: { try VaultStorage.loadSharedWithoutMigration(from: file) },
                 credentials: .init(read: { nil }, save: { _ in }, delete: { _ in }, deleteCache: {}), localPreferences: nil)
-            await session.unlock(password: TEST_PASSWORD)
+            await session.unlockFixture()
             return session
         }
         for change in ["permission", "reprompt", "archived", "removed", "replacement", "revision"] {
@@ -72,7 +72,7 @@ import BitwardenSdk
         let key = try client.ssh().generateSshKey(keyAlgorithm: .ed25519)
         var root = try await fixture(client: client, ssh: key)
         let session = isolatedVaultSession()
-        session.cache = try cache(root); await session.unlock(password: TEST_PASSWORD)
+        session.cache = try cache(root); await session.unlockFixture()
         defer { session.lock() }
         let source = try XCTUnwrap(session.sshPrivateKeySource(itemID: itemID))
         let value = try await session.sshPrivateKey(itemID: itemID, source: source)
@@ -222,7 +222,7 @@ import BitwardenSdk
         let root = try await fixture(client: client)
         let session = isolatedVaultSession()
         session.cache = try cache(root)
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         XCTAssertTrue(session.isUnlocked)
         XCTAssertEqual(session.organizations.count, 1)
         XCTAssertEqual(session.collections.count, 1)

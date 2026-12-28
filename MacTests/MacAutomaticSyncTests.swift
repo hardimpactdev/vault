@@ -24,13 +24,7 @@ import BitwardenSdk
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         recovery = VaultWriteRecovery(directory: directory)
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY), method: .masterPasswordUnlock(password: TEST_PASSWORD,
-                masterPasswordUnlock: MasterPasswordUnlockData(kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        let client = try await fixtureClient()
         sdk = client
         let draft = LoginDraft(name: "Public sync fixture", username: "public", password: "public-password",
             websites: "https://example.com", totp: "JBSWY3DPEHPK3PXP")
@@ -357,7 +351,7 @@ import BitwardenSdk
         server = baseline
         disk = cache(baseline)
         ownSync(interval: .seconds(60))
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         try await eventually { self.persisted == 1 && !self.vault.isSyncing }
         for field in ["username", "password", "totp", "uri", "passkey", "ssh", "reprompt", "viewPassword",
                       "permissions", "hidePasswords", "deletedDate", "remove", "attachments", "revisionDate"] {
@@ -534,7 +528,7 @@ import BitwardenSdk
     }
 
     func testHealthChecksAndOptionalThumbnailsNeverReloadTheCache() async throws {
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         let (controller, _) = try browser("login")
         await controller.unlock()
         let baseline = cacheReads
@@ -629,7 +623,7 @@ import BitwardenSdk
     // No MacContentView, hosting controller or NSWindow is ever constructed.
     func testPollingRunsWithoutAWindowAndStopsOnLock() async throws {
         ownSync()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         try await eventually { self.reads == 1 && self.notifications.starts == 1 }
         server = try changedServer(); revision = 2
         try await eventually { self.vault.items.first?.favorite == true && self.persisted == 2 }
@@ -639,13 +633,13 @@ import BitwardenSdk
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(reads, stoppedReads); XCTAssertEqual(notifications.starts, stoppedStarts)
         XCTAssertFalse(vault.isUnlocked)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         try await eventually { self.reads > stoppedReads && self.notifications.starts == stoppedStarts + 1 }
     }
 
     func testNotificationsRefreshWithoutAWindowAndLogoutStopsTheLoop() async throws {
         ownSync(interval: .seconds(60))
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         try await eventually { self.reads == 1 && self.notifications.starts == 1 }
         server = try changedServer() // Revision endpoint stays unchanged; only push can refresh now.
         await notifications.receive?(.refresh)
@@ -656,7 +650,7 @@ import BitwardenSdk
     }
 
     func testAlreadyUnlockedSessionStartsAndOwnerReleaseStopsSync() async throws {
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         ownSync()
         try await eventually { self.reads == 1 && self.notifications.starts == 1 }
         weak var owner = coordinator
@@ -671,18 +665,18 @@ import BitwardenSdk
     }
 
     func testLockBeforeQueuedLoopStartsDoesNotStartAListener() async throws {
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         ownSync()
         vault.lock()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(reads, 0); XCTAssertEqual(notifications.starts, 0)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         try await eventually { self.reads == 1 && self.notifications.starts == 1 }
     }
 
     func testInjectedTestSessionDoesNotSyncByDefault() async throws {
         coordinator = MacVaultCoordinator(vault: vault, defaults: nil, browserLaunch: true)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(reads, 0); XCTAssertEqual(notifications.starts, 0)
     }

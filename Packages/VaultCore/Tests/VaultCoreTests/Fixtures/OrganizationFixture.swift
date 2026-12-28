@@ -10,14 +10,7 @@ import BitwardenSdk
     let connection = DatabaseConnection(driver: "postgresql", host: "db.example.test", port: 5432,
         database: "orbit", username: "reader", password: "public-database-test-password", tls: "verify-full")
     func client() async throws -> Client {
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        try await client.platform().loadFlags(flags: ["pm-34500-strict-cipher-decryption": true])
-        let kdf = Kdf.pbkdf2(iterations: 600_000)
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(userId: userID, kdfParams: kdf,
-            email: TEST_EMAIL, accountCryptographicState: .v1(privateKey: ORG_TEST_PRIVATE_KEY),
-            method: .masterPasswordUnlock(password: TEST_PASSWORD, masterPasswordUnlock: MasterPasswordUnlockData(
-                kdf: kdf, masterKeyWrappedUserKey: ORG_TEST_WRAPPED_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        let client = try await fixtureClient(userID: userID, privateKey: ORG_TEST_PRIVATE_KEY, userKey: ORG_TEST_USER_KEY, kdf: .pbkdf2(iterations: 600_000), strict: true)
         return client
     }
 
@@ -83,7 +76,7 @@ import BitwardenSdk
         var collections = try XCTUnwrap(root["collections"] as? [[String: Any]])
         collections[0]["readOnly"] = false; root["collections"] = collections
         let server = try SharedEditHarness(root: root, cache: cache)
-        await server.vault.unlock(password: TEST_PASSWORD)
+        await server.vault.unlockFixture()
         XCTAssertTrue(server.vault.isUnlocked, server.vault.error ?? "")
         XCTAssertTrue(server.vault.items.first(where: { $0.id == itemID })?.sharedEditable == true)
         return server

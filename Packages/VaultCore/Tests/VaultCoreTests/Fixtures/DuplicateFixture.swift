@@ -7,16 +7,7 @@ class DuplicateFixture: XCTestCase {
     static let sourceID = "00000000-0000-0000-0000-000000000081"
     static let revision = "2026-10-12T00:00:00Z"
     static func sdk() async throws -> Client {
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        try await client.platform().loadFlags(flags: ["pm-34500-strict-cipher-decryption": true])
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY), method: .masterPasswordUnlock(
-                password: TEST_PASSWORD, masterPasswordUnlock: MasterPasswordUnlockData(kdf: kdf,
-                    masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
-        return client
+        try await fixtureClient(strict: true)
     }
 
     static func fixture(_ client: Client) async throws -> [String: Any] {

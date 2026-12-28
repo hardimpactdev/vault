@@ -23,7 +23,7 @@ final class RecoveryViewTests: RecoveryFixture {
         vault.cache = EncryptedVault(version: 1, server: original.server, email: original.email,
             kdf: original.kdf, encryptedKey: original.encryptedKey, encryptedPrivateKey: original.encryptedPrivateKey,
             sync: try JSONSerialization.data(withJSONObject: root), syncedAt: .now)
-        await vault.unlock(password: TEST_PASSWORD); defer { vault.lock() }
+        await vault.unlockFixture(); defer { vault.lock() }
         XCTAssertEqual(vault.items.count, 1); XCTAssertEqual(vault.trash.count, 1)
         var views: [(String, AnyView)] = [
             ("Trash public fixture", AnyView(NavigationStack { TrashPage(vault: vault, nav: VaultNavigation()) })),
@@ -59,8 +59,7 @@ final class RecoveryViewTests: RecoveryFixture {
             let host = NSHostingController(rootView: view.unredacted())
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
             window.contentViewController = host; window.setContentSize(NSSize(width: 800, height: 600)); window.makeKeyAndOrderFront(nil)
-            try await Task.sleep(for: .milliseconds(200))
-            host.view.layoutSubtreeIfNeeded()
+            try await settleLayout(host.view)
             let bitmap = try XCTUnwrap(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
             host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
             let image = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
@@ -71,8 +70,7 @@ final class RecoveryViewTests: RecoveryFixture {
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
             let window = UIWindow(windowScene: scene); window.rootViewController = host; window.makeKeyAndVisible()
             host.view.frame = window.bounds
-            try await Task.sleep(for: .milliseconds(200))
-            host.view.layoutIfNeeded()
+            try await settleLayout(host.view)
             let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
             let attachment = XCTAttachment(image: image)
             window.isHidden = true

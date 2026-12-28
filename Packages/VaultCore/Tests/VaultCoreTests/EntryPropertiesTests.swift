@@ -172,7 +172,7 @@ final class EntryPropertiesTests: EntryPropertiesFixture {
         let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {}, recovery: VaultWriteRecovery(directory: directory),
             apiFactory: { try VaultAPI(server: $0, protocolClasses: [PropertiesProtocol.self]) }, loadCache: { nil },
             persistCache: { persisted = $0 }, refreshToken: { "public-refresh" }, localPreferences: nil)
-        vault.cache = try Self.cache([original]); await vault.unlock(password: TEST_PASSWORD)
+        vault.cache = try Self.cache([original]); await vault.unlockFixture()
         let item = try XCTUnwrap(vault.items.first)
         let draft = LoginDraft(name: item.name, username: item.username ?? "", password: item.password ?? "",
             notes: item.notes ?? "", websites: "https://old.example.com\nhttps://id.laravel.com",
@@ -404,7 +404,7 @@ final class EntryPropertiesTests: EntryPropertiesFixture {
             let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {}, recovery: recovery,
                 apiFactory: { try VaultAPI(server: $0, protocolClasses: [PropertiesProtocol.self]) }, loadCache: { nil },
                 persistCache: { if mode == "cache" { throw VaultError.message("Public failure") }; persisted = $0 }, refreshToken: { "public-refresh" }, localPreferences: nil)
-            vault.cache = try Self.cache([original]); await vault.unlock(password: TEST_PASSWORD)
+            vault.cache = try Self.cache([original]); await vault.unlockFixture()
             var writes = 0
             PropertiesProtocol.handler = { request in
                 if request.url?.path == "/identity/connect/token" { return (200, Data(#"{"access_token":"public-token"}"#.utf8)) }
@@ -438,7 +438,7 @@ final class EntryPropertiesTests: EntryPropertiesFixture {
         let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {}, recovery: VaultWriteRecovery(directory: directory),
             apiFactory: { try VaultAPI(server: $0, protocolClasses: [PropertiesProtocol.self]) }, loadCache: { nil },
             persistCache: { persisted = $0 }, refreshToken: { "public-refresh" }, localPreferences: nil)
-        vault.cache = try Self.cache([]); await vault.unlock(password: TEST_PASSWORD)
+        vault.cache = try Self.cache([]); await vault.unlockFixture()
         PropertiesProtocol.handler = { request in
             if request.url?.path == "/identity/connect/token" { return (200, Data(#"{"access_token":"public-token"}"#.utf8)) }
             if request.httpMethod != "GET" { writes += 1; XCTAssertEqual(request.httpMethod, writes == 1 ? "POST" : "PUT"); server = try Self.object(PropertiesProtocol.body(request)); server["id"] = folderID }
@@ -469,7 +469,7 @@ final class EntryPropertiesTests: EntryPropertiesFixture {
                 let vault = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {}, recovery: VaultWriteRecovery(directory: directory),
                     apiFactory: { try VaultAPI(server: $0, protocolClasses: [PropertiesProtocol.self]) }, loadCache: { nil },
                     persistCache: { _ in }, refreshToken: { "public-refresh" }, localPreferences: nil)
-                vault.cache = try Self.cache([original]); await vault.unlock(password: TEST_PASSWORD)
+                vault.cache = try Self.cache([original]); await vault.unlockFixture()
                 var writes = 0; var folderReads = 0
                 PropertiesProtocol.handler = { request in
                     if request.url?.path == "/identity/connect/token" { return (200, Data(#"{"access_token":"public-token"}"#.utf8)) }

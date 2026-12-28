@@ -127,7 +127,7 @@ import UIKit
             try await captureMoreTypes(PendingChangesView(vault: vault, focusedID: pending.id).environment(\.scenePhase, .active).environment(\.colorScheme, scheme), name: "Tags pending \(name)")
         }
         vault.lock(); XCTAssertTrue(vault.displayItems.isEmpty)
-        vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault = session(); await vault.unlockFixture()
         XCTAssertEqual(vault.displayItems.first?.tags, ["Orbit", "Production"])
         online = true; await vault.sync()
         XCTAssertEqual(writes, 1); XCTAssertFalse(vault.hasPendingChanges)
@@ -185,7 +185,7 @@ import UIKit
             #if os(iOS)
             host.rootView = AnyView(content.environment(\.scenePhase, .active).unredacted().id(name))
             window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(200))
+            try await settleLayout(host.view)
             let png = renderer.pngData { _ in
                 XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: false), name)
             }
@@ -328,7 +328,7 @@ import UIKit
     func testAutoFillPasswordSaveRequiresRetryAfterCompetingSnapshot() async throws {
         vault.lock()
         vault = session(readScope: .autoFill(recordID: nil))
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         online = true
         let previous = try XCTUnwrap(OfflineProtocol.handler)
         let newer = try cache([])
@@ -360,7 +360,7 @@ import UIKit
     func testAutoFillPasswordSaveOffersRetryWhenSyncFails() async throws {
         vault.lock()
         vault = session(readScope: .autoFill(recordID: nil))
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertEqual(PasswordSave.readiness(of: vault, outcome: nil), .waiting)
         let failed = await vault.sync()
         XCTAssertEqual(failed, .failed)
@@ -397,7 +397,7 @@ import UIKit
         try seed(queue)
         vault.lock()
         vault = session()
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertNotNil(vault.pendingIssue)
         XCTAssertEqual(vault.pendingItems.map(\.id), [valid.id])
         XCTAssertTrue(vault.canReviewPending(try XCTUnwrap(vault.pendingItems.first)))
@@ -453,7 +453,7 @@ import UIKit
         let host = NSHostingController(rootView: AnyView(view))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentViewController = host; window.makeKeyAndOrderFront(nil)
-        try await Task.sleep(for: .milliseconds(200)); host.view.layoutSubtreeIfNeeded()
+        try await settleLayout(host.view)
         let bitmap = try XCTUnwrap(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
         host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
         let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
@@ -513,7 +513,7 @@ import UIKit
         var queue = try VaultPendingChanges(vault: disk)
         queue.changes = [.init(id: UUID(), kind: .update(itemID: itemID, revision: revision), payload: try data(local), state: .conflict)]
         try seed(queue)
-        vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+        vault.lock(); vault = session(); await vault.unlockFixture()
         let review = try vault.conflictReview(for: XCTUnwrap(vault.pendingItems.first))
         XCTAssertEqual(review.differences, [.websites])
         let left = VaultConflict.Websites(review.pending.item), right = VaultConflict.Websites(review.server)
@@ -535,7 +535,7 @@ import UIKit
         let host = NSHostingController(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentViewController = host; window.setContentSize(NSSize(width: 720, height: 720)); window.makeKeyAndOrderFront(nil)
-        try await Task.sleep(for: .milliseconds(200)); host.view.layoutSubtreeIfNeeded()
+        try await settleLayout(host.view)
         let bitmap = try XCTUnwrap(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
         host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
         let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
@@ -544,7 +544,7 @@ import UIKit
         let host = UIHostingController(rootView: view)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene); window.rootViewController = host; window.makeKeyAndVisible()
-        host.view.frame = window.bounds; try await Task.sleep(for: .milliseconds(200)); host.view.layoutIfNeeded()
+        host.view.frame = window.bounds; try await settleLayout(host.view)
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
         let attachment = XCTAttachment(image: image); window.isHidden = true
         #endif
@@ -595,7 +595,7 @@ import UIKit
         let host = NSHostingController(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 620), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentViewController = host; window.makeKeyAndOrderFront(nil)
-        try await Task.sleep(for: .milliseconds(150)); host.view.layoutSubtreeIfNeeded()
+        try await settleLayout(host.view)
         let bitmap = try XCTUnwrap(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
         host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
         let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
@@ -604,7 +604,7 @@ import UIKit
         let host = UIHostingController(rootView: view)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene); window.rootViewController = host; window.makeKeyAndVisible()
-        host.view.frame = window.bounds; try await Task.sleep(for: .milliseconds(150)); host.view.layoutIfNeeded()
+        host.view.frame = window.bounds; try await settleLayout(host.view)
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
         let attachment = XCTAttachment(image: image); window.isHidden = true
         #endif
@@ -619,7 +619,7 @@ import UIKit
             XCTAssertEqual(try XCTUnwrap(original["lastKnownRevisionDate"] as? String), original["revisionDate"] as? String)
             try legacyFile([oldDraft(payload)], version: 1)
             let before = writes
-            vault.lock(); vault = session(); await vault.unlock(password: TEST_PASSWORD)
+            vault.lock(); vault = session(); await vault.unlockFixture()
             online = true; await vault.sync(force: true)
             XCTAssertEqual(writes, before)
             XCTAssertTrue(vault.pendingItems.isEmpty)
@@ -688,7 +688,7 @@ import UIKit
         var loads = 0
         vault.lock()
         vault = session(readPending: { url in loads += 1; return try Data(contentsOf: url) })
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         let pending = try XCTUnwrap(vault.pendingItems.first)
         XCTAssertEqual(pending.id, source.id)
         loads = 0

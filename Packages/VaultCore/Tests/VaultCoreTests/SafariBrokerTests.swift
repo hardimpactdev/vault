@@ -13,7 +13,7 @@ final class SafariBrokerTests: XCTestCase {
             encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY, sync: raw, syncedAt: .now)
         let session = VaultSession(updatesAutoFillIndex: false, preferences: nil, revokeSafariSession: {},
             recovery: VaultWriteRecovery(directory: directory), loadCache: { cache }, refreshToken: { nil }, localPreferences: nil)
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         XCTAssertTrue(session.isUnlocked, session.error ?? "Fixture unlock failed")
         guard session.isUnlocked else { throw VaultError.message(session.error ?? "Fixture unlock failed") }
         session.items = (1...2).map { index in
@@ -189,7 +189,7 @@ final class SafariBrokerTests: XCTestCase {
             vault.cache = EncryptedVault(version: 1, server: "https://offline.invalid", email: TEST_EMAIL,
                 kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
                 encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY, sync: sync, syncedAt: .now)
-            await vault.unlock(password: TEST_PASSWORD)
+            await vault.unlockFixture()
             XCTAssertTrue(vault.isUnlocked, vault.error ?? "Fixture unlock failed")
             return vault
         }
@@ -544,7 +544,7 @@ final class SafariBrokerTests: XCTestCase {
         vault.cache = EncryptedVault(version: 1, server: "https://offline.invalid", email: TEST_EMAIL,
             kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
             encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY, sync: raw, syncedAt: .now)
-        await vault.unlock(password: TEST_PASSWORD); defer { vault.lock() }
+        await vault.unlockFixture(); defer { vault.lock() }
         XCTAssertTrue(vault.isUnlocked, vault.error ?? "")
         var writes = 0
         SafariSaveProtocol.handler = { request in

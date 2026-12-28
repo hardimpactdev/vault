@@ -24,7 +24,7 @@ import UIKit
         let server = try SharedEditHarness(root: root, cache: cache)
         defer { server.close() }
         let vault = try XCTUnwrap(server.vault)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         let item = try XCTUnwrap(vault.items.first { $0.id == itemID })
         XCTAssertFalse(item.canManageAttachments)
         XCTAssertEqual(item.attachments.first?.name, "AuthKey_Example.p8")
@@ -180,7 +180,7 @@ import UIKit
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene); window.rootViewController = host
         window.overrideUserInterfaceStyle = name.hasSuffix("dark") ? .dark : .light; window.makeKeyAndVisible()
-        host.view.frame = window.bounds; try await Task.sleep(for: .milliseconds(200)); host.view.layoutIfNeeded()
+        host.view.frame = window.bounds; try await settleLayout(host.view)
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
         let attachment = XCTAttachment(image: image); window.isHidden = true
         #endif

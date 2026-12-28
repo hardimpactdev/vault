@@ -149,7 +149,7 @@ extension ConnectedAppRegistry {
             kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
             encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY,
             sync: Data(#"{"profile":{"id":"00000000-0000-0000-0000-000000000001"},"ciphers":[]}"#.utf8), syncedAt: .now)
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         let site = "https://private.example.com"
         let item = VaultItem(id: UUID().uuidString, name: "private-name", username: "private-account",
             password: "private-password", notes: nil,
