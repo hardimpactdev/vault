@@ -40,5 +40,5 @@ def audit(path, identifier, team=None):
 if __name__ == "__main__":
     results = [audit("/usr/bin/ssh", "com.apple.ssh"),
                audit("/Applications/Google Chrome.app", "com.google.Chrome", "EQHXZ8M8AV"),
-               audit("/Applications/Conn.app", "com.nckrtl.conn", "9SVJ4SYB9B")]
+               audit("/Applications/Conn.app", "dev.hardimpact.conn", "9SVJ4SYB9B")]
     sys.exit(0 if all(results) else 1)

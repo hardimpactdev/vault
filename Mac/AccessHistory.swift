@@ -109,14 +109,19 @@ struct AccessEntry: Codable, Identifiable, Equatable, Sendable {
             }
         }
         if let value = try fields.decodeIfPresent(AccessClient.self, forKey: .client) {
-            client = value
+            if case .connectedApp(ConnectedApp.retiredConnID, _) = value {
+                // The recorded signer names the retired identity. Drop it instead of
+                // rewriting it into a signature Vault never verified.
+                client = .connectedApp(id: ConnectedApp.conn.id, signer: nil)
+            } else { client = value }
         } else {
             let bundle = try old.decodeIfPresent(String.self, forKey: .bundleIdentifier)
             let label = try old.decodeIfPresent(String.self, forKey: .name)
             if operation == .sshUnlock || operation == .sshSign { client = .ssh(nil) }
             else if kind == "safari" || bundle == "com.apple.Safari" { client = .safari }
             else if label == "macOS passkey sheet" { client = .autofill }
-            else if kind == "database" || kind == "login" || label == "Conn" || bundle == ConnectedApp.conn.id {
+            else if kind == "database" || kind == "login" || label == "Conn" ||
+                        bundle == ConnectedApp.conn.id || bundle == ConnectedApp.retiredConnID {
                 client = .connectedApp(id: ConnectedApp.conn.id, signer: nil)
             } else if kind == "unlock" { client = .vault }
             else { client = .chrome }
@@ -142,8 +147,9 @@ struct AccessEntry: Codable, Identifiable, Equatable, Sendable {
         if let data = defaults?.data(forKey: Self.key),
            let stored = try? JSONDecoder().decode([AccessEntry].self, from: data) {
             entries = Array(stored.prefix(Self.limit))
-            // Discard legacy process paths and command names on first load.
-            if data.range(of: Data(#""kind""#.utf8)) != nil { save() }
+            // On first load, discard legacy process paths and command names, and
+            // store entries for Conn's retired identifier under its current one.
+            if [#""kind""#, "\"\(ConnectedApp.retiredConnID)\""].contains(where: { data.range(of: Data($0.utf8)) != nil }) { save() }
         }
     }
 

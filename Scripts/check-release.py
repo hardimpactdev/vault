@@ -12,7 +12,7 @@ from release_policy import (CONNECTED_SERVICE, RUNTIME_EXCEPTIONS, TEMPORARY_EXC
                             launch_agent_errors)
 
 
-DEBUG_MARKERS = ("https://vault.example.test", "com.nckrtl.conn.dev", ".electron-runtime/", "VAULT_UI_DEMO", "VAULT_BRIDGE_DEMO",
+DEBUG_MARKERS = ("https://vault.example.test", "dev.hardimpact.conn.dev", ".electron-runtime/", "VAULT_UI_DEMO", "VAULT_BRIDGE_DEMO",
                  "VAULT_DEMO_SENSOR", "VAULT_UI_SNAPSHOTS", ".debug.dylib", "__preview.dylib",
                  "XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier", "XCTestCase")
 

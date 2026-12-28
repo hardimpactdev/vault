@@ -42,15 +42,18 @@ struct ConnectedApp: Identifiable, Codable, Equatable, Sendable {
             displayName: displayName, clientKind: clientKind).valid
     }
 
-    static let conn = ConnectedApp(id: "com.nckrtl.conn", displayName: "Conn",
-        signingIdentifier: "com.nckrtl.conn", teamIdentifier: "9SVJ4SYB9B",
+    static let conn = ConnectedApp(id: "dev.hardimpact.conn", displayName: "Conn",
+        signingIdentifier: "dev.hardimpact.conn", teamIdentifier: "9SVJ4SYB9B",
         permittedCapabilities: [.loginList, .loginRelease, .otpRelease, .databaseList,
                                 .databaseRelease, .trustedBrowserPasskeys], executionPolicy: .regularGUIApp)
     static let registrations = [conn]
+    /// Conn's identifier before its rename. Only migrates stored preferences and
+    /// history. Never add it to `signingIDs`.
+    static let retiredConnID = "com.nckrtl.conn"
 
     var signingIDs: [String] {
         #if DEBUG
-        if id == Self.conn.id { return [signingIdentifier, "com.nckrtl.conn.dev"] }
+        if id == Self.conn.id { return [signingIdentifier, "dev.hardimpact.conn.dev"] }
         #endif
         return [signingIdentifier]
     }
@@ -134,16 +137,20 @@ struct ConnectedApp: Identifiable, Codable, Equatable, Sendable {
         saved = (stored[Self.pairedKey] as? Data).flatMap {
             try? JSONDecoder().decode([ConnectedApp].self, from: $0)
         } ?? []
-        let legacy = "connIntegrationEnabled"
+        // Newest first: the first stored key decides the migrated opt-in.
+        let legacyConnKeys = [Self.key(ConnectedApp.retiredConnID), "connIntegrationEnabled"]
         apps = ConnectedApp.registrations.map { registration in
             var app = registration
             let key = Self.key(app.id)
-            if app.id == ConnectedApp.conn.id, stored[legacy] != nil {
-                if stored[key] == nil { defaults?.set(stored[legacy] as? Bool == true, forKey: key) }
-                defaults?.removeObject(forKey: legacy)
+            app.enabled = stored[key] as? Bool == true
+            if app.id == ConnectedApp.conn.id {
+                let legacyKeys = legacyConnKeys.filter { stored[$0] != nil }
+                if stored[key] == nil, let legacy = legacyKeys.first {
+                    app.enabled = stored[legacy] as? Bool == true
+                    defaults?.set(app.enabled, forKey: key)
+                }
+                for legacy in legacyKeys { defaults?.removeObject(forKey: legacy) }
             }
-            let value = stored[key] ?? (app.id == ConnectedApp.conn.id ? stored[legacy] : nil)
-            app.enabled = value as? Bool == true
             app.authorizationGeneration = UUID()
             return app
         }
