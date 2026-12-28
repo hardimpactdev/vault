@@ -495,6 +495,10 @@ has 20 pt top and side padding, and content scrolls beneath the frosted footer. 
 bottom scroll-edge behavior is retained. On iOS the navigation bar
 uses a stable native background and system separator with the top scroll edge hidden.
 
+For the menu bar flyout, run `python3 Scripts/mac-ui-snapshots.py --menu-bar <Vault.app> <output-dir>`.
+It captures the flyout with recent SSH requests, empty and locked, and every icon state, in both
+appearances. The demo and test hosts never add an icon to the real menu bar.
+
 ### Package a tested build
 
 After tests and visual review, commit the slice and run in the VM:
@@ -1202,6 +1206,18 @@ may leave an incomplete attachment. Vault asks for sync/review, blocks new uploa
 until sync, and allows explicit removal; it never silently retries or deletes a
 possibly successful upload. Shared attachment writes remain unsupported. The SDK can upload
 any file type; previews still support only PDFs, images and bounded UTF-8 text.
+
+## Menu bar
+
+The Mac app keeps a 32 pt shield in the menu bar, dimmed while Vault is locked. Clicking it opens a
+flyout with **Lock** or **Unlock**, **Open**, and the last three SSH requests from Recent access.
+The requests are hidden while Vault is locked. Opening or closing the flyout never activates Vault
+or raises its window; only **Open** and **Unlock** do. The icon and flyout use no timers, and
+nothing new is stored. An open flyout counts as a popup (`MacPopupWindow.ownsActivation`), so it
+does not start Touch ID on a locked window behind it.
+
+`VaultMenuBarController` has the hooks for SSH grace: `graceFraction` fills the icon's chamber,
+`highlightsButton`, `graceChip`, `focalBand`, `flyoutVisibilityChanged` and `flyoutDismissed`.
 
 ## Tags
 

@@ -71,12 +71,27 @@ extension Notification.Name {
 @MainActor final class VaultMacDelegate: NSObject, NSApplicationDelegate {
     private var finishedLaunching = false
     private var connectedApps: ConnectedAppsXPC?
+    private(set) var menuBar: VaultMenuBarController?
     var openDesktop: (() -> Void)?
 
     func reopenDesktop() {
         if !standalone { MacVaultCoordinator.shared.reopen() }
         openDesktop?()
+        // The menu bar flyout asks while another app is active. NSApp.activate() alone is refused there.
+        NSApp.activate(ignoringOtherApps: true)
     }
+
+    func startMenuBar(_ controller: VaultMenuBarController? = nil) {
+        stopMenuBar()
+        menuBar = controller ?? VaultMenuBarController(coordinator: .shared) { [weak self] in self?.reopenDesktop() }
+        menuBar?.start()
+    }
+
+    private func stopMenuBar() {
+        menuBar?.stop()
+        menuBar = nil
+    }
+
     private var standalone: Bool {
         #if DEBUG
         if MacDemo.enabled { return true }
@@ -91,6 +106,18 @@ extension Notification.Name {
         SafariSessionBridge.shared.start()
         NativePasskeySessionBridge.shared.start()
         MacSSHAgent.shared.start()
+        startMenuBar()
+    }
+
+    /// An update relaunch hands every listener and the menu bar icon to the new process.
+    func stopServices() async {
+        stopMenuBar()
+        connectedApps?.stop()
+        connectedApps = nil
+        MacSSHAgent.shared.stop()
+        await MacSessionBridge.shared.stop()
+        await SafariSessionBridge.shared.stop()
+        await NativePasskeySessionBridge.shared.stop()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -102,12 +129,7 @@ extension Notification.Name {
         MacVaultCoordinator.shared.start()
         startServices()
         MacVaultCoordinator.shared.prepareForRelaunch = { [weak self] in
-            self?.connectedApps?.stop()
-            self?.connectedApps = nil
-            MacSSHAgent.shared.stop()
-            await MacSessionBridge.shared.stop()
-            await SafariSessionBridge.shared.stop()
-            await NativePasskeySessionBridge.shared.stop()
+            await self?.stopServices()
             MacVaultCoordinator.shared.lock()
         }
         MacVaultCoordinator.shared.recoverAfterFailedRelaunch = { [weak self] in
@@ -128,6 +150,7 @@ extension Notification.Name {
         return false
     }
     func applicationWillTerminate(_ notification: Notification) {
+        stopMenuBar()
         MacVaultCoordinator.shared.updateWatcher.stop()
         connectedApps?.stop()
         if !standalone { MacSSHAgent.shared.stop(); MacVaultCoordinator.shared.lock() }

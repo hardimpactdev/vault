@@ -165,6 +165,11 @@ struct AccessEntry: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
+    /// The newest SSH requests, for the menu bar flyout.
+    func recentSSH(limit: Int = 3) -> [AccessEntry] {
+        Array(entries.lazy.filter { $0.operation == .sshSign || $0.operation == .sshUnlock }.prefix(limit))
+    }
+
     func clear() { generation = UUID(); entries = []; save() }
 
     private func save() {

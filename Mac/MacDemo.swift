@@ -174,6 +174,8 @@ enum MacDemo {
                 await captureUnlock(window: window, coordinator: coordinator)
             } else if ProcessInfo.processInfo.environment["VAULT_UI_SSH_SNAPSHOTS"] == "1" {
                 await captureSSH(window: window, vault: vault, nav: nav)
+            } else if ProcessInfo.processInfo.environment["VAULT_UI_MENUBAR_SNAPSHOTS"] == "1" {
+                await captureMenuBar(coordinator: coordinator)
             } else if ProcessInfo.processInfo.environment["VAULT_UI_SEARCH_SNAPSHOTS"] == "1" {
                 await captureSearch(window: window, vault: vault, nav: nav)
             } else if ProcessInfo.processInfo.environment["VAULT_UI_HEADER_SNAPSHOTS"] == "1" {
@@ -186,6 +188,47 @@ enum MacDemo {
         }
         NSApplication.shared.run()
         return true
+    }
+
+    /// The menu bar flyout in its production window, and the icon's states. The demo adds no menu bar icon.
+    private static func captureMenuBar(coordinator: MacVaultCoordinator) async {
+        NSApp.setActivationPolicy(.regular)
+        let history = AccessHistory(defaults: nil)
+        let controller = VaultMenuBarController(coordinator: coordinator, history: history) {}
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 800)
+        controller.anchor = { .init(button: NSRect(x: screen.midX, y: screen.maxY, width: 32, height: 24), visibleFrame: screen) }
+        let icons = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 150), styleMask: [.borderless],
+                             backing: .buffered, defer: false)
+        icons.isReleasedWhenClosed = false
+        icons.contentView = NSHostingView(rootView: MenuBarIconFixture())
+        icons.center()
+        for (tag, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            NSApp.appearance = NSAppearance(named: appearance)
+            for state in ["recent", "empty", "locked"] {
+                history.clear()
+                if state != "empty" {
+                    // Oldest first. Only the last three SSH requests show.
+                    let signer = AccessRequester.Signer(teamID: "PUBLIC", signingIdentifier: "com.apple.Terminal")
+                    for (client, operation, outcome, minutes) in [
+                        (.ssh(signer), .sshSign, .allowed, 2900), (.ssh(signer), .sshSign, .denied, 1500),
+                        (.ssh(nil), .sshUnlock, .cancelled, 47), (.chrome, .login, .allowed, 5), (.ssh(signer), .sshSign, .allowed, 2),
+                    ] as [(AccessClient, AccessOperation, AccessOutcome, Double)] {
+                        history.record(client, operation: operation, outcome: outcome, date: .now.addingTimeInterval(-minutes * 60))
+                    }
+                }
+                coordinator.vault.isUnlocked = state != "locked"
+                controller.showFlyout()
+                await pause(0.6)
+                guard let flyout = controller.flyout else { print("The menu bar flyout closed"); exit(1) }
+                await captureNative(flyout, "menubar-\(state)-\(tag)")
+                controller.dismissFlyout(.toggled)
+            }
+            icons.orderFrontRegardless()
+            await pause(0.4)
+            await captureNative(icons, "menubar-icon-\(tag)")
+            icons.orderOut(nil)
+        }
+        NSApp.terminate(nil)
     }
 
     /// Native manual-lock lifecycle on public state; no sensor/Keychain evaluation.
@@ -1304,6 +1347,32 @@ private struct ConnBrowserStandIn: View {
             .padding(40).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(nsColor: .textBackgroundColor))
         }
+    }
+}
+#endif
+
+#if DEBUG
+/// Every state of the menu bar mark at its real size and enlarged: idle, grace draining, locked.
+private struct MenuBarIconFixture: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            mark("Idle", nil)
+            ForEach([1, 0.75, 0.5, 0.25], id: \.self) { mark("\(Int($0 * 100))%", $0) }
+            mark("0%", 0)
+            mark("Locked", nil).opacity(0.35)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.kitContent)
+    }
+
+    private func mark(_ label: String, _ fraction: Double?) -> some View {
+        let image = Image(nsImage: VaultMenuBarIcon.image(graceFraction: fraction))
+        return VStack(spacing: 8) {
+            image.frame(width: 32)
+            image.resizable().frame(width: 72, height: 72)
+            Text(verbatim: label).font(.kitDetail).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 #endif

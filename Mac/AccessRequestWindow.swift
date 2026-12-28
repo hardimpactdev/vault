@@ -42,6 +42,23 @@ import SwiftUI
         return window
     }
 
+    /// A non-activating window for content that draws its own shape, such as the menu bar flyout.
+    /// It hangs above other apps on any space, including a full-screen one.
+    static func makeBorderless<Content: View>(rootView: Content, escape: @escaping () -> Void) -> NSWindow {
+        let host = NSHostingView(rootView: rootView)
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        let window = RequestWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.escape = escape
+        window.hidesOnDeactivate = false
+        window.level = .statusBar
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        window.isOpaque = false; window.backgroundColor = .clear; window.hasShadow = true
+        window.isRestorable = false; window.isReleasedWhenClosed = false
+        window.contentView = host
+        return window
+    }
+
     /// Key request panels do not represent desktop intent, even when AppKit
     /// reports this process active. All desktop consumers consult this scope.
     static let activationChanged = Notification.Name("VaultPopupActivationChanged")
@@ -56,9 +73,10 @@ import SwiftUI
     static func present(_ window: NSWindow, takingKey: Bool) {
         // Clear AppKit's hidden-window restoration only for windows already
         // hidden. A visible desktop stays in its existing position behind Chrome.
-        // canBecomeMain itself becomes false while a window is hidden.
+        // canBecomeMain itself becomes false while a window is hidden. A minimized
+        // window stays minimized when the app unhides, so it keeps its place in the Dock.
         let hiddenDesktops = NSApp.windows.filter {
-            !($0 is NSPanel) && $0.styleMask.contains(.titled) && !$0.isVisible
+            !($0 is NSPanel) && $0.styleMask.contains(.titled) && !$0.isVisible && !$0.isMiniaturized
         }
         hiddenDesktops.forEach { $0.orderOut(nil) }
         (window as? RequestWindow)?.ownsActivation = true
