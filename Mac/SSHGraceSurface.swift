@@ -6,8 +6,10 @@ import SwiftUI
 /// Everything SSH grace shows under Vault's menu bar icon.
 ///
 /// It has one surface at a time. With the flyout closed, follow-ups appear in a popover anchored to
-/// the icon. An open flyout takes over the waiting ones in its own band, and a Touch ID panel closes
-/// both. The popover can never become key, so it leaves the keyboard with the app that is in use.
+/// the icon. An open flyout takes over the waiting ones in its own band. A Touch ID panel closes both
+/// when it opens. After that they work as before, so grace for one key stays visible and can be ended
+/// while the panel for another is undecided. The popover can never become key, so it leaves the
+/// keyboard with the app that is in use.
 @MainActor @Observable final class SSHGraceSurface {
     static let toastLifetime: Duration = .seconds(6)
     static let noticeLifetime: Duration = .milliseconds(3600)
@@ -26,6 +28,7 @@ import SwiftUI
 
     /// The icon's place on the screen. The demo has no icon and sets its own.
     @ObservationIgnored var place: () -> (button: NSRect, visible: NSRect)?
+    @ObservationIgnored var pointer: () -> NSPoint = { NSEvent.mouseLocation }
     @ObservationIgnored var toastLifetime = SSHGraceSurface.toastLifetime
     @ObservationIgnored var noticeLifetime = SSHGraceSurface.noticeLifetime
 
@@ -37,6 +40,8 @@ import SwiftUI
     @ObservationIgnored private var closing: Closing?
     @ObservationIgnored private var closeTask: Task<Void, Never>?
     @ObservationIgnored private var hovering = false
+    /// Whether the last update saw a Touch ID panel, to act only when one opens.
+    @ObservationIgnored private var wasApproving = false
     @ObservationIgnored private var contentHeight: CGFloat = 0
     /// Whether the popover will close by itself. Nothing is scheduled once it is gone.
     var closesByItself: Bool { closeTask != nil }
@@ -68,6 +73,8 @@ import SwiftUI
             menuBar.graceFraction = agent.graceFraction
             return
         case .changed: break
+        // Older notices are about the grace that this one replaced. Their button would end the new one.
+        case .started: items.removeAll { $0.state != .waiting }
         case .waiting(let item):
             add(item)
             stopClosing()
@@ -102,8 +109,13 @@ import SwiftUI
 
     /// Brings the icon, the flyout and the popover in line with the agent.
     private func sync() {
-        if agent.isApproving { menuBar.closeFlyout(.approval) }
-        let covered = menuBar.isFlyoutVisible || agent.isApproving
+        let opensApproval = agent.isApproving && !wasApproving
+        wasApproving = agent.isApproving
+        if opensApproval {
+            items.removeAll { $0.state != .waiting }
+            menuBar.closeFlyout(.approval)
+        }
+        let covered = menuBar.isFlyoutVisible
         if !menuBar.isUnlocked { items = [] }
         // A notice that is out of sight is over. A waiting request is not.
         if covered { items.removeAll { $0.state != .waiting } }
@@ -127,8 +139,10 @@ import SwiftUI
         if !(pausesOnHover && hovering) { startClosing() }
     }
 
+    /// Replaces the scheduled close, so there is never a second one that nothing can cancel.
     private func startClosing() {
         guard let left = closing?.left else { return }
+        closeTask?.cancel()
         closing?.since = .now
         closeTask = Task { [weak self] in
             try? await Task.sleep(for: left)
@@ -185,7 +199,8 @@ import SwiftUI
         // Measure before it is shown, so it opens at its final size.
         for _ in 0..<2 { host.needsLayout = true; host.layoutSubtreeIfNeeded() }
         fit()
-        hovering = panel.frame.contains(NSEvent.mouseLocation)
+        // It can open under a pointer that never moves. That is a hover like any other.
+        hover(panel.frame.contains(pointer()))
         panel.orderFrontRegardless()
     }
 

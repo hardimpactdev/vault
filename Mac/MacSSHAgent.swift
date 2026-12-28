@@ -58,7 +58,10 @@ import LocalAuthentication
 
 @MainActor @Observable final class MacSSHAgent {
     static let shared = MacSSHAgent()
-    private(set) var enabled = UserDefaults.standard.bool(forKey: "vault.mac.sshAgent")
+    private static let enabledKey = "vault.mac.sshAgent"
+    /// Where the switch in Settings is saved. Nil keeps it in memory.
+    @ObservationIgnored private let defaults: UserDefaults?
+    private(set) var enabled: Bool
     private(set) var status = "SSH agent is off."
     private var native: (any SSHAgentBridge)?
     private var pollTask: Task<Void, Never>?
@@ -131,6 +134,25 @@ import LocalAuthentication
     var graceFraction: Double? { graceLeft.map { min(1, $0 / SSHGrace.lifetime) } }
     var graceLeft: Duration? { grace.map { max(.zero, $0.expiresAt - time) } }
 
+    init(defaults: UserDefaults? = MacSSHAgent.savedSettings()) {
+        self.defaults = defaults
+        enabled = defaults?.bool(forKey: Self.enabledKey) ?? false
+    }
+
+    /// The app's own settings. Test hosts, Studio and the public demo never read or change them.
+    static func savedSettings(testHost: Bool = MacVaultCoordinator.isTestHost, demo: Bool? = nil) -> UserDefaults? {
+        #if VAULT_STUDIO
+        return nil
+        #else
+        #if DEBUG
+        let demo = demo ?? MacDemo.enabled
+        #else
+        let demo = demo ?? false
+        #endif
+        return testHost || demo ? nil : .standard
+        #endif
+    }
+
     static func socketPath() throws -> String {
         try VaultStorage.cacheURL().deletingLastPathComponent().appendingPathComponent("ssh-agent.sock").path
     }
@@ -155,7 +177,7 @@ import LocalAuthentication
         enabled = value; status = value ? "Demo SSH agent is on." : "SSH agent is off."; return
         #endif
         enabled = value
-        UserDefaults.standard.set(value, forKey: "vault.mac.sshAgent")
+        defaults?.set(value, forKey: Self.enabledKey)
         if value { launch() } else { stop(); status = "SSH agent is off." }
     }
     private func launch() {
@@ -246,8 +268,9 @@ import LocalAuthentication
     }
 
     /// Follow-ups join grace at once. Everything else takes its turn at the one Touch ID panel, which
-    /// never covers a countdown: it opens once no request is waiting. A forwarded follow-up does not
-    /// pass a request that needs Touch ID, so that turn comes within one countdown.
+    /// never covers a countdown: it opens once no request is waiting. A forwarded follow-up joins an open
+    /// countdown, where one Cancel denies them all. It does not start a new one ahead of a request that
+    /// needs Touch ID.
     private func dispatch() {
         if session == nil { MacVaultCoordinator.shared.checkTimeout() }
         arrivals.removeAll { native?.pending($0.request.id) != true }
@@ -256,7 +279,7 @@ import LocalAuthentication
             guard var requester = arrival.requester else { touchIDIsNext = true; continue }
             requester.forwarding = arrival.request.forwarding
             arrival.request.remaining_ms = arrival.deadline.map { UInt64(max(0, ($0 - now()) / .milliseconds(1))) }
-            if joinsGrace(arrival.request, requester), !(touchIDIsNext && requester.forwarding) {
+            if joinsGrace(arrival.request, requester), !(requester.forwarding && touchIDIsNext && waiting.isEmpty) {
                 arrivals.removeAll { $0.id == arrival.id }
                 let activity = arrival.activity
                 followUp(arrival.request, requester) { _ in activity.end() }
@@ -485,7 +508,7 @@ import LocalAuthentication
     private func startGrace(_ grace: SSHGrace) {
         self.grace = grace
         if graceActivity == nil { graceActivity = beginActivity("Vault SSH grace period") }
-        emit(.changed)
+        emit(.started)
         ticker?.cancel()
         ticker = Task { [weak self] in
             while let wait = self?.nextTick {

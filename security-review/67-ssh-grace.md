@@ -24,13 +24,19 @@ countdown that ends, **Sign now** and a local follow-up all go through it.
 A forwarded follow-up waits 5 seconds, or until one second before its native deadline if that is
 sooner. It needs at least 5 seconds of grace, so its countdown never runs past the end. A countdown
 is always in sight: it does not start while a Touch ID panel is open, and a Touch ID panel for
-another request waits until no countdown runs. A forwarded request does not pass one that waits for
-Touch ID, so that wait is one countdown at most.
+another request waits until no countdown runs. While one runs, further forwarded requests for the
+same key and client join it, also past a queued request that needs Touch ID, so one Cancel denies
+them all. That can hold the queued panel back, but never beyond the end of the minute, because every
+countdown ends before it. Once none runs, a forwarded request does not start one ahead of the queue.
 
 ## Ending it
 
 End grace, Cancel, lock, sleep, screen lock, a changed or removed key, a changed authorization, the
 end of the minute and stopping the agent all clear grace and deny every waiting request.
+
+A Touch ID panel closes the popover and the flyout when it opens, and only then. Local signatures in
+grace go on while a panel for another key is undecided, so they still show, and the flyout still
+opens and can end that grace without a decision on the panel.
 
 ## What stays in memory
 

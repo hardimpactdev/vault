@@ -576,6 +576,8 @@ enum MacDemo {
         vault.biometricEnabled = true
         vault.prepareDemoSSHKeys([VaultSSHKey(id: key, name: "Deploy key")])
         let agent = MacSSHAgent(), panel = AccessRequestPanel()
+        // The saved SSH switch is the user's. Neither agent of this process may have it.
+        guard !agent.enabled, !MacSSHAgent.shared.enabled else { print("The demo read a saved setting"); exit(1) }
         agent.session = vault
         agent.history = AccessHistory(defaults: nil)
         agent.panel = panel

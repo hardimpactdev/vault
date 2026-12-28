@@ -1148,8 +1148,9 @@ The minute is fixed: later signatures do not extend it.
 - **End grace**, the time in the flyout's header, locking, sleep, a change to the key and
   stopping the agent end grace at once and deny what is waiting.
 
-The popover never takes keyboard focus. An open flyout shows waiting requests itself, and a
-Touch ID panel closes both. See [the grace review](security-review/67-ssh-grace.md).
+The popover never takes keyboard focus. An open flyout shows waiting requests itself. A Touch ID
+panel closes both when it opens; while it waits for you, new local signatures still show and the
+flyout can still end the current grace. See [the grace review](security-review/67-ssh-grace.md).
 
 Vault checks the local socket peer’s audit token and code signature. The prompt
 shows the verified signing identifier and team when available. Otherwise it labels

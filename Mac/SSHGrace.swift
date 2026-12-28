@@ -75,8 +75,10 @@ struct SSHRecentRequest: Identifiable {
 enum SSHGraceEvent {
     /// Time passed. Nothing else changed.
     case tick
-    /// Grace started, or a Touch ID panel is about to open or has closed.
+    /// A Touch ID panel is about to open or has closed.
     case changed
+    /// A new grace began. It replaces any earlier one.
+    case started
     case waiting(SSHFollowUp)
     /// These follow-ups got their answers together. A local one arrives here without waiting first.
     case settled([SSHFollowUp])

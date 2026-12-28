@@ -324,6 +324,30 @@ import XCTest
         XCTAssertTrue(idle, "Nothing stays active once every request and the grace are over")
     }
 
+    /// Through the polling loop: a countdown is open, so the queued other key cannot open its panel yet.
+    func testForwardedRequestJoinsAnOpenCountdownPastAQueuedKey() async {
+        let test = make()
+        test.bridge.add(test.request())
+        await test.until { test.agent.grace != nil }
+        test.approves = false
+        test.bridge.add(test.request(forwarded: true))
+        await test.until { test.agent.waiting.count == 1 }
+        test.bridge.add(test.request(key: SSHGraceFixture.otherKey))
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(test.bridge.queue.isEmpty); XCTAssertEqual(test.prompts.count, 1, "The other key waits for the countdown")
+        test.bridge.add(test.request(forwarded: true))
+        let joined = await test.until { test.agent.waiting.map(\.request.id) == [2, 4] }
+        XCTAssertTrue(joined, "It joins the burst that is on screen")
+        XCTAssertEqual(test.prompts.count, 1)
+        test.agent.endGrace()
+        XCTAssertEqual(test.bridge.answers, ["1 signed", "2 denied", "4 denied"]); XCTAssertNil(test.agent.grace)
+        await test.until { test.prompts.count == 2 }
+        XCTAssertEqual(test.prompts.last?.title, "Ghostty wants to sign with ‘Other key’"); XCTAssertTrue(test.bridge.pending(3))
+        test.panel.approval?.attached()
+        await test.until { test.bridge.answers.count == 4 }
+        XCTAssertEqual(test.bridge.answers.last, "3 signed"); XCTAssertEqual(test.agent.grace?.cipherID, SSHGraceFixture.otherKey)
+    }
+
     /// Real time: the countdown runs at 10 to 15 updates a second and stops with grace.
     func testUpdatesAreSmoothAndStopWithGrace() async {
         let test = make()
@@ -364,6 +388,26 @@ import XCTest
         test.coordinator.lock()
         _ = await answer.value
         XCTAssertTrue(test.agent.recent.isEmpty, "A late answer does not refill a cleared list")
+    }
+
+    func testSavedSwitchBelongsToTheRealAppOnly() throws {
+        XCTAssertTrue(MacSSHAgent.savedSettings(testHost: false, demo: false) === UserDefaults.standard)
+        XCTAssertNil(MacSSHAgent.savedSettings(testHost: false, demo: true))
+        XCTAssertNil(MacSSHAgent.savedSettings(testHost: true, demo: false)); XCTAssertNil(MacSSHAgent.savedSettings())
+        let suite = "vault-ssh-switch-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let saved = MacSSHAgent(defaults: defaults)
+        XCTAssertFalse(saved.enabled)
+        saved.socketPathProvider = { "" }; saved.makeBridge = { _ in FakeSSHBridge() }; saved.session = isolatedVaultSession()
+        saved.setEnabled(true); defer { saved.stop() }
+        XCTAssertTrue(saved.isRunning); XCTAssertTrue(defaults.bool(forKey: "vault.mac.sshAgent"))
+        XCTAssertTrue(MacSSHAgent(defaults: defaults).enabled, "The next launch honours it")
+        saved.setEnabled(false)
+        XCTAssertFalse(MacSSHAgent(defaults: defaults).enabled)
+        let live = UserDefaults.standard.object(forKey: "vault.mac.sshAgent") as? Bool, demo = MacSSHAgent(defaults: nil)
+        demo.socketPathProvider = { "" }; demo.makeBridge = { _ in FakeSSHBridge() }; demo.session = isolatedVaultSession()
+        demo.setEnabled(true); XCTAssertTrue(demo.isRunning); demo.setEnabled(false)
+        XCTAssertEqual(UserDefaults.standard.object(forKey: "vault.mac.sshAgent") as? Bool, live)
     }
 
     /// Apple's real ssh-add against the native bridge: one Touch ID panel, two verified signatures.
@@ -517,6 +561,95 @@ import XCTest
         XCTAssertEqual(surface.primary?.state, .signed); XCTAssertTrue(surface.closesByItself)
         let after = await test.until { surface.panel == nil }
         XCTAssertTrue(after)
+    }
+
+    func testToastUnderAStillPointerWaitsForItToLeave() async throws {
+        let (test, _, surface) = make()
+        surface.toastLifetime = .milliseconds(200)
+        surface.pointer = { NSPoint(x: 616, y: 700) }
+        _ = await test.ask(); _ = await test.ask()
+        XCTAssertNotNil(surface.panel); XCTAssertFalse(surface.closesByItself, "Paused from the start")
+        surface.hover(true)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertNotNil(surface.panel)
+        surface.hover(false)
+        XCTAssertTrue(surface.closesByItself)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(surface.panel, "The time under the pointer did not count")
+        let closed = await test.until { surface.panel == nil }
+        XCTAssertTrue(closed)
+    }
+
+    func testOldToastNeverClosesALaterCountdown() async throws {
+        for inFlyout in [false, true] {
+            let (test, menuBar, surface) = make()
+            surface.toastLifetime = .milliseconds(300)
+            surface.pointer = { NSPoint(x: 616, y: 700) }
+            _ = await test.ask(); _ = await test.ask()
+            surface.hover(false)
+            let answer = await test.hold("hop.example")
+            if inFlyout { menuBar.showFlyout(below: place.button, visibleFrame: place.visible) }
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertEqual(test.agent.waiting.count, 1)
+            XCTAssertEqual(surface.primary?.id, test.agent.waiting.first?.id, "Cancel is still there, in the flyout: \(inFlyout)")
+            XCTAssertEqual(surface.primary?.state, .waiting); XCTAssertNotNil(menuBar.focalBand)
+            XCTAssertEqual(surface.panel == nil, inFlyout); XCTAssertEqual(menuBar.isFlyoutVisible, inFlyout)
+            test.agent.endGrace()
+            let allowed = await answer.value
+            XCTAssertFalse(allowed)
+        }
+    }
+
+    /// Grace for one key stays visible and revocable while another key's panel is undecided.
+    func testGraceStaysInReachDuringAnUnrelatedApproval() async throws {
+        let (test, menuBar, surface) = make(started: true)
+        surface.place = { [weak menuBar] in menuBar?.iconPlace }
+        let button = try XCTUnwrap(menuBar.statusItem?.button)
+        await test.until { (button.window?.frame.minY ?? 0) > 0 }
+        test.panel.startsAuthentication = false; test.panel.demoFingerprint = true
+        _ = await test.ask(); _ = await test.ask()
+        XCTAssertNotNil(surface.panel)
+        test.approves = false
+        var approvalWindow: NSWindow?
+        test.panel.present = { approvalWindow = $0; MacPopupWindow.present($0) }
+        let front = NSWorkspace.shared.frontmostApplication, main = NSApp.mainWindow
+        let order = NSApp.orderedWindows.filter { !($0 is NSPanel) }
+        let other = Task { await test.ask(key: SSHGraceFixture.otherKey) }
+        await test.until { approvalWindow != nil }
+        let approval = try XCTUnwrap(test.panel.approval)
+        XCTAssertNil(surface.panel, "Opening the panel closes the popover")
+
+        test.client.destination = "next.example"
+        let local = await test.ask()
+        XCTAssertTrue(local); XCTAssertEqual(surface.primary?.title, "next.example")
+        XCTAssertNotNil(surface.panel, "A new signature shows beside the open panel")
+        button.performClick(nil)
+        XCTAssertTrue(menuBar.isFlyoutVisible); XCTAssertNil(surface.panel); XCTAssertTrue(menuBar.showsGraceChip)
+        let again = await test.ask()
+        XCTAssertTrue(again); test.agent.tick()
+        XCTAssertTrue(menuBar.isFlyoutVisible, "Later events leave it open"); XCTAssertNil(surface.panel)
+        XCTAssertEqual(test.agent.recent.first?.title, "next.example")
+
+        // A real click on the time in the flyout's header.
+        let flyout = try XCTUnwrap(menuBar.panel)
+        try await Task.sleep(for: .milliseconds(50))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            flyout.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: 107, y: flyout.frame.height - 27),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: flyout.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
+        }
+        let revoked = await test.until { test.agent.grace == nil }
+        XCTAssertTrue(revoked); XCTAssertNil(approval.result, "The other key is still undecided"); XCTAssertTrue(test.panel.approval === approval)
+        let reused = await test.ask()
+        XCTAssertFalse(reused, "The first key needs its own approval again")
+        XCTAssertEqual(NSWorkspace.shared.frontmostApplication, front); XCTAssertTrue(NSApp.mainWindow === main)
+        XCTAssertEqual(NSApp.orderedWindows.filter { !($0 is NSPanel) }, order, "No desktop window moved")
+        menuBar.closeFlyout(.toggle)
+        let returned = await test.until { approvalWindow?.isKeyWindow == true }
+        XCTAssertTrue(returned, "The open panel has the keyboard again")
+        approval.attached()
+        let allowed = await other.value
+        XCTAssertTrue(allowed); XCTAssertEqual(test.agent.grace?.cipherID, SSHGraceFixture.otherKey)
     }
 
     /// Real mouse events through AppKit's own first-click rules, in a panel that is never key.
