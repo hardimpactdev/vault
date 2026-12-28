@@ -527,7 +527,7 @@ targets:
     platform: macOS
     # VaultCoreTests runs the portable suites once, without a host app. These targets keep what needs one.
     sources: [MacTests, Packages/VaultCore/Tests/VaultCoreTests/Fixtures,
-      {path: Tests, excludes: [Chrome, Safari, Studio, KeepPlaceTests.swift, VaultTests.swift]},
+      {path: Tests, excludes: [Chrome, Safari, Studio, IOSContractTests.swift, KeepPlaceTests.swift, VaultTests.swift]},
       {path: Tests/Chrome/Fixtures, type: folder},
       {path: ChromeExtension/detector.js, buildPhase: resources},
       {path: ChromeExtension/form-policy.js, buildPhase: resources},

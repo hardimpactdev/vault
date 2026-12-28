@@ -149,14 +149,7 @@ final class SafariBrokerTests: XCTestCase {
     }
 
     @MainActor func testBrowserScopeOmitsCardsFromTheEncryptedCache() async throws {
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY), method: .masterPasswordUnlock(
-                password: TEST_PASSWORD, masterPasswordUnlock: MasterPasswordUnlockData(kdf: kdf,
-                    masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        let client = try await fixtureClient()
         func object(_ payload: Data, id: Int, changes: [String: Any] = [:]) throws -> [String: Any] {
             var value = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
             value["id"] = String(format: "00000000-0000-0000-0000-%012d", id)
@@ -456,7 +449,7 @@ final class SafariBrokerTests: XCTestCase {
         vault.lock()
         let broker = SafariCredentialBroker(vault: vault)
         broker.unlockSession = { session, _, owner in
-            let unlocked = await session.unlock(password: TEST_PASSWORD, request: owner)
+            let unlocked = await session.unlockFixture(request: owner)
             session.items = items
             return unlocked
         }
@@ -591,7 +584,7 @@ final class SafariBrokerTests: XCTestCase {
         broker.unlockSession = { session, _, request in
             unlocks += 1
             XCTAssertNotNil(request, "The desktop unlock is request-owned")
-            let unlocked = await session.unlock(password: TEST_PASSWORD, request: request)
+            let unlocked = await session.unlockFixture(request: request)
             session.items = items
             return unlocked
         }

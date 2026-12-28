@@ -437,8 +437,9 @@ swift test --package-path Packages/VaultCore
 ```
 
 `Scripts/test-vm.sh` runs them too. `Shared/` keeps the SwiftUI views and the resource that each
-target compiles in. Tests that show app views or read the host app's configuration live in
-`Tests/` and `MacTests/`. The Studio apps build the same VaultCore sources with
+target compiles in. Tests that show app views, read the host app's configuration or check a
+platform's own SDK, AutoFill or Chrome path live in `Tests/` and `MacTests/`. Fixtures use
+precomputed keys (`fixtureClient`, `unlockFixture`); tests about passwords or the KDF derive for real. The Studio apps build the same VaultCore sources with
 `VAULT_STUDIO` as `VaultCoreStudio`.
 
 `project.yml` is the source of truth. Tests use public fixtures. Both

@@ -115,6 +115,76 @@ import BitwardenSdk
         root["ciphers"] = ciphers
         return try JSONSerialization.data(withJSONObject: root)
     }
+
+    func acceptLogin() {
+        SyncProtocol.handler = { [self] request in
+            switch request.url?.path {
+            case "/identity/accounts/prelogin": return (200, try JSONEncoder().encode(cache(server).kdf))
+            case "/identity/connect/token":
+                return (200, try JSONSerialization.data(withJSONObject: ["access_token": "fixture",
+                    "refresh_token": "rotated", "Key": MASTER_KEY_WRAPPED_USER_KEY, "PrivateKey": PRIVATE_KEY]))
+            default: return (200, server)
+            }
+        }
+    }
+
+    func seedAccountMetadata(_ saved: EncryptedVault) {
+        preferences.set(saved.server, forKey: "vault.server")
+        preferences.set(saved.email, forKey: "vault.email")
+    }
+
+    func assertAccountMetadataCleared() {
+        XCTAssertNil(preferences.object(forKey: "vault.server"))
+        XCTAssertNil(preferences.object(forKey: "vault.email"))
+        #if os(macOS)
+        XCTAssertNil(vault.savedServer)
+        XCTAssertNil(vault.savedEmail)
+        #endif
+    }
+
+    func abandonedStage() throws -> URL {
+        let stage = directory.appendingPathComponent(".pending-\(UUID())")
+        let ops = stage.appendingPathComponent("ops")
+        try FileManager.default.createDirectory(at: ops, withIntermediateDirectories: true)
+        try server.write(to: ops.appendingPathComponent("\(UUID()).json"))
+        return stage
+    }
+
+    /// The Mac then remembers the new account. iOS keeps no account metadata.
+    func checkDirectReplacementClearsAutoFill() async throws {
+        let original = try XCTUnwrap(disk)
+        let sites = ["login.example.com"]
+        let otherID = Data(#"{"profile":{"id":"00000000-0000-0000-0000-000000000002"},"ciphers":[]}"#.utf8)
+        acceptLogin()
+        for (oldServer, oldEmail, oldSync) in [
+            ("https://previous.invalid", original.email, original.sync),
+            (original.server, "previous@example.com", original.sync),
+            (original.server, original.email, otherID)
+        ] {
+            vault.lock()
+            disk = EncryptedVault(version: 1, server: oldServer, email: oldEmail, kdf: original.kdf,
+                encryptedKey: original.encryptedKey, encryptedPrivateKey: original.encryptedPrivateKey,
+                sync: oldSync, syncedAt: .now)
+            vault = session()
+            seedAccountMetadata(try XCTUnwrap(disk))
+            WebsiteLoginPreference.remember(Self.itemID, services: sites, in: preferences)
+            RecentPasswordSelection.remember(Self.itemID, services: sites, defaults: localPreferences)
+            let epoch = preferences.string(forKey: "recentPasswordSelection.epoch")
+            let stage = try abandonedStage()
+            await vault.login(server: original.server, email: original.email, password: TEST_PASSWORD, code: "", provider: 0)
+            XCTAssertTrue(vault.isUnlocked, vault.error ?? "")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+            XCTAssertNil(WebsiteLoginPreference.preferredID(services: sites, in: preferences))
+            XCTAssertNil(RecentPasswordSelection.read(services: sites, defaults: localPreferences))
+            XCTAssertNotEqual(try XCTUnwrap(preferences.string(forKey: "recentPasswordSelection.epoch")), epoch)
+            #if os(macOS)
+            XCTAssertEqual(preferences.string(forKey: "vault.server"), original.server)
+            XCTAssertEqual(preferences.string(forKey: "vault.email"), original.email)
+            #else
+            assertAccountMetadataCleared()
+            #endif
+        }
+    }
 }
 
 final class SyncProtocol: URLProtocol, @unchecked Sendable {

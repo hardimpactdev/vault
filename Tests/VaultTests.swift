@@ -126,17 +126,23 @@ final class VaultTests: XCTestCase {
         XCTAssertFalse(presentation.pending)
     }
 
-    private static func client(password: String = TEST_PASSWORD, key: String? = nil) async throws -> Client {
+    /// Setup for tests about something else: the precomputed key, with the app's cipher checks on.
+    private static func client(key: String = TEST_USER_KEY) async throws -> Client {
+        try await fixtureClient(userKey: key, strict: true)
+    }
+
+    /// Real PBKDF2 at 100,000 iterations, for tests about the password itself.
+    private static func passwordClient(_ password: String = TEST_PASSWORD) async throws -> Client {
         let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
         client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
         try await client.platform().loadFlags(flags: ["pm-34500-strict-cipher-decryption": true])
         let kdf = Kdf.pbkdf2(iterations: 100_000)
-        let method: InitUserCryptoMethod = key.map { .decryptedKey(decryptedUserKey: $0) }
-            ?? .masterPasswordUnlock(password: password, masterPasswordUnlock:
-                MasterPasswordUnlockData(kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL))
         try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
             userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY), method: method, upgradeToken: nil))
+            accountCryptographicState: .v1(privateKey: PRIVATE_KEY),
+            method: .masterPasswordUnlock(password: password, masterPasswordUnlock:
+                MasterPasswordUnlockData(kdf: kdf, masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)),
+            upgradeToken: nil))
         return client
     }
 
@@ -286,7 +292,7 @@ final class VaultTests: XCTestCase {
         XCTAssertTrue(hidden.isEmpty)
         let session = isolatedVaultSession()
         session.cache = cache
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         await session.loadPasskeys(for: request)
         XCTAssertEqual(session.passkeys.count, 1)
         session.lock()
@@ -558,7 +564,7 @@ final class VaultTests: XCTestCase {
     }
 
     func testSDKPasswordAndExportedKeyUnlockSameEncryptedLogin() async throws {
-        let sdk = try await Self.client()
+        let sdk = try await Self.passwordClient()
         let view = CipherView(id: "00000000-0000-0000-0000-000000000002", organizationId: nil,
             folderId: nil, collectionIds: [], key: nil, name: "Vault fixture name", notes: "Fixture note",
             type: .login, login: LoginView(username: "fixture-user", password: "fixture-secret", passwordRevisionDate: nil,
@@ -571,6 +577,7 @@ final class VaultTests: XCTestCase {
             creationDate: Date(), deletedDate: nil, revisionDate: Date(), archivedDate: nil, partial: false)
         let encrypted = try await sdk.vault().ciphers().encrypt(cipherView: view).cipher
         let key = try await sdk.crypto().getUserEncryptionKey()
+        XCTAssertEqual(key, TEST_USER_KEY)
         let second = try await Self.client(key: key)
         // Reprompt must also work after biometric-style key initialization.
         _ = try await second.auth().validatePasswordUserKey(password: TEST_PASSWORD, encryptedUserKey: MASTER_KEY_WRAPPED_USER_KEY)
@@ -987,7 +994,7 @@ final class VaultTests: XCTestCase {
         session.cache = EncryptedVault(version: 1, server: "https://offline.invalid", email: TEST_EMAIL,
             kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
             encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY, sync: raw, syncedAt: Date())
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         let item = try XCTUnwrap(session.items.first)
         XCTAssertTrue(item.requiresMasterPassword)
         XCTAssertFalse(session.canReveal(item))
@@ -1009,7 +1016,7 @@ final class VaultTests: XCTestCase {
         XCTAssertTrue(again)
         session.lock()
         XCTAssertFalse(session.canReveal(item))
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         XCTAssertFalse(session.canReveal(item))
         let picker = try await VaultReader.read(client: sdk, response: session.cache!.response(), scope: .autoFill(recordID: id))
         XCTAssertTrue(picker.items.isEmpty)
@@ -1059,7 +1066,7 @@ final class VaultTests: XCTestCase {
     }
 
     func testWrongPasswordCannotUnlock() async {
-        do { _ = try await Self.client(password: "wrong-password"); XCTFail("Wrong password must fail") }
+        do { _ = try await Self.passwordClient("wrong-password"); XCTFail("Wrong password must fail") }
         catch { }
     }
 

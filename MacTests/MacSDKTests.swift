@@ -42,14 +42,7 @@ final class MacSDKTests: XCTestCase {
     }
 
     @MainActor func testBrowserSDKWebPasskeyRoundTrip() async throws {
-        let client = Client(tokenProvider: NoNetworkTokens(), settings: nil, managedSettings: ManagedSettingsBindingClient())
-        client.kmStateBridge().registerBridgeImpl(bridgeImpl: InMemoryStateBridge())
-        let kdf = Kdf.pbkdf2(iterations: 100_000)
-        try await client.crypto().initializeUserCrypto(req: InitUserCryptoRequest(
-            userId: "00000000-0000-0000-0000-000000000001", kdfParams: kdf, email: TEST_EMAIL,
-            accountCryptographicState: .v1(privateKey: PRIVATE_KEY), method: .masterPasswordUnlock(
-                password: TEST_PASSWORD, masterPasswordUnlock: MasterPasswordUnlockData(kdf: kdf,
-                    masterKeyWrappedUserKey: MASTER_KEY_WRAPPED_USER_KEY, salt: TEST_EMAIL)), upgradeToken: nil))
+        let client = try await fixtureClient()
         let challenge = BrowserPasskeyRequest.encode(Data(repeating: 7, count: 32))
         let registration = """
         {"publicKey":{"rp":{"id":"example.com","name":"Public fixture"},"user":{"id":"cHVibGlj","name":"public@example.com","displayName":"Public"},"challenge":"\(challenge)","pubKeyCredParams":[{"type":"public-key","alg":-7}],"authenticatorSelection":{"residentKey":"required","requireResidentKey":true,"userVerification":"required"},"attestation":"none"}}
@@ -132,7 +125,7 @@ final class MacSDKTests: XCTestCase {
         // Explicit gets through the real framed bridge and SDK.
         let vault = isolatedVaultSession()
         vault.cache = cache
-        await vault.unlock(password: TEST_PASSWORD)
+        await vault.unlockFixture()
         XCTAssertTrue(vault.isUnlocked)
         let bridgeRequest = ChromeFillRequest(version: 1, id: UUID().uuidString,
             url: "https://example.com/login", mode: "passkey-get", recentItemID: nil, choose: false,
@@ -163,7 +156,7 @@ final class MacSDKTests: XCTestCase {
             let startsLocked = scenario == "native-locked"
             let manual = scenario == "native-choice" || scenario == "native-error"
             if startsLocked { vault.lock(); vault.biometricEnabled = true }
-            else if !vault.isUnlocked { await vault.unlock(password: TEST_PASSWORD) }
+            else if !vault.isUnlocked { await vault.unlockFixture() }
             var ceremony = bridgeRequest
             if scenario == "native-preferred" || scenario == "native-discouraged" {
                 ceremony.focusPanel = false
@@ -197,7 +190,7 @@ final class MacSDKTests: XCTestCase {
                 controller.authenticateRequest = { session, password, owner in
                     unlockPrompts += 1
                     XCTAssertNil(password)
-                    return await session.unlock(password: TEST_PASSWORD, request: owner)
+                    return await session.unlockFixture(request: owner)
                 }
                 controller.passkeyPanel.browserIsFrontmost = { _ in true }
                 controller.passkeyPanel.present = { window, takingKey in

@@ -28,14 +28,14 @@ extension VaultSession {
     /// Unlocks the public account through the app's stored-key path, which skips only PBKDF2.
     /// Tests about passwords, KDF settings or unlock cancellation must call `unlock(password:)`.
     @discardableResult
-    func unlockFixture() async -> Bool {
+    func unlockFixture(request: VaultUnlockRequest? = nil) async -> Bool {
         // A rotated or rewrapped account key has no precomputed value.
         guard let wrapped = cache?.encryptedKey, let key = userKeys[wrapped] else {
-            return await unlock(password: TEST_PASSWORD)
+            return await unlock(password: TEST_PASSWORD, request: request)
         }
         let read = readUnlockKey
         readUnlockKey = { _, _, _ in key }
         defer { readUnlockKey = read }
-        return await unlock()
+        return await unlock(request: request)
     }
 }

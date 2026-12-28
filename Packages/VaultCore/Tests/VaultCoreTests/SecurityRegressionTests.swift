@@ -169,7 +169,7 @@ final class SecurityRegressionTests: XCTestCase {
             apiFactory: { try VaultAPI(server: $0, protocolClasses: [SecurityProtocol.self]) }, loadCache: { nil },
             persistCache: { _ in persisted = true }, refreshToken: { "public-refresh" }, localPreferences: nil)
         session.cache = cache
-        await session.unlock(password: TEST_PASSWORD)
+        await session.unlockFixture()
         XCTAssertTrue(session.isUnlocked)
         let submitted = expectation(description: "Write reached server")
         SecurityProtocol.handler = { request in
@@ -193,27 +193,6 @@ final class SecurityRegressionTests: XCTestCase {
         await session.unlock(password: TEST_PASSWORD)
         XCTAssertFalse(session.isUnlocked); XCTAssertTrue(recovery.required)
     }
-    #if os(macOS)
-    func testPasskeyPublicSuffixesRejectedAndValidAncestorAccepted() throws {
-        let challenge = BrowserPasskeyRequest.encode(Data(repeating: 7, count: 32))
-        for suffix in ["co.uk", "github.io", "com"] {
-            let json = "{\"publicKey\":{\"rpId\":\"\(suffix)\",\"challenge\":\"\(challenge)\"}}"
-            XCTAssertThrowsError(try BrowserPasskeyRequest(url: "https://tenant." + suffix, json: json, creating: false))
-        }
-        for rp in ["example.com", "login.example.com"] {
-            let json = "{\"publicKey\":{\"rpId\":\"\(rp)\",\"challenge\":\"\(challenge)\"}}"
-            XCTAssertNoThrow(try BrowserPasskeyRequest(url: "https://login.example.com", json: json, creating: false))
-        }
-    }
-    func testNativeFramingAccepts64KiB() throws {
-        let payload = Data(repeating: 65, count: ChromeFraming.limit)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        try ChromeFraming.frame(payload).write(to: url)
-        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
-        XCTAssertEqual(try ChromeFraming.read(from: handle), payload)
-    }
-    #endif
 }
 
 private final class SecurityProtocol: URLProtocol, @unchecked Sendable {

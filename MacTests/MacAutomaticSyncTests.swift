@@ -555,7 +555,7 @@ import BitwardenSdk
         var resume: CheckedContinuation<Bool, Never>?
         session.codeSuggestionsEnabled = { await withCheckedContinuation { resume = $0 } }
         session.replaceCodeSuggestions = { _ in XCTFail("Published after lock"); return "" }
-        let task = Task { await session.unlock(password: TEST_PASSWORD) }
+        let task = Task { await session.unlockFixture() }
         try await eventually { resume != nil }
         XCTAssertFalse(session.busy)
         XCTAssertTrue(session.canReleaseCredentials())
