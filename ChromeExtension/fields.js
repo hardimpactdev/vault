@@ -27,6 +27,10 @@ export function pageFields(operation, expectedURL, credential, options = {}) {
     const roles = targets.map(el => detection.cardRole(el)).filter(Boolean);
     return {mode, roles, ...(sectionFrames ? {frames: sectionFrames} : {})};
   }
+  // Only an explicit inline pick carries this token. It resolves to the field that very
+  // picker is anchored to; no other fill may replace text the user typed.
+  selection.replaceTarget = mode === "login" && !options.automaticPassword && options.replaceUsernameToken
+    ? globalThis.__vaultInline?.loginAnchor?.(options.replaceUsernameToken) ?? null : null;
   const plan = planner.plan(selection, credential, options);
   if (plan.error) return plan;
   const executor = globalThis.__vaultFillExecutor;

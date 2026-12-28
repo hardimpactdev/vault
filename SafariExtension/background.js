@@ -61,6 +61,41 @@ async function verify(session) {
   const result = await content(session, {action: "verify-inline", token: session.token});
   if (result?.visible !== true) throw new Error("Focus the field again.");
 }
+function cancelOffer(session, offer) {
+  if (offer) native(session, "cancel", {token: offer}).catch(() => {});
+}
+function dropOffer(session) {
+  const {offer} = session;
+  session.offer = session.offered = null;
+  cancelOffer(session, offer);
+}
+// The login list follows the text in its username field. `revision` counts the user's
+// edits; `queryRevision` is the edit `query` belongs to, which lags while the user types.
+const maxQueryBytes = 256;
+function boundedQuery(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) return "";
+  // Native hosts refuse longer queries. Cut between characters, never inside one.
+  const bytes = new Uint8Array(maxQueryBytes);
+  const {written} = new TextEncoder().encodeInto(text, bytes);
+  return new TextDecoder().decode(bytes.subarray(0, written));
+}
+function followsUsername(session) { return session.mode === "login" && session.field === "username"; }
+function typed(message, sender) {
+  // Synchronous: a click handled after this message must find the old rows gone. The
+  // session was opened by this exact document, and native requests recheck it.
+  const session = sessions.get(message.token);
+  if (!session || !followsUsername(session) || session.selected || sender.tab?.id !== session.tabId ||
+      sender.frameId !== 0 || message.documentID !== session.document || !sender.url ||
+      new URL(sender.url).origin !== new URL(session.url).origin) return;
+  session.revision++; session.offered = null;
+  session.port?.postMessage({status: "filtering"});
+  if (message.action !== "filter-inline") return;
+  session.query = boundedQuery(message.query); session.queryRevision = session.revision;
+  // A list on its way is followed by one for the newest text. A locked picker keeps its
+  // Unlock button; the unlock lists the newest text.
+  if (session.port && !session.loading && !session.lockedReported) load(session, false, true).catch(error => fail(session, error));
+}
 function close(token, discard = false, generated = false) {
   const session = sessions.get(token);
   if (!session) return;
@@ -69,17 +104,18 @@ function close(token, discard = false, generated = false) {
     forgetSave(session.tabId);
   }
   sessions.delete(token); clearTimeout(session.timeout); clearInterval(session.poll);
-  if (session.offer) native(session, "cancel", {token: session.offer}).catch(() => {});
+  dropOffer(session);
   content(session, {action: "dismiss-inline", token, generated}).catch(() => {}).finally(() => session.port?.disconnect());
 }
 function fail(session, error) {
   if (sessions.get(session.token) === session) session.port?.postMessage({status: "error", message: error?.message || "Vault could not fill this page."});
 }
-async function apply(source, response, automaticPassword = false) {
+async function apply(source, response, automaticPassword = false, replaceUsernameToken = null) {
   if (response.status !== "ok" || !response.credential || !response.token) throw new Error(response.message || "Choose the account again.");
   const submissionToken = crypto.randomUUID();
   try {
-    const result = await fields(source, source.mode, response.credential, {submissionToken, automaticPassword});
+    const result = await fields(source, source.mode, response.credential,
+      {submissionToken, automaticPassword, ...(replaceUsernameToken ? {replaceUsernameToken} : {})});
     response.credential = undefined;
     if (!result?.filled) throw new Error(result?.error || "The form changed.");
     const stage = source.mode === "code" ? source.mode : result.loginStage;
@@ -194,47 +230,64 @@ async function passwordAction(session, action, message) {
     } else session.port.postMessage(result);
   }
 }
-async function load(session, allowUnlock) {
-  await verify(session);
+async function load(session, allowUnlock, filterUpdate = false) {
   if (session.loading) return;
   session.loading = true;
   try {
-    if (session.mode === "save") { await reviewSave(session, allowUnlock); return; }
-    const result = await native(session, "list", {allowUnlock});
-    if (sessions.get(session.token) !== session) {
-      if (result.token) await native(session, "cancel", {token: result.token});
-      return;
-    }
     await verify(session);
-    if (result.status === "locked") {
-      session.lockedReported = true; session.offered = null;
-      if (session.mode === "new-password") { session.port.postMessage({status: "suggestions", suggestions: [], passwordTools: true}); return; }
-      session.port.postMessage(result.message ? {status: "error", message: result.message} : {status: "locked"});
-      return;
+    if (session.mode === "save") { await reviewSave(session, allowUnlock); return; }
+    for (;;) {
+      const {queryRevision} = session;
+      await list(session, allowUnlock, filterUpdate);
+      if (sessions.get(session.token) !== session || session.queryRevision === queryRevision) return;
+      // The user typed on during that request. Only the newest text is asked for.
+      allowUnlock = false; filterUpdate = true;
     }
-    session.lockedReported = false;
-    if (result.status !== "suggestions") throw new Error(result.message || "Vault is unavailable.");
-    if (session.offer) await native(session, "cancel", {token: session.offer});
-    session.offer = result.token;
-    // An explicit unlock on an OTP step continues the account already chosen
-    // on this exact tab/origin. A generic suggested identity cannot select it.
-    if (session.mode === "code") {
-      const continued = await native(session, "continue");
-      if (continued.status === "ok") { await verify(session); await apply(session, continued); close(session.token); return; }
-    }
-    session.offered = new Set(result.suggestions.map(item => item.id));
-    const inspection = await fields(session, "inspect-save");
-    session.port.postMessage({status: "suggestions", mode: session.mode, suggestions: result.suggestions,
-      passwordTools: session.mode === "new-password", canSave: inspection?.canSave === true});
-    loadIcons(session, result.suggestions);
-  } finally { session.loading = false; }
+  } catch (error) { if (session.mode !== "save") dropOffer(session); throw error; }
+  finally { session.loading = false; }
+}
+async function list(session, allowUnlock, filterUpdate) {
+  const revision = session.queryRevision;
+  const result = await native(session, "list", {allowUnlock, ...(session.query ? {query: session.query} : {})});
+  // Closed meanwhile: close() cancelled the earlier offer, this one is an orphan.
+  if (sessions.get(session.token) !== session) { cancelOffer(session, result.token); return; }
+  // Take the new offer before cancelling the earlier one. Cancelling the last offer ends an
+  // unlock that nothing has used yet, so one offer is always held, even for superseded text.
+  const previous = session.offer;
+  session.offer = result.token ?? null; session.offered = null;
+  cancelOffer(session, previous);
+  await verify(session);
+  if (result.status === "locked") {
+    session.lockedReported = true;
+    if (session.mode === "new-password") { session.port.postMessage({status: "suggestions", suggestions: [], passwordTools: true}); return; }
+    session.port.postMessage(result.message ? {status: "error", message: result.message} : {status: "locked"});
+    return;
+  }
+  session.lockedReported = false;
+  if (result.status !== "suggestions") throw new Error(result.message || "Vault is unavailable.");
+  // An explicit unlock on an OTP step continues the account already chosen
+  // on this exact tab/origin. A generic suggested identity cannot select it.
+  if (session.mode === "code") {
+    const continued = await native(session, "continue");
+    if (continued.status === "ok") { await verify(session); await apply(session, continued); close(session.token); return; }
+  }
+  const inspection = await fields(session, "inspect-save");
+  // Rows for text the user has typed past are never shown or offered.
+  if (sessions.get(session.token) !== session || session.revision !== revision) return;
+  session.offered = new Set(result.suggestions.map(item => item.id));
+  session.port.postMessage({status: "suggestions", mode: session.mode, suggestions: result.suggestions,
+    ...(Number.isInteger(result.totalCount) ? {totalCount: result.totalCount} : {}), ...(filterUpdate ? {filterUpdate: true} : {}),
+    passwordTools: session.mode === "new-password", canSave: inspection?.canSave === true});
+  loadIcons(session, result.suggestions);
 }
 async function loadIcons(session, items) {
+  const {offer, offered} = session;
+  const current = () => sessions.get(session.token) === session && session.offer === offer && session.offered === offered;
   for (const item of items) {
-    if (sessions.get(session.token) !== session || !session.offer) return;
+    if (!offer || !current()) return;
     try {
-      const response = await native(session, "icon", {token: session.offer, itemID: item.id});
-      if (sessions.get(session.token) !== session) return;
+      const response = await native(session, "icon", {token: offer, itemID: item.id});
+      if (!current()) return;
       if (response.status === "icon") session.port.postMessage({status: "icon", itemID: item.id, data: response.iconData});
     } catch { return; }
   }
@@ -244,6 +297,7 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
     const source = {url: "https://vault.invalid", tabId: 0, document: crypto.randomUUID()};
     native(source, "ping").then(reply).catch(() => reply({status: "error"})); return true;
   }
+  if (["invalidate-inline", "filter-inline"].includes(message?.action)) { typed(message, sender); reply({}); return; }
   if (!["open-inline", "close-inline", "automatic-login", "automatic-code", "capture-password", "resume-save", "password-tools"].includes(message?.action)) return;
   (async () => {
     // Submit can replace the document before an executeScript probe completes.
@@ -305,7 +359,9 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
     if (source.mode !== "code") captureSources.set(source.tabId, {...source, until: Date.now() + 120000});
     for (const [token, session] of sessions) if (session.tabId === source.tabId) close(token);
     const token = crypto.randomUUID();
-    sessions.set(token, {...source, token, timeout: setTimeout(() => close(token), 120000)});
+    const field = source.mode !== "login" ? null : message.field === "username" ? "username" : "password";
+    sessions.set(token, {...source, token, field, query: field === "username" ? boundedQuery(message.query) : "",
+      revision: 0, queryRevision: 0, timeout: setTimeout(() => close(token), 120000)});
     return {token};
   })().then(reply).catch(() => reply({}));
   return true;
@@ -323,7 +379,7 @@ api.runtime.onConnect.addListener(port => {
     if (sessions.get(token) !== session) return;
     if (message.action === "close") return close(token, true);
     if (message.action === "resize" && Number.isFinite(message.height)) {
-      content(session, {action: "resize-inline", token, height: Math.min(292, Math.max(40, message.height))}).catch(() => close(token)); return;
+      content(session, {action: "resize-inline", token, height: Math.max(40, message.height)}).catch(() => close(token)); return;
     }
     if (["load", "unlock"].includes(message.action)) {
       load(session, message.action === "unlock").catch(error => fail(session, error)); return;
@@ -336,12 +392,15 @@ api.runtime.onConnect.addListener(port => {
     if (message.action === "select" && session.offered?.has(message.itemID) && !session.selecting) {
       session.selecting = true;
       (async () => {
+        const {revision} = session;
         await verify(session);
+        if (session.revision !== revision) return; // The user typed on; this pick is obsolete.
+        session.selected = true;
         const result = await native(session, "select", {token: session.offer, itemID: message.itemID});
         await verify(session);
-        await apply(session, result);
+        await apply(session, result, false, followsUsername(session) ? token : null);
         close(token);
-      })().catch(error => fail(session, error)).finally(() => { session.selecting = false; });
+      })().catch(error => fail(session, error)).finally(() => { session.selecting = session.selected = false; });
     }
   });
   session.poll = setInterval(async () => {
@@ -356,7 +415,8 @@ api.runtime.onConnect.addListener(port => {
         if (!session.lockedReported) port.postMessage(session.mode === "new-password" ? {status: "suggestions", suggestions: [], passwordTools: true} : {status: "locked"});
         session.lockedReported = true;
       }
-      else if (!session.offered) await load(session, false);
+      // While the user types, the list for the finished text follows by itself.
+      else if (!session.offered && session.queryRevision === session.revision) await load(session, false);
     } catch {
       // A native-process/transport failure is not a lock or a page change.
       // Keep the verified picker usable, but discard stale selectable rows.

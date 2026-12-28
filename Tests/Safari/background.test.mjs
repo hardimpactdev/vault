@@ -6,11 +6,12 @@ import {webcrypto} from 'node:crypto';
 
 function fixture() {
   const tab = {id: 7, active: true, url: 'https://id.laravel.com/login'};
-  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll;
+  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, onNative, visible = true;
   const requests = [], injections = [], replies = [], refreshed = [], messages = [], timers = new Set();
   const api = {
     runtime: {getManifest:()=>({version:'fixture'}),getURL:p=>`safari-web-extension://vault/${p}`,onMessage:{addListener:f=>onMessage=f},onConnect:{addListener:f=>onConnect=f},
       async sendNativeMessage(host, r) { requests.push(r);
+        const scripted = await onNative?.(r); if (scripted) return {id:r.id,...scripted};
         if (nativeFails) throw new Error('test transport failure');
         if (r.action === 'stage-save') return {id:r.id,status:'staged',token:'pending-save'};
         if (r.action === 'review-save') return {id:r.id,status:'save-review',canCreate:true,website:'https://id.laravel.com',username:'public',suggestions:[]};
@@ -22,7 +23,7 @@ function fixture() {
         if (r.action === 'commit') return {id:r.id,status:'committed'};
         return {id:r.id,status:'unlocked'};
       }},
-    tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible:true}},onRemoved:{addListener(){}}},
+    tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener(){}}},
     scripting:{async executeScript({func,args,files,target}) {
       if (files) {refreshed.push({files,target});return [];}
       if (!args) return [{result:{document:documentID,url:tab.url,visible:true}}];
@@ -31,20 +32,20 @@ function fixture() {
       return [{result:args[1]==='submit-login'?{submitted:true}:{filled:true,loginStage:'username',canSubmit:true}}];
     }}
   };
-  const context = {browser:api,URL,crypto:webcrypto,Date,console,
+  const context = {browser:api,URL,TextEncoder,TextDecoder,crypto:webcrypto,Date,console,
     setTimeout(fn,ms){const id=setTimeout(fn,ms);id.unref();timers.add(id);return id},clearTimeout,
     setInterval(fn){poll=fn;return 1},clearInterval(){}};
   vm.runInNewContext(fs.readFileSync(new URL('../../SafariExtension/background.js',import.meta.url),'utf8'),context);
   const sender = () => ({tab:{id:7},frameId:0,url:tab.url});
   const send = (m,s=sender()) => new Promise(resolve=>{onMessage({documentID,contentVersion:'fixture',...m},s,resolve)});
   function connect(token, changes={}) {
-    let message, disconnected=false;
+    let message, disconnect, disconnected=false;
     const port={name:`vault-inline:${token}`,sender:{tab:{id:7},frameId:1,url:`safari-web-extension://vault/picker.html#${token}`,...changes},
-      postMessage:r=>replies.push(r),disconnect(){disconnected=true},onMessage:{addListener:f=>message=f},onDisconnect:{addListener(){}}};
-    onConnect(port);return {send:m=>message?.(m),disconnected:()=>disconnected};
+      postMessage:r=>replies.push(r),disconnect(){disconnected=true},onMessage:{addListener:f=>message=f},onDisconnect:{addListener:f=>{disconnect=f}}};
+    onConnect(port);return {send:m=>message?.(m),drop:()=>disconnect(),disconnected:()=>disconnected};
   }
   return {tab,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
-    setNativeFailure:v=>nativeFails=v,poll:()=>poll(),
+    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,poll:()=>poll(),
     dispose(){for(const id of timers)clearTimeout(id)}};
 }
 const tick = () => new Promise(r=>setTimeout(r,20));
@@ -219,5 +220,130 @@ test('Safari rejects inline card requests before inspecting the page or contacti
     assert.equal(reply.token,undefined);
     assert.equal(f.injections.length,0);
     assert.equal(f.requests.length,0);
+  } finally {f.dispose()}
+});
+
+// Native lists answer when the test says so, each with its own offer. `held` models the
+// broker: an unlock nothing has used ends when its last offer is cancelled.
+async function listing(query='',{field='username',load=true}={}) {
+  const f=fixture(),lists=[],held=new Set();let count=0,relocked=false;
+  f.setNative(r=>{
+    if(r.action==='cancel'){assert.ok(held.delete(r.token),`offer ${r.token} is cancelled once`);relocked||=held.size===0;return {status:'cancelled'};}
+    if(r.action==='icon')return new Promise(resolve=>lists.icons.push({r,resolve}));
+    if(r.action!=='list')return null;
+    return new Promise((resolve,reject)=>lists.push({query:r.query,allowUnlock:r.allowUnlock,fail:reject,answer:resolve,
+      reply(ids,extra={}){const token=`offer-${++count}`;held.add(token);resolve({status:'suggestions',token,totalCount:ids.length,
+        suggestions:ids.map(id=>({id,name:id,username:id})),...extra});return token;}}));
+  });
+  lists.icons=[];
+  const {token}=await f.send({action:'open-inline',mode:'login',field,query});
+  const port=f.connect(token);if(load){port.send({action:'load'});await tick();}
+  return {...f,token,port,lists,held,relocked:()=>relocked,
+    invalidate:extra=>f.send({action:'invalidate-inline',token,...extra}),filter:(query,extra)=>f.send({action:'filter-inline',token,query,...extra}),
+    shown:()=>f.replies.filter(r=>r.status==='suggestions'),selects:()=>f.requests.filter(r=>r.action==='select').map(r=>[r.token,r.itemID])};
+}
+test('typing lists the exact-host logins for the text and takes the new offer before the old one goes',async()=>{
+  const f=await listing(' pub ');try {
+    assert.equal(f.lists[0].query,'pub');const first=f.lists[0].reply(['one','two'],{totalCount:55});await tick();
+    assert.equal(f.shown()[0].totalCount,55);assert.equal('filterUpdate' in f.shown()[0],false);
+    await f.invalidate();assert.equal(f.replies.at(-1).status,'filtering');
+    f.port.send({action:'select',itemID:'one'});await tick();assert.deepEqual(f.selects(),[],'withdrawn before the filter is sent');
+    await f.filter('two');await tick();assert.equal(f.lists[1].query,'two');assert.equal(f.lists[1].allowUnlock,false);
+    assert.deepEqual([...f.held],[first],'the old offer keeps an unused unlock alive');
+    const second=f.lists[1].reply(['two']);await tick();
+    assert.deepEqual([...f.held],[second]);assert.equal(f.relocked(),false);
+    assert.equal(f.shown()[1].filterUpdate,true);
+    f.port.send({action:'select',itemID:'one'});await tick();assert.deepEqual(f.selects(),[]);
+    // No match, then a cleared field.
+    await f.filter('none');await tick();f.lists[2].reply([]);await tick();assert.equal(f.shown()[2].suggestions.length,0);
+    await f.filter('');await tick();assert.equal(f.lists[3].query,undefined);const last=f.lists[3].reply(['one','two']);await tick();
+    assert.equal(f.relocked(),false);f.held.delete(last);// select consumes it
+    f.held.add(last);f.port.send({action:'select',itemID:'one'});await tick();
+    assert.deepEqual(f.selects(),[[last,'one']]);
+    const options=f.injections.find(args=>args[1]==='login')[4];assert.equal(options.replaceUsernameToken,f.token);assert.equal(options.automaticPassword,false);
+  } finally {f.dispose()}
+});
+test('one list is in flight, only the newest text follows, and superseded offers do not leak or relock Vault',async()=>{
+  const f=await listing();try {
+    f.port.send({action:'unlock'});await f.filter('a');await f.filter('ab');await tick();assert.equal(f.lists.length,1);
+    f.lists[0].reply(['one']);await tick();
+    assert.equal(f.shown().length,0);assert.equal(f.lists.length,2);assert.equal(f.lists[1].query,'ab');assert.equal(f.relocked(),false);
+    await f.filter('abc');await f.filter('abcd');await tick();assert.equal(f.lists.length,2);
+    f.lists[1].reply(['one']);await tick();assert.equal(f.shown().length,0);assert.equal(f.lists[2].query,'abcd');assert.equal(f.held.size,1);
+    f.port.send({action:'select',itemID:'one'});await tick();assert.deepEqual(f.selects(),[]);
+    // Still typing when the reply comes: not shown, one offer held, nothing asked yet.
+    await f.invalidate();f.lists[2].reply(['one']);await tick();
+    assert.equal(f.shown().length,0);assert.equal(f.lists.length,3);assert.equal(f.held.size,1);assert.equal(f.relocked(),false);
+    await f.poll();assert.equal(f.lists.length,3,'the status poll does not list half-typed text');
+    await f.filter('abcde');await tick();f.lists[3].reply(['two']);await tick();
+    assert.deepEqual(f.shown().map(r=>r.suggestions[0].id),['two']);assert.equal(f.held.size,1);assert.equal(f.relocked(),false);
+  } finally {f.dispose()}
+});
+test('a failed replacement cancels the earlier offer and leaves nothing to select',async()=>{
+  for(const failure of ['transport','error','hidden','locked']) {
+    const f=await listing();try {
+      f.lists[0].reply(['one']);await tick();await f.filter('pub');await tick();
+      if(failure==='transport')f.lists[1].fail(new Error('test transport failure'));
+      if(failure==='error')f.lists[1].answer({status:'error',message:'Public failure'});
+      if(failure==='locked')f.lists[1].answer({status:'locked'});
+      if(failure==='hidden'){f.setVisible(false);f.lists[1].reply(['one']);}
+      await tick();assert.equal(f.held.size,0,failure);assert.equal(f.replies.at(-1).status,failure==='locked'?'locked':'error');
+      f.setVisible(true);f.port.send({action:'select',itemID:'one'});await tick();assert.deepEqual(f.selects(),[]);
+      // Try again, or Unlock, lists the text that is in the field now.
+      f.port.send({action:'unlock'});await tick();assert.equal(f.lists[2].query,'pub');
+    } finally {f.dispose()}
+  }
+});
+test('closing or changing the field during a replacement cancels both offers, once each',async()=>{
+  for(const how of ['close','field','disconnect']) {
+    const f=await listing();try {
+      f.lists[0].reply(['one']);await tick();await f.filter('pub');await tick();const count=f.shown().length;
+      if(how==='close')await f.send({action:'close-inline',token:f.token});
+      if(how==='field')await f.send({action:'open-inline',mode:'login',field:'password'});
+      if(how==='disconnect')f.port.drop();
+      await tick();assert.equal(f.held.size,0,'the earlier offer');
+      f.lists[1].reply(['one']);await tick();assert.equal(f.held.size,0,'the orphan');
+      assert.equal(f.shown().length,count);await f.filter('late');await tick();assert.equal(f.lists.length,2);
+    } finally {f.dispose()}
+  }
+});
+test('icons of a replaced list stop at once',async()=>{
+  const f=await listing();try {
+    f.lists[0].reply(['one','two','three']);await tick();assert.equal(f.lists.icons.length,1);
+    await f.invalidate();f.lists.icons[0].resolve({status:'icon',iconData:'aWNvbg=='});await tick();
+    assert.equal(f.lists.icons.length,1);assert.equal(f.replies.some(r=>r.status==='icon'),false);
+    await f.filter('t');await tick();const offer=f.lists[1].reply(['two','three']);await tick();
+    assert.equal(f.lists.icons.length,2);assert.equal(f.lists.icons[1].r.token,offer);
+    f.lists.icons[1].resolve({status:'icon',iconData:'aWNvbg=='});await tick();
+    assert.equal(f.replies.filter(r=>r.status==='icon').length,1);assert.equal(f.lists.icons.length,3);
+  } finally {f.dispose()}
+});
+test('a pick that is still checked stops when the user types; one Vault already has does not',async()=>{
+  const f=await listing();try {
+    f.lists[0].reply(['one']);await tick();
+    f.port.send({action:'select',itemID:'one'});await f.invalidate();await tick();assert.deepEqual(f.selects(),[]);
+    await f.filter('one');await tick();f.lists[1].reply(['one']);await tick();
+    f.port.send({action:'select',itemID:'one'});await tick();assert.equal(f.selects().length,1);
+  } finally {f.dispose()}
+});
+test('only the exact document of a username picker can filter it, never a password or code picker',async()=>{
+  const f=await listing();try {
+    f.lists[0].reply(['one']);await tick();const count=f.replies.length;
+    const from=(changes,extra={})=>f.send({action:'filter-inline',token:f.token,query:'stolen',...extra},{tab:{id:7},frameId:0,url:f.tab.url,...changes});
+    await from({tab:{id:8}});await from({frameId:1});await from({url:'https://attacker.invalid'});await from({},{documentID:'other'});await tick();
+    assert.equal(f.lists.length,1);assert.equal(f.replies.filter(r=>r.status==='filtering').length,0);assert.ok(f.replies.length>=count);
+    await f.filter('é'.repeat(200));await tick();assert.equal(f.lists[1].query,'é'.repeat(128));
+  } finally {f.dispose()}
+  const g=await listing('public-secret',{field:'password'});try {
+    assert.equal(g.lists[0].query,undefined);g.lists[0].reply(['one']);await tick();await g.filter('public-secret');await tick();
+    assert.equal(g.lists.length,1);assert.equal(JSON.stringify(g.requests).includes('public-secret'),false);
+    g.port.send({action:'select',itemID:'one'});await tick();
+    assert.equal('replaceUsernameToken' in g.injections.find(args=>args[1]==='login')[4],false);
+  } finally {g.dispose()}
+});
+test('the picker height is passed on without a fixed limit, and only real heights are',async()=>{
+  const f=await listing();try {
+    for(const height of [900,-5,NaN,Infinity,'80',undefined])f.port.send({action:'resize',height});await tick();
+    assert.deepEqual(f.messages.filter(m=>m.action==='resize-inline').map(m=>m.height),[900,40]);
   } finally {f.dispose()}
 });

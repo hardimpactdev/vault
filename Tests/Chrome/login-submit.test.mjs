@@ -149,3 +149,16 @@ test("React unmount after the password input event reports delivery without subm
   assert.equal(outcome.loginStage, "password");
   assert.ok(submit().error);
 });
+
+test("a pick that replaced partial text submits like any other explicit fill", async () => {
+  for (const withPassword of [false, true]) {
+    const p = page("username"); p.username.stored = "publ";
+    if (withPassword) p.inputs.push(p.password);
+    globalThis.__vaultInline = {loginAnchor: token => token === "picker-token" ? p.username : null};
+    try {
+      assert.ok(fill().error); assert.ok(fill({replaceUsernameToken: "old-token"}).error); assert.equal(p.username.stored, "publ");
+      assert.deepEqual(fill({replaceUsernameToken: "picker-token"}), {filled: true, loginStage: withPassword ? "password" : "username", canSubmit: true});
+      assert.equal(p.username.stored, credential.username); assert.deepEqual(await submit(), {submitted: true}); assert.equal(p.form.submits, 1);
+    } finally { delete globalThis.__vaultInline; }
+  }
+});

@@ -2,10 +2,16 @@ const token = location.hash.slice(1);
 const status = document.getElementById("status");
 const unlock = document.getElementById("unlock");
 const entries = document.getElementById("entries");
+const more = document.getElementById("more");
 const panel = document.getElementById("panel");
 const retry = document.getElementById("retry");
 const port = chrome.runtime.connect({name: `vault-inline:${token}`});
 let active = true, connected = true;
+// Rows withdrawn because the user typed on; they stay on screen until the next list.
+let withdrawn = false;
+// A login list is on screen, so the next one can be a refinement of it.
+let refinable = false;
+let rowCount = 0, totalCount = 0, rowNoun = "logins";
 const icons = new Map();
 // Clickjacking guard (security-review/58). A row, Unlock or tool click counts only
 // when the picker has shown the same content for settleMs. In Chrome the frame
@@ -71,7 +77,24 @@ function passwordTools(message) {
   if (message.canSave) tools.append(actionButton("Save password…", "prepare-save"));
 }
 
-function panelHeight() { return Math.min(292, Math.max(40, Math.ceil(panel.getBoundingClientRect().height))); }
+// The height that shows every row. Only the rows scroll, inside whatever part of it the
+// frame has: a new frame is 60px high and the page's visible area limits it later.
+function panelHeight() {
+  const hidden = totalCount - rowCount;
+  more.textContent = hidden > 0 ? `Showing ${rowCount} of ${totalCount} · type a username to narrow` : `${rowCount} ${rowNoun} · scroll to see all`;
+  more.hidden = hidden <= 0;
+  const list = entries.getBoundingClientRect().height, content = Math.max(list, entries.scrollHeight);
+  let rest = panel.getBoundingClientRect().height - list;
+  const height = Math.max(40, Math.ceil(rest + content));
+  if (more.hidden && rowCount > 0 && height > innerHeight + 1) {
+    // The rows do not fit. This line takes space from them and is not part of the request,
+    // so it goes away once the frame is high enough.
+    more.hidden = false;
+    rest = panel.getBoundingClientRect().height - entries.getBoundingClientRect().height;
+  }
+  entries.style.maxHeight = `${Math.max(36, innerHeight - rest)}px`;
+  return height;
+}
 function resize() {
   // The height goes to the content script only through the extension worker.
   // A page message would tell the page how many rows match and whether Vault
@@ -83,6 +106,7 @@ function resize() {
   }
 }
 new ResizeObserver(resize).observe(panel);
+addEventListener("resize", resize);
 retry.addEventListener("click", event => {
   if (event.isTrusted) confirmVisible(() => parent.postMessage({action: "vault-picker-retry"}, "*"));
 });
@@ -123,9 +147,19 @@ function cardIcon() {
   const stripe = document.createElementNS("http://www.w3.org/2000/svg", "path"); stripe.setAttribute("d", "M3 10h18M6.5 15h4");
   svg.append(body, stripe); icon.append(svg); return icon;
 }
+function countRows(rows, total = rows, noun = "logins") { rowCount = rows; totalCount = total; rowNoun = noun; }
 port.onMessage.addListener(message => {
+  if (message.status === "filtering") {
+    // The user typed on. Drop a pending click now; the rows cannot be picked any more.
+    generation++; withdrawn = true; return;
+  }
   // New content restarts the settle time; a pending click on old content is dropped.
-  if (message.status !== "icon") { generation++; shownAt = Date.now(); }
+  // The one exception is the user's own typing narrowing a login list that has already
+  // been visible for the settle time: it drops the pending click but keeps that time.
+  const refinement = message.status === "suggestions" && message.mode === "login" && message.filterUpdate === true &&
+    refinable && settled(Date.now());
+  if (message.status !== "icon") { generation++; if (!refinement) shownAt = Date.now(); }
+  if (!["icon", "tools"].includes(message.status)) { withdrawn = false; refinable = false; countRows(0); }
   status.classList.toggle("error", message.status === "error");
   retry.hidden = message.status !== "error";
   if (message.status === "tools") {
@@ -165,11 +199,15 @@ port.onMessage.addListener(message => {
   } else if (message.status === "suggestions") {
     active = true; passwordTools(message);
     const hadFocus = document.hasFocus();
-    unlock.hidden = true; entries.replaceChildren(); icons.clear();
+    // A row that stays in the list keeps its icon while the user types.
+    const drawn = refinement ? new Map(icons) : new Map();
+    unlock.hidden = true; entries.replaceChildren(); entries.scrollTop = 0; icons.clear();
     const cards = message.mode === "card";
     if (cards && (!occlusionTracking || !message.recipient)) {
       active = false; status.textContent = "Card filling is unavailable here."; resize(); return;
     }
+    refinable = message.mode === "login";
+    countRows(message.suggestions.length, message.totalCount, cards ? "cards" : "logins");
     const destination = cards ? `Fills into ${message.recipient}` : "";
     status.textContent = message.suggestions.length || message.passwordTools ? "" : cards ? "No card in Vault." : "No matching login.";
     for (const item of message.suggestions) {
@@ -184,13 +222,13 @@ port.onMessage.addListener(message => {
         labels.append(recipient);
       }
       button.setAttribute("aria-label", [item.name, item.username, destination, item.related ? "Related website" : "", item.recent ? "Used for this login" : ""].filter(Boolean).join(", "));
-      const icon = cards ? cardIcon() : keyIcon();
+      const icon = cards ? cardIcon() : drawn.get(item.id) ?? keyIcon();
       if (!cards) icons.set(item.id, icon);
       button.append(icon, labels);
       button.addEventListener("click", event => {
-        if (!event.isTrusted || !active) return;
+        if (!event.isTrusted || !active || withdrawn) return;
         confirmVisible(() => {
-          active = false; status.textContent = "Filling…"; entries.replaceChildren();
+          active = false; status.textContent = "Filling…"; entries.replaceChildren(); countRows(0);
           port.postMessage({action: "select", itemID: item.id});
         });
       });
@@ -214,7 +252,7 @@ port.onMessage.addListener(message => {
   resize();
 });
 port.onDisconnect.addListener(() => {
-  connected = false; active = false; icons.clear(); tools.replaceChildren(); entries.replaceChildren(); unlock.hidden = true;
+  connected = false; active = false; refinable = false; countRows(0); icons.clear(); tools.replaceChildren(); entries.replaceChildren(); unlock.hidden = true;
   generation++; shownAt = Date.now();
   status.textContent = "Connection interrupted."; status.classList.add("error"); retry.hidden = false;
   // Fixed text only: this height says nothing about rows or lock state.

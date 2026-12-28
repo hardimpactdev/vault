@@ -15,8 +15,15 @@ function picker({occlusion=false}={}) {
     focus(){document.activeElement=this;}
     querySelector(tag){return this.children.find(c=>c.tag===tag);}
     getBoundingClientRect(){return {height:this.height ?? 120};}
+    style={};
   }
-  const ids={status:new Element("div"),unlock:new Element("button"),retry:new Element("button"),entries:new Element("div"),panel:new Element("div")};
+  const ids={status:new Element("div"),unlock:new Element("button"),retry:new Element("button"),entries:new Element("div"),panel:new Element("div"),more:new Element("div")};
+  // The layout picker.html describes: 12px panel padding, 45px rows that scroll inside
+  // #entries, a 22px hint line and 30px for any status text.
+  const {entries,panel,more,status}=ids;more.hidden=true;
+  Object.defineProperty(entries,"scrollHeight",{get:()=>Math.max(45*entries.children.length,entries.getBoundingClientRect().height)});
+  entries.getBoundingClientRect=()=>({height:Math.min(45*entries.children.length,parseFloat(entries.style.maxHeight ?? "Infinity"))});
+  panel.getBoundingClientRect=()=>({height:panel.height ?? 12+entries.getBoundingClientRect().height+(more.hidden?0:22)+(status.textContent?30:0)});
   ids.retry.hidden=true;
   document.body=new Element("body");document.body.scrollHeight=120;
   document.getElementById=id=>ids[id];document.createElement=tag=>new Element(tag);document.createElementNS=(_,tag)=>new Element(tag);
@@ -32,7 +39,7 @@ function picker({occlusion=false}={}) {
   const wait=ms=>{clock+=ms;for(const timer of timers.splice(0).sort((a,b)=>a.at-b.at)){if(timer.at<=clock)timer.fn();else timers.push(timer);}};
   return {ids,document,messages,parentMessages,windowEvents,receive,disconnect,wait,focus(value){hasFocus=value;},
     seen(isVisible,shown=1,frame=100){observed([{isVisible,boundingClientRect:{width:300,height:100},intersectionRect:{width:300,height:Math.min(frame,100*shown)}}]);},
-    clipFrame(height){scope.innerHeight=height;},get observing(){return Boolean(observed);}};
+    clipFrame(height){scope.innerHeight=height;windowEvents.resize?.();},get observing(){return Boolean(observed);}};
 }
 const item={id:"public-id",name:"Public entry",username:"public@example.com",related:false,recent:true};
 test("minimal rows use local key artwork and do not steal page focus",()=>{
@@ -86,9 +93,9 @@ test("populated picker expands through the extension port even if page resize me
   const p=picker();
   p.ids.panel.height=59;p.receive({status:"locked"});
   assert.equal(p.messages.at(-1).height,59);
-  p.ids.panel.height=292;p.receive({status:"suggestions",suggestions:Array.from({length:6},(_,i)=>({...item,id:`public-${i}`}))});
+  delete p.ids.panel.height;p.receive({status:"suggestions",suggestions:Array.from({length:6},(_,i)=>({...item,id:`public-${i}`}))});
   assert.equal(p.ids.entries.children.length,6);
-  assert.equal(p.messages.at(-1).action,"resize");assert.equal(p.messages.at(-1).height,292);
+  assert.equal(p.messages.at(-1).action,"resize");assert.equal(p.messages.at(-1).height,282);
   const before=p.messages.length;p.disconnect();
   assert.equal(p.messages.length,before); // dead ports are never used for sizing
   assert.ok(p.parentMessages.every(m=>m.action!=="vault-picker-size"));
@@ -177,4 +184,94 @@ test("no card rows with a timer alone or without a disclosed recipient",()=>{
     assert.equal(p.ids.entries.children.length,0);
     assert.equal(p.messages.some(m=>m.action==="select"),false);
   }
+});
+
+const logins=(count,from=0)=>Array.from({length:count},(_,i)=>({...item,id:`public-${from+i}`,name:`Public ${from+i}`}));
+const list=(suggestions,extra={})=>({status:"suggestions",mode:"login",suggestions,totalCount:suggestions.length,...extra});
+const refine=(suggestions,extra={})=>list(suggestions,{filterUpdate:true,...extra});
+const selected=p=>p.messages.filter(m=>m.action==="select").map(m=>m.itemID);
+
+test("a 60px frame asks for the height of every row, then shows them without a cue",()=>{
+  const p=picker();p.clipFrame(60);p.receive(list(logins(12)));
+  assert.equal(p.messages.at(-1).action,"resize");assert.equal(p.messages.at(-1).height,12+12*45);
+  // Only the part of the rows that fits is laid out until the frame has grown.
+  assert.ok(parseFloat(p.ids.entries.style.maxHeight)<=60);
+  p.clipFrame(552);
+  assert.equal(p.messages.at(-1).height,552);assert.equal(p.ids.more.hidden,true);
+  assert.equal(p.ids.entries.getBoundingClientRect().height,540);assert.equal(p.ids.status.textContent,"");
+});
+test("rows beyond the frame show a scroll cue that does not change the requested height",()=>{
+  const p=picker();p.clipFrame(300);p.receive(list(logins(12)));
+  assert.equal(p.messages.at(-1).height,552);assert.equal(p.ids.more.hidden,false);
+  assert.equal(p.ids.more.textContent,"12 logins · scroll to see all");
+  assert.equal(p.ids.panel.getBoundingClientRect().height,300);assert.equal(p.ids.status.textContent,"");
+  p.clipFrame(552);assert.equal(p.ids.more.hidden,true);
+});
+test("logins that did not fit in one reply show a count and how to reach them",()=>{
+  const p=picker();p.clipFrame(900);p.receive(list(logins(6),{totalCount:55}));
+  assert.equal(p.ids.more.hidden,false);assert.equal(p.ids.more.textContent,"Showing 6 of 55 · type a username to narrow");
+  assert.equal(p.messages.at(-1).height,12+6*45+22);assert.equal(p.ids.status.textContent,"");
+  p.receive(refine(logins(2)));assert.equal(p.ids.more.hidden,true);
+  p.receive(refine([]));assert.equal(p.ids.more.hidden,true);assert.equal(p.ids.status.textContent,"No matching login.");
+  p.receive({status:"locked"});assert.equal(p.ids.more.hidden,true);
+});
+
+test("typing withdraws the rows at once: neither a new nor a pending click selects them",()=>{
+  for(const occlusion of [false,true]){
+    const p=picker({occlusion});p.receive(list(logins(3)));if(occlusion)p.seen(true);p.wait(800);
+    const row=p.ids.entries.children[0];
+    if(occlusion){row.events.click({isTrusted:true});p.receive({status:"filtering"});p.wait(300);}
+    else p.receive({status:"filtering"});
+    row.events.click({isTrusted:true});p.wait(300);
+    assert.deepEqual(selected(p),[]);assert.equal(p.ids.entries.children.length,3,"rows do not flicker");
+    p.receive(refine(logins(1,2)));p.ids.entries.children[0].events.click({isTrusted:true});p.wait(200);
+    assert.deepEqual(selected(p),["public-2"]);
+  }
+});
+test("a settled login list stays clickable while it is refined, also through no match and back",()=>{
+  const p=picker({occlusion:true});p.receive(list(logins(3)));p.seen(true);p.wait(800);
+  p.receive({status:"filtering"});p.receive(refine([]));assert.equal(p.ids.status.textContent,"No matching login.");
+  p.receive({status:"filtering"});p.receive(refine(logins(3)));assert.equal(p.ids.status.textContent,"");
+  p.ids.entries.children[1].events.click({isTrusted:true});
+  assert.deepEqual(selected(p),[],"still waits one observer period");
+  p.wait(180);assert.deepEqual(selected(p),["public-1"]);
+});
+test("a refinement drops the click made on the rows it replaces",()=>{
+  const p=picker({occlusion:true});p.receive(list(logins(3)));p.seen(true);p.wait(800);
+  p.ids.entries.children[0].events.click({isTrusted:true});p.receive(refine(logins(1,1)));p.wait(300);
+  assert.deepEqual(selected(p),[]);
+});
+test("a refinement never skips the occlusion checks",()=>{
+  const p=picker({occlusion:true});p.receive(list(logins(3)));p.seen(true);p.wait(800);
+  p.seen(false);p.receive(refine(logins(2)));p.wait(1000);
+  p.ids.entries.children[0].events.click({isTrusted:true});p.wait(300);assert.deepEqual(selected(p),[]);
+  p.seen(true);p.wait(300);p.ids.entries.children[0].events.click({isTrusted:true});p.wait(300);assert.deepEqual(selected(p),[]);
+  p.wait(300);p.ids.entries.children[0].events.click({isTrusted:true});p.seen(false);p.wait(300);assert.deepEqual(selected(p),[]);
+});
+test("everything except a settled login refinement waits the full settle time",()=>{
+  const settled=list(logins(2));
+  const cases={
+    "first list":[{status:"locked"},refine(logins(2))],
+    "unsettled list":[],
+    "after an error":[settled,{status:"error",message:"Public"},refine(logins(2))],
+    "after a lock":[settled,{status:"locked"},refine(logins(2))],
+    "plain list":[settled,list(logins(2))],
+    "code list":[settled,{...refine(logins(2)),mode:"code"}],
+    "card list":[settled,{...refine(logins(2)),mode:"card",recipient:"pay.example"}],
+  };
+  for(const [name,steps] of Object.entries(cases)){
+    const p=picker({occlusion:true});p.seen(true);p.wait(2000);
+    if(name==="unsettled list"){p.receive(settled);p.wait(300);p.receive(refine(logins(2)));}
+    for(const step of steps){p.receive(step);if(step!==steps.at(-1))p.wait(2000);}
+    p.wait(300);p.ids.entries.children[0].events.click({isTrusted:true});p.wait(150);
+    assert.deepEqual(selected(p),[],name);
+    p.wait(100);p.ids.entries.children[0].events.click({isTrusted:true});p.wait(200);
+    assert.deepEqual(selected(p),["public-0"],name);
+  }
+});
+test("a row that stays in the list keeps its icon while the user types",()=>{
+  const p=picker();p.receive(list(logins(3)));p.wait(600);
+  const icon=p.ids.entries.children[1].children[0];
+  p.receive(refine(logins(1,1)));assert.equal(p.ids.entries.children[0].children[0],icon);
+  p.receive(list(logins(3)));assert.notEqual(p.ids.entries.children[1].children[0],icon);
 });

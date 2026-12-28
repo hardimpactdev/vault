@@ -718,6 +718,11 @@ globalThis.__vaultFillPlan = (() => {
     return {...selection, detection};
   }
 
+  // Text the user typed stays, except in the username field an inline pick was made for.
+  function keepsText(el, value, {replaceTarget, detection}) {
+    return Boolean(el.value) && el.value !== value && !(el === replaceTarget && detection.classify(el) === "username");
+  }
+
   function plan(selection, credential, options) {
     const {mode, targets, partial, detection} = selection;
     const {passwords, codeFields, allInputs, classify, cardRole} = detection;
@@ -739,13 +744,13 @@ globalThis.__vaultFillPlan = (() => {
     const assignments = targets.map((el, i) => [el, mode === "code"
       ? (targets.length === 1 ? credential.code : credential.code[i])
       : classify(el) === "password" ? credential.password : credential.username]).filter(([, value]) => typeof value === "string");
-    if (assignments.some(([el, value]) => el.value && el.value !== value)) return {error: "The field already contains text. Clear it to choose another login."};
+    if (assignments.some(([el, value]) => keepsText(el, value, selection))) return {error: "The field already contains text. Clear it to choose another login."};
     if (!assignments.length) return {error: "This login does not contain the value this form needs."};
     const splitCode = mode === "code" && targets.length > 1 ? credential.code : undefined;
     return {assignments, splitCode};
   }
 
-  return {inspect, plan};
+  return {inspect, plan, keepsText};
 })();
 
 // One short-lived submission permission per document. A redraw can be safe
@@ -947,7 +952,7 @@ globalThis.__vaultFillExecutor = (() => {
             el = passwords[0]; assignments[i] = [el, value];
           }
         }
-        if (el.value && el.value !== value) return {error: "The field already contains text. Clear it to choose another login."};
+        if (globalThis.__vaultFillPlan.keepsText(el, value, selection)) return {error: "The field already contains text. Clear it to choose another login."};
         // Revalidate after each event: framework handlers can replace fields/forms.
         if (!el.isConnected || !visible(el) || !globalThis.__vaultDetectFields().allInputs.includes(el) || location.href !== expectedURL ||
             !allowedAction(el)) {
@@ -1003,6 +1008,10 @@ globalThis.__vaultPageFields = function pageFields(operation, expectedURL, crede
     const roles = targets.map(el => detection.cardRole(el)).filter(Boolean);
     return {mode, roles, ...(sectionFrames ? {frames: sectionFrames} : {})};
   }
+  // Only an explicit inline pick carries this token. It resolves to the field that very
+  // picker is anchored to; no other fill may replace text the user typed.
+  selection.replaceTarget = mode === "login" && !options.automaticPassword && options.replaceUsernameToken
+    ? globalThis.__vaultInline?.loginAnchor?.(options.replaceUsernameToken) ?? null : null;
   const plan = planner.plan(selection, credential, options);
   if (plan.error) return plan;
   const executor = globalThis.__vaultFillExecutor;

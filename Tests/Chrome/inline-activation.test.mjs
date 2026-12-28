@@ -45,9 +45,9 @@ test("content reinjection reuses a live version and tears down stale versions", 
     HTMLInputElement:class{},MutationObserver:class{constructor(){observers++;}observe(){}disconnect(){disconnected++;}},
     addEventListener(){},removeEventListener(){},setTimeout,clearTimeout,setInterval,clearInterval};
   context.window.top=context.window;
-  vm.createContext(context); vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,1); assert.equal(listenerSet.size,5);
+  vm.createContext(context); vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,1); assert.equal(listenerSet.size,6);
   vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,1);
-  version="two"; vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,2); assert.equal(disconnected,1); assert.equal(listenerSet.size,5);
+  version="two"; vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,2); assert.equal(disconnected,1); assert.equal(listenerSet.size,6);
   context.__vaultInline.isLive=()=>false; vm.runInContext(detectorSource + "\n" + source,context); assert.equal(observers,3); assert.equal(disconnected,2);
   context.__vaultInline.dispose(); assert.equal(listenerSet.size,0);
 });

@@ -59,7 +59,11 @@ test("resize message is bounded and requires the current picker token",async()=>
   const fixture=otpOverlayFixture(),run=content(fixture);await pause();const frame=fixture.frames[0];
   run.message({action:"resize-inline",token:"wrong",height:120});assert.equal(frame.host.style.height,"60px");
   run.message({action:"resize-inline",token:"public-token",height:120});assert.equal(frame.host.style.height,"120px");
-  run.message({action:"resize-inline",token:"public-token",height:900});assert.equal(frame.host.style.height,"292px");
+  run.message({action:"resize-inline",token:"public-token",height:900});
+  // The field ends at 78; 6px below it to 8px above the bottom of the 800px viewport.
+  assert.equal(frame.host.style.top,"84px");assert.equal(frame.host.style.height,"708px");
+  for(const height of [NaN,Infinity,undefined,"300"]){run.message({action:"resize-inline",token:"public-token",height});assert.equal(frame.host.style.height,"708px");}
+  run.message({action:"resize-inline",token:"public-token",height:-500});assert.equal(frame.host.style.height,"40px");
   run.scope.__vaultInline.dispose();
 });
 

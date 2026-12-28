@@ -602,3 +602,41 @@ test("repeated fills reuse listeners and keep an earlier remounted value protect
     assert.equal(state.submit({target: {...state.form, elements: [{value}]}, stop: true}).defaultPrevented, true);
   }
 });
+
+// The open inline picker, as inline.js exposes it: the anchor only for its own token.
+function anchored(el, token = "picker-token") {
+  globalThis.__vaultInline = {loginAnchor: expected => expected === token ? el : null};
+}
+const pick = {replaceUsernameToken: "picker-token"};
+test("an explicit pick replaces the partial text of the username field it was made for", () => {
+  try {
+    for (const specs of [[{type: "email", autocomplete: "username"}], [{type: "email", autocomplete: "username"}, {type: "password", autocomplete: "current-password"}]]) {
+      const {inputs} = page(specs); inputs[0].stored = "publ"; anchored(inputs[0]);
+      assert.deepEqual(pageFields("login", location.href, login, pick), {filled: true});
+      assert.equal(inputs[0].stored, login.username); assert.deepEqual(inputs[0].events, ["input", "change"]);
+      if (inputs[1]) assert.equal(inputs[1].stored, login.password);
+    }
+  } finally { delete globalThis.__vaultInline; }
+});
+test("no other fill replaces text", () => {
+  const typed = [{type: "email", autocomplete: "username", stored: "publ"}, {type: "password", autocomplete: "current-password", stored: ""}];
+  const refused = (specs, options, anchor = inputs => inputs[0], credential = login, operation = "login") => {
+    const {inputs} = page(specs), before = inputs.map(el => el.stored);
+    anchored(anchor(inputs));
+    try { assert.match(pageFields(operation, location.href, credential, options).error, /already contains text|different account|changed/); }
+    finally { delete globalThis.__vaultInline; }
+    assert.deepEqual(inputs.map(el => el.stored), before);
+  };
+  refused(typed, {}); refused(typed, undefined);
+  refused(typed, {replaceUsernameToken: "other"});
+  refused(typed, {...pick, automaticPassword: true});
+  // The automatic check ignores case, so this is the right account; its text still stays.
+  refused([{...typed[0], stored: "PUBLIC@example.com"}, typed[1]], {...pick, automaticPassword: true});
+  refused(typed, pick, inputs => inputs[1]); refused(typed, pick, () => ({})); refused(typed, pick, () => null);
+  // The username may be replaced; a password the user typed may not, and nothing is written.
+  refused([typed[0], {...typed[1], stored: "typed-secret"}], pick);
+  refused([{...typed[1], stored: "typed-secret"}], pick);
+  refused([{autocomplete: "one-time-code", maxLength: 6, stored: "12"}], pick, inputs => inputs[0], {mode: "code", code: "123456", expiresAt: Date.now() + 30000}, "code");
+  // Without an inline script there is no anchor.
+  const {inputs} = page(typed); assert.ok(pageFields("login", location.href, login, pick).error); assert.equal(inputs[0].stored, "publ");
+});
