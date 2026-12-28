@@ -174,6 +174,8 @@ enum MacDemo {
                 await captureUnlock(window: window, coordinator: coordinator)
             } else if ProcessInfo.processInfo.environment["VAULT_UI_MENUBAR_SNAPSHOTS"] == "1" {
                 await captureMenuBar(coordinator: coordinator)
+            } else if ProcessInfo.processInfo.environment["VAULT_UI_SSH_GRACE_SNAPSHOTS"] == "1" {
+                await captureSSHGrace(vault: vault)
             } else if ProcessInfo.processInfo.environment["VAULT_UI_SSH_SNAPSHOTS"] == "1" {
                 await captureSSH(window: window, vault: vault, nav: nav)
             } else if ProcessInfo.processInfo.environment["VAULT_UI_SEARCH_SNAPSHOTS"] == "1" {
@@ -521,19 +523,20 @@ enum MacDemo {
         NSApp.setActivationPolicy(.regular)
         guard let screen = NSScreen.main?.visibleFrame else { print("Missing screen"); exit(1) }
         let button = NSRect(x: screen.midX, y: screen.maxY, width: VaultMenuBarController.itemWidth, height: 24)
-        // In memory only: the demo's history has no defaults behind it.
-        let history = AccessHistory(defaults: nil)
-        let controller = VaultMenuBarController(coordinator: coordinator, history: history, openDesktop: {})
-        func signer(_ id: String) -> AccessRequester.Signer { .init(teamID: "PUBLIC", signingIdentifier: id) }
+        let agent = MacSSHAgent()
+        agent.session = coordinator.vault
+        let coordinator = MacVaultCoordinator(vault: coordinator.vault, defaults: nil, browserLaunch: false, sshAgent: agent)
+        let controller = VaultMenuBarController(coordinator: coordinator, openDesktop: {})
+        let xcode = AccessRequester(name: "com.apple.dt.Xcode", bundleIdentifier: "com.apple.dt.Xcode",
+                                    signer: .init(teamID: "PUBLIC", signingIdentifier: "com.apple.dt.Xcode"))
         for (tag, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             NSApp.appearance = NSAppearance(named: appearance)
             for state in ["recent", "empty", "locked"] {
-                history.clear()
-                if state != "empty" {
-                    history.record(.ssh(nil), operation: .sshUnlock, outcome: .cancelled, date: .now.addingTimeInterval(-90_000))
-                    history.record(.ssh(signer("com.apple.dt.Xcode")), operation: .sshSign, outcome: .denied, date: .now.addingTimeInterval(-2_700))
-                    history.record(.ssh(signer("com.apple.Terminal")), operation: .sshSign, outcome: .allowed, date: .now.addingTimeInterval(-120))
-                }
+                agent.prepareDemoRecent(state == "empty" ? [] : [
+                    SSHRecentRequest(date: .now.addingTimeInterval(-120), requester: sshTerminal("github.com"), keyName: "Deploy key", outcome: .allowed),
+                    SSHRecentRequest(date: .now.addingTimeInterval(-2_700), requester: xcode, keyName: "Deploy key", outcome: .denied),
+                    SSHRecentRequest(date: .now.addingTimeInterval(-3_600), requester: sshTerminal(nil), keyName: nil, outcome: .allowed),
+                ])
                 coordinator.vault.isUnlocked = state != "locked"
                 controller.showFlyout(below: button, visibleFrame: screen)
                 await pause(0.8)
@@ -550,6 +553,110 @@ enum MacDemo {
             await pause(0.5)
             await captureNative(sheet, "menubar-icons-\(tag)")
             sheet.close()
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// Apple's ssh, started from Terminal. The sandbox often hides the host, which is then nil.
+    private static func sshTerminal(_ destination: String?, forwarding: Bool = false) -> AccessRequester {
+        var requester = terminal
+        requester.signer = .init(teamID: "", signingIdentifier: "com.apple.ssh")
+        requester.chain = ["ssh"]; requester.destination = destination; requester.forwarding = forwarding
+        return requester
+    }
+
+    /// The SSH grace flow through the production agent, panel, popover and flyout, on a made-up key.
+    /// The clock stands still between steps, so every countdown is the same in each run.
+    private static func captureSSHGrace(vault: VaultSession) async {
+        NSApp.setActivationPolicy(.regular)
+        guard let screen = NSScreen.main?.visibleFrame else { print("Missing screen"); exit(1) }
+        let button = NSRect(x: screen.midX, y: screen.maxY, width: VaultMenuBarController.itemWidth, height: 24)
+        let key = "ssh-Deploy key"
+        vault.isUnlocked = true
+        vault.biometricEnabled = true
+        vault.prepareDemoSSHKeys([VaultSSHKey(id: key, name: "Deploy key")])
+        let agent = MacSSHAgent(), panel = AccessRequestPanel()
+        // The saved SSH switch is the user's. Neither agent of this process may have it.
+        guard !agent.enabled, !MacSSHAgent.shared.enabled else { print("The demo read a saved setting"); exit(1) }
+        agent.session = vault
+        agent.history = AccessHistory(defaults: nil)
+        agent.panel = panel
+        agent.canAuthenticate = { _ in true }
+        // The fixture answers the panel itself. Nothing evaluates Touch ID or signs.
+        agent.confirm = { _, _ in true }
+        panel.startsAuthentication = false
+        panel.demoFingerprint = true
+        var window: NSWindow?
+        panel.present = { window = $0; MacPopupWindow.present($0) }
+        var clock = ContinuousClock.now
+        agent.now = { clock }
+        var requester = sshTerminal(nil)
+        agent.requester = { _ in requester }
+        let coordinator = MacVaultCoordinator(vault: vault, defaults: nil, browserLaunch: false, sshAgent: agent)
+        let menuBar = VaultMenuBarController(coordinator: coordinator, openDesktop: {})
+        let surface = SSHGraceSurface(agent: agent, menuBar: menuBar)
+        surface.place = { (button, screen) }
+        surface.toastLifetime = .seconds(600); surface.noticeLifetime = .seconds(600)
+
+        var id: UInt64 = 0
+        func ask(_ from: AccessRequester) async {
+            id += 1
+            let request = NativeSSHAgent.Request(id: id, kind: "sign", cipher_id: key, process: "ssh", forwarding: from.forwarding)
+            requester = from
+            Task { _ = await agent.handle(request) }
+            await pause(0.1)
+        }
+        func pass(_ seconds: Double) { clock += .seconds(seconds); agent.tick() }
+        /// A new minute of grace with nothing on screen, through the Touch ID panel.
+        func approve(_ from: AccessRequester, capture: String? = nil) async {
+            agent.endGrace(); surface.receive(.locked)
+            await ask(from)
+            if let capture {
+                await pause(0.8)
+                guard let window else { print("Missing SSH panel"); exit(1) }
+                await captureNative(window, capture)
+            }
+            panel.approval?.attached()
+            await pause(0.3)
+            guard agent.grace != nil, panel.request == nil else { print("Missing grace"); exit(1) }
+            pass(18)
+        }
+        func capturePopover(_ name: String) async {
+            await pause(0.6)
+            guard let panel = surface.panel else { print("Missing popover: \(name)"); exit(1) }
+            print("VAULT_SSH_GRACE|\(name)|\(panel.frame.size)|key=\(panel.isKeyWindow)|app-active=\(NSApp.isActive)")
+            await captureNative(panel, name)
+        }
+        let hop = sshTerminal("jump.example", forwarding: true)
+        for (tag, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            NSApp.appearance = NSAppearance(named: appearance)
+            await approve(sshTerminal("github.com"), capture: "grace-touch-id-\(tag)")
+            await ask(sshTerminal("github.com"))
+            await capturePopover("grace-signed-\(tag)")
+            agent.endGrace()
+            await capturePopover("grace-ended-\(tag)")
+            await approve(hop, capture: "grace-touch-id-forwarded-\(tag)")
+            // Layout only: a local follow-up signs at once and never waits.
+            var local = SSHFollowUp(request: .init(id: 0, kind: "sign", cipher_id: key, process: "ssh", forwarding: false),
+                                    requester: sshTerminal("github.com"), keyName: "Deploy key", state: .waiting)
+            local.veto = .init(signsAt: clock + .seconds(3), duration: SSHGrace.veto)
+            surface.receive(.waiting(local))
+            await capturePopover("grace-waiting-local-\(tag)")
+            surface.receive(.locked)
+            await ask(hop); pass(2)
+            await capturePopover("grace-waiting-forwarded-\(tag)")
+            await ask(sshTerminal(nil, forwarding: true)); await ask(hop); await ask(sshTerminal(nil))
+            await capturePopover("grace-burst-\(tag)")
+            menuBar.showFlyout(below: button, visibleFrame: screen)
+            await pause(0.8)
+            guard let flyout = menuBar.panel, surface.panel == nil else { print("Missing flyout"); exit(1) }
+            await captureNative(flyout, "grace-flyout-\(tag)")
+            menuBar.closeFlyout(.toggle)
+            agent.endGrace()
+            await capturePopover("grace-cancelled-\(tag)")
+            await approve(hop)
+            await ask(hop); pass(5)
+            await capturePopover("grace-signed-after-wait-\(tag)")
         }
         NSApp.terminate(nil)
     }
@@ -842,7 +949,9 @@ enum MacDemo {
                 accessIconFixture = NSImage(contentsOfFile: icon)
             }
             diagnosePublicCodePath()
-        case "ssh-sign", "ssh-sign-password", "ssh-password-filled", "ssh-password-error": key = "Development key"
+        case "ssh-sign", "ssh-sign-password", "ssh-password-filled", "ssh-password-error":
+            requester = sshTerminal("github.com"); requester.chain = ["git", "ssh"]
+            key = "Development key"
         case "no-app": requester = AccessRequester(name: "backup-agent", path: "/usr/local/bin/backup-agent", chain: ["ssh"])
         case "guessed": requester.guessed = true
         case "long": requester.name = "A very long application name for a public layout fixture"; key = "A long development key name"
@@ -856,15 +965,15 @@ enum MacDemo {
         // authentication, reads Keychain, or claims a successful fingerprint.
         panel.startsAuthentication = false
         if state.hasPrefix("ssh-forwarded") {
-            requester = terminal; requester.chain = ["ssh"]; requester.destination = "first-hop.example"
-            requester.forwarding = true
+            requester = sshTerminal("first-hop.example", forwarding: true)
             if state == "ssh-forwarded-unknown" {
                 requester = AccessRequester(name: "An unknown process", guessed: true, forwarding: true)
             }
             key = state == "ssh-forwarded-unlock" ? nil : "Development key"
         }
         panel.demoFingerprint = state != "ssh-native-control"
-        panel.show(.init(requester: requester, title: state.hasPrefix("browser-") ? ChromeFillController.unlockTitle(requester) : MacSSHAgent.title(requester: requester, key: key)),
+        panel.show(.init(requester: requester, title: state.hasPrefix("browser-") ? ChromeFillController.unlockTitle(requester) : MacSSHAgent.title(requester: requester, key: key),
+                         showsGraceNote: key != nil && requester.signer != nil),
                    approval: approval, useAnotherProvider: state.hasPrefix("browser-") ? {} : nil)
         if ["ssh-password-filled", "browser-password-filled"].contains(state) { approval.password = "public-fixture-password" }
         if ["ssh-password-error", "browser-password-error"].contains(state) {

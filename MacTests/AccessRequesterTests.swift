@@ -9,13 +9,13 @@ final class AccessRequesterTests: XCTestCase {
     @MainActor func testForwardedAttributionNamesOnlyLocalAppAndFirstHop() {
         var requester = AccessRequester(name: "Terminal", bundleIdentifier: "com.apple.Terminal",
             chain: ["git", "ssh"], destination: "first-hop.example", forwarding: true)
-        XCTAssertEqual(MacSSHAgent.title(requester: requester, key: "Fixture key"), "Forwarded SSH wants to sign once with ‘Fixture key’")
+        XCTAssertEqual(MacSSHAgent.title(requester: requester, key: "Fixture key"), "Forwarded SSH wants to sign with ‘Fixture key’")
         XCTAssertEqual(MacSSHAgent.title(requester: requester, key: nil), "Forwarded SSH wants to unlock Vault")
         let detail = AccessRequestView.detail(requester)
         XCTAssertTrue(detail?.contains("Forwarded by Terminal on this Mac") == true)
         XCTAssertTrue(detail?.contains("First hop: first-hop.example") == true)
         XCTAssertTrue(detail?.contains("Remote command and destination are unavailable") == true)
-        XCTAssertTrue(detail?.contains("this request only") == true)
+        XCTAssertFalse(detail?.contains("this request only") == true, "An approval can last for a minute")
         XCTAssertFalse(detail?.contains("git › ssh") == true, "Local ancestry cannot stand in for the remote command")
         requester.guessed = true
         XCTAssertTrue(requester.detail?.contains("Local forwarding app could not be verified") == true)
@@ -191,7 +191,7 @@ final class AccessRequesterTests: XCTestCase {
         XCTAssertNotNil(source.icon)
         XCTAssertEqual(source.signer, apple)
         XCTAssertEqual(source.detail, "Apple ssh · Codex › ssh · 192.0.2.16")
-        XCTAssertEqual(MacSSHAgent.title(requester: source, key: "SSH Key"), "Conn Server wants to sign once with ‘SSH Key’")
+        XCTAssertEqual(MacSSHAgent.title(requester: source, key: "SSH Key"), "Conn Server wants to sign with ‘SSH Key’")
         XCTAssertEqual(peer(apple, [ssh, app]).detail, "Apple ssh · 192.0.2.16")
         let headless = peer(apple, [ssh, codex])
         XCTAssertEqual(headless.name, "Apple ssh")
@@ -321,5 +321,36 @@ final class AccessRequesterTests: XCTestCase {
             XCTAssertEqual(migrated.client, client)
             XCTAssertEqual(migrated.operation, operation)
         }
+    }
+
+    func testRetiredConnEntriesDisplayAsConnAndAreStoredOnceUnderTheCurrentID() throws {
+        let suite = "vault-access-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "vault.mac.accessHistory"
+        let ids = (0..<4).map { _ in UUID() }
+        let raw = #"""
+        [{"id":"\#(ids[0])","date":4,"operation":"otp","outcome":"allowed","client":{"connectedApp":{"id":"com.nckrtl.conn","signer":{"teamID":"9SVJ4SYB9B","signingIdentifier":"com.nckrtl.conn"}}}},
+         {"id":"\#(ids[1])","date":3,"operation":"revoke","outcome":"allowed","client":{"connectedApp":{"id":"com.nckrtl.conn"}}},
+         {"id":"\#(ids[2])","date":2,"name":"Renamed","bundleIdentifier":"com.nckrtl.conn","outcome":"denied"},
+         {"id":"\#(ids[3])","date":1,"operation":"login","outcome":"allowed","client":{"connectedApp":{"id":"org.example.other"}}}]
+        """#
+        defaults.set(Data(raw.utf8), forKey: key)
+        let history = AccessHistory(defaults: defaults)
+        XCTAssertEqual(history.entries.map(\.id), ids)
+        XCTAssertEqual(history.entries.map(\.operation), [.otp, .revoke, .unlock, .login])
+        XCTAssertEqual(history.entries.map(\.outcome), [.allowed, .allowed, .denied, .allowed])
+        for entry in history.entries.prefix(3) {
+            XCTAssertEqual(entry.client, .connectedApp(id: ConnectedApp.conn.id, signer: nil))
+            XCTAssertEqual(entry.name, "Conn")
+            XCTAssertEqual(entry.requester.bundleIdentifier, "dev.hardimpact.conn")
+        }
+        XCTAssertEqual(history.entries[3].client, .connectedApp(id: "org.example.other", signer: nil))
+        let stored = try XCTUnwrap(defaults.data(forKey: key))
+        XCTAssertFalse(String(decoding: stored, as: UTF8.self).contains("com.nckrtl.conn"))
+        XCTAssertEqual(AccessHistory(defaults: defaults).entries, history.entries)
+        XCTAssertEqual(defaults.data(forKey: key), stored, "A migrated history is not rewritten")
+        XCTAssertEqual(AccessClient.connectedApp(id: "com.nckrtl.conn", signer: nil).requester.name, "Connected app",
+                       "The retired identifier has no runtime fallback")
     }
 }

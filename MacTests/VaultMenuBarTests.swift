@@ -115,13 +115,14 @@ import XCTest
     private func make(unlocked: Bool = true, ssh: Int = 0) -> VaultMenuBarController {
         let vault = isolatedVaultSession()
         vault.isUnlocked = unlocked
-        let coordinator = MacVaultCoordinator(vault: vault, defaults: nil, browserLaunch: false)
-        let history = AccessHistory(defaults: nil)
-        history.clear()
-        for index in 0..<ssh {
-            history.record(.ssh(nil), operation: .sshSign, outcome: .allowed, date: .now.addingTimeInterval(Double(index - ssh) * 60))
-        }
-        let controller = VaultMenuBarController(coordinator: coordinator, history: history, available: true) { [weak self] in self?.opened += 1 }
+        let agent = MacSSHAgent()
+        agent.session = vault
+        agent.prepareDemoRecent((0..<ssh).map { index in
+            SSHRecentRequest(date: .now.addingTimeInterval(Double(-index) * 60), requester: AccessRequester(name: "Public client"),
+                             keyName: "Public key", outcome: .allowed)
+        })
+        let coordinator = MacVaultCoordinator(vault: vault, defaults: nil, browserLaunch: false, sshAgent: agent)
+        let controller = VaultMenuBarController(coordinator: coordinator, available: true) { [weak self] in self?.opened += 1 }
         self.vault = vault
         controllers.append(controller)
         return controller
@@ -154,7 +155,7 @@ import XCTest
         XCTAssertFalse(VaultMenuBarController.isAvailable(testHost: false, demo: true))
         XCTAssertTrue(VaultMenuBarController.isAvailable(testHost: false, demo: false))
         let controller = VaultMenuBarController(coordinator: MacVaultCoordinator(vault: isolatedVaultSession(), defaults: nil, browserLaunch: false),
-                                                history: AccessHistory(defaults: nil), openDesktop: {})
+                                                openDesktop: {})
         controller.start()
         XCTAssertNil(controller.statusItem)
     }
@@ -245,7 +246,7 @@ import XCTest
         let lockScreen = coordinator.desktopUnlock
         lockScreen.record = { _ in }; lockScreen.canAuthenticate = { _ in true }; lockScreen.authorize = { _, _, _ in false }
         lockScreen.surfaceAppeared(); lockScreen.visibilityChanged(true)
-        let controller = VaultMenuBarController(coordinator: coordinator, history: AccessHistory(defaults: nil), available: true, openDesktop: {})
+        let controller = VaultMenuBarController(coordinator: coordinator, available: true, openDesktop: {})
         controllers.append(controller)
         try await start(controller); controller.toggleFlyout()
         coordinator.activate(); coordinator.desktopActivated()
@@ -258,9 +259,9 @@ import XCTest
 
     func testFlyoutShowsNoActivityWhileLocked() {
         let locked = make(unlocked: false, ssh: 3)
-        XCTAssertEqual(locked.activity, .locked)
-        XCTAssertEqual(make().activity, .empty)
-        guard case .recent(let entries) = make(ssh: 5).activity else { return XCTFail("Expected rows") }
+        guard case .locked = locked.activity else { return XCTFail("Locked shows no rows") }
+        guard case .empty = make().activity else { return XCTFail("Expected the empty message") }
+        guard case .recent(let entries) = make(ssh: 3).activity else { return XCTFail("Expected rows") }
         XCTAssertEqual(entries.count, 3)
         XCTAssertEqual(VaultMenuBarFlyout.lockTitle(unlocked: true), "Lock")
         XCTAssertEqual(VaultMenuBarFlyout.lockTitle(unlocked: false), "Unlock")
@@ -320,7 +321,7 @@ import XCTest
     /// Frames of the laid-out views, because a headless bitmap of layer-backed SwiftUI can be blank.
     func testFlyoutFillsItsWidthAndFitsItsContentInEveryState() async throws {
         var heights: [String: CGFloat] = [:]
-        for (state, unlocked, ssh) in [("empty", true, 0), ("one", true, 1), ("many", true, 9), ("locked", false, 9)] {
+        for (state, unlocked, ssh) in [("empty", true, 0), ("one", true, 1), ("many", true, 3), ("locked", false, 3)] {
             let controller = make(unlocked: unlocked, ssh: ssh)
             try await start(controller); controller.toggleFlyout()
             let panel = try XCTUnwrap(controller.panel)
@@ -354,18 +355,7 @@ import XCTest
         XCTAssertTrue(controller.isFlyoutVisible); XCTAssertEqual(panel.frame.maxY, top)
     }
 
-    func testRecentSSHKeepsOnlySSHNewestFirst() {
-        let history = AccessHistory(defaults: nil)
-        history.clear()
-        for (index, operation) in [AccessOperation.sshSign, .login, .sshUnlock, .unlock, .sshSign, .sshSign, .card].enumerated() {
-            history.record(.vault, operation: operation, outcome: .allowed, date: Date(timeIntervalSince1970: Double(index)))
-        }
-        XCTAssertEqual(history.recentSSH().map(\.operation), [.sshSign, .sshSign, .sshUnlock])
-        XCTAssertEqual(history.recentSSH().map(\.date.timeIntervalSince1970), [5, 4, 2])
-        XCTAssertEqual(history.entries.count, 7)
-    }
-
-    // MARK: Grace extension points
+    // MARK: Grace
 
     func testGraceSlotsShowOnlyWhileUnlockedAndActive() async throws {
         let controller = make()

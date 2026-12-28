@@ -1,4 +1,4 @@
-# 67 — Search across every exact-host login
+# 68 — Search across every exact-host login
 
 Chrome's and Safari's native hosts cut the inline login list at 40 rows, so later
 logins for the same host could not be reached. Both hosts now search all exact-host

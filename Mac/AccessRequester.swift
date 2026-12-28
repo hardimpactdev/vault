@@ -54,7 +54,7 @@ struct AccessRequester: Equatable, Sendable {
         var requester = unknown
         requester.signer = signature
         if let signature {
-            requester.name = signature.isAppleSSH ? "Apple ssh" : signature.signingIdentifier
+            requester.name = signature.isAppleSSH ? appleSSHName : signature.signingIdentifier
             requester.bundleIdentifier = signature.signingIdentifier
         }
         guard let context = tracePeer(peer), !context.guessed else { return requester }
@@ -91,16 +91,21 @@ struct AccessRequester: Equatable, Sendable {
         }
     }
 
+    static let appleSSHName = "Apple ssh"
+    /// Who signed the socket peer, when Vault verified it.
+    var signerName: String? {
+        signer.map { $0.isAppleSSH ? Self.appleSSHName : ($0.isApplePlatform ? "Apple" : "Team \($0.teamID)") }
+    }
+
     /// "git › ssh · github.com"
     var detail: String? {
         if forwarding {
             let local = guessed ? "Local forwarding app could not be verified" : "Forwarded by \(name) on this Mac"
             let hop = destination.map { "First hop: \($0)" }
-            return [local, hop, "Remote command and destination are unavailable. Approval is for this request only."].compactMap { $0 }.joined(separator: "\n")
+            return [local, hop, Self.forwardingLimit].compactMap { $0 }.joined(separator: "\n")
         }
-        let peer = signer.map { $0.isAppleSSH ? "Apple ssh" : ($0.isApplePlatform ? "Apple" : "Team \($0.teamID)") }
         let commands = signer?.isAppleSSH == true && chain == ["ssh"] ? [] : chain
-        let parts = [peer, commands.isEmpty ? nil : commands.joined(separator: " › "), destination].compactMap { $0 }
+        let parts = [signerName, commands.isEmpty ? nil : commands.joined(separator: " › "), destination].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
     /// An app's icon. A command without an app has none; it shows a terminal tile.
@@ -113,7 +118,7 @@ struct AccessRequester: Equatable, Sendable {
 
     static let vault = AccessRequester(name: "Vault", bundleIdentifier: Bundle.main.bundleIdentifier, path: Bundle.main.bundlePath)
     static let chrome = AccessRequester(name: "Google Chrome", bundleIdentifier: "com.google.Chrome")
-    static let conn = AccessRequester(name: "Conn", bundleIdentifier: "com.nckrtl.conn")
+    static let conn = AccessRequester(name: "Conn", bundleIdentifier: "dev.hardimpact.conn")
     static let safari = AccessRequester(name: "Safari", bundleIdentifier: "com.apple.Safari")
     /// The macOS passkey sheet (Safari and other apps). The provider is not told which app asked.
     static let passkeySheet = AccessRequester(name: "macOS passkey sheet")

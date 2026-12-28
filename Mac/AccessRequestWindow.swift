@@ -123,6 +123,8 @@ final class RequestWindow: NSPanel {
     struct Request: Equatable {
         var requester: AccessRequester
         var title: String
+        /// Approving also lets this client use the key for the next minute.
+        var showsGraceNote = false
     }
     static let shared = AccessRequestPanel()
     private(set) var request: Request?
@@ -230,6 +232,7 @@ struct AccessRequestView: View {
     /// capitals (25.5 pt each, measured in Studio captures): the icon's transparent
     /// margin plus 18 pt, plus the title's ascender space above its capitals.
     static let topPadding: CGFloat = 21
+    static let graceNote = "Allows SSH with this key for 1 minute"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -244,6 +247,10 @@ struct AccessRequestView: View {
                         .padding(.top, 5)
                 }
                 authentication(approval).padding(.top, 24)
+                if request.showsGraceNote {
+                    Text(Self.graceNote).font(.system(size: 12)).foregroundStyle(.secondary)
+                        .padding(.top, 14)
+                }
                 if let useAnotherProvider = panel.useAnotherProvider {
                     Button("Use another provider", action: useAnotherProvider)
                         .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(.secondary)

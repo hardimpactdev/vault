@@ -342,7 +342,7 @@ import XPC
     }
 
     func testWrongIdentityDisabledAndMissingCapabilityCannotAccessVault() async throws {
-        for (service, _) in [fixture(team: "0000000000"), fixture(signingID: "com.nckrtl.conn"),
+        for (service, _) in [fixture(team: "0000000000"), fixture(signingID: "dev.hardimpact.conn"),
                              fixture(enabled: false), fixture(capabilities: [.loginList])] {
             defer { service.stop() }
             let session = try open(service.listen())
@@ -416,7 +416,7 @@ import XPC
                 }
                 return [matches("9SVJ4SYB9B", "com.nckrtl.vault.mac", .includingDevelopment),
                         matches("0000000000", "com.nckrtl.vault.mac", .includingDevelopment),
-                        matches("9SVJ4SYB9B", "com.nckrtl.conn", .includingDevelopment),
+                        matches("9SVJ4SYB9B", "dev.hardimpact.conn", .includingDevelopment),
                         matches("9SVJ4SYB9B", "com.nckrtl.vault.mac", .release)]
             }
         }
@@ -584,7 +584,8 @@ extension ConnectedAppsXPCTests {
         let window = try XCTUnwrap(registry.pairingWindow)
         for claim in [pairJSON(team: "0000000000"), pairJSON(identifier: "org.example.forged"),
                       pairJSON(identifier: "org.example.python3.13"), pairJSON(kind: "browser"),
-                      pairJSON(identifier: "com.nckrtl.conn.dev"), pairJSON(team: "")] {
+                      pairJSON(identifier: "dev.hardimpact.conn"),
+                      pairJSON(identifier: "dev.hardimpact.conn.dev"), pairJSON(team: "")] {
             try await silent(claim)
         }
         clock += .seconds(59)

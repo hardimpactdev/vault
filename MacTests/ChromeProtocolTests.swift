@@ -361,25 +361,42 @@ final class ChromeProtocolTests: XCTestCase {
         XCTAssertFalse(ChromeNativeHost.trustedParent(getpid(), client: .conn))
     }
     @MainActor func testInstalledConnSignatureIsAccepted() throws {
-        guard let conn = NSRunningApplication.runningApplications(withBundleIdentifier: "com.nckrtl.conn").first else {
+        guard let conn = NSRunningApplication.runningApplications(withBundleIdentifier: "dev.hardimpact.conn").first else {
             throw XCTSkip("Conn is not running")
         }
         XCTAssertTrue(ChromeNativeHost.trustedParent(try XCTUnwrap(ChromeNativeHost.processAudit(conn.processIdentifier)), client: .conn))
         XCTAssertFalse(ChromeNativeHost.trustedParent(try XCTUnwrap(ChromeNativeHost.processAudit(conn.processIdentifier)), client: .chrome))
     }
     @MainActor func testConnRequirementPinsTeamAndLimitsDevelopmentIdentityToDebug() {
+        XCTAssertEqual(ConnectedApp.conn.id, "dev.hardimpact.conn")
+        XCTAssertEqual(ConnectedApp.conn.signingIdentifier, "dev.hardimpact.conn")
+        XCTAssertEqual(AccessRequester.conn.bundleIdentifier, "dev.hardimpact.conn")
         XCTAssertEqual(ConnectedApp.conn.teamIdentifier, "9SVJ4SYB9B")
         XCTAssertEqual(ConnectedApp.conn.executionPolicy, .regularGUIApp)
         #if DEBUG
-        XCTAssertEqual(ConnectedApp.conn.signingIDs, ["com.nckrtl.conn", "com.nckrtl.conn.dev"])
+        XCTAssertEqual(ConnectedApp.conn.signingIDs, ["dev.hardimpact.conn", "dev.hardimpact.conn.dev"])
         #else
-        XCTAssertEqual(ConnectedApp.conn.signingIDs, ["com.nckrtl.conn"])
+        XCTAssertEqual(ConnectedApp.conn.signingIDs, ["dev.hardimpact.conn"])
+        #endif
+        XCTAssertFalse(ConnectedApp.conn.signingIDs.contains(ConnectedApp.retiredConnID))
+    }
+    func testPairingRejectsConnIdentities() throws {
+        func request(_ identifier: String) throws -> ConnectedPairRequest {
+            try JSONDecoder().decode(ConnectedPairRequest.self, from: Data(#"""
+            {"version":1,"id":"\#(UUID())","kind":"pair","mode":"pair","signingIdentifier":"\#(identifier)",
+             "teamIdentifier":"9SVJ4SYB9B","displayName":"Conn","clientKind":"app"}
+            """#.utf8))
+        }
+        XCTAssertTrue(try request("org.example.app").valid)
+        XCTAssertFalse(try request("dev.hardimpact.conn").valid)
+        #if DEBUG
+        XCTAssertFalse(try request("dev.hardimpact.conn.dev").valid)
         #endif
     }
 
     #if DEBUG
     @MainActor func testSignedConnDevelopmentRuntimeIsAccepted() throws {
-        guard let conn = NSRunningApplication.runningApplications(withBundleIdentifier: "com.nckrtl.conn.dev")
+        guard let conn = NSRunningApplication.runningApplications(withBundleIdentifier: "dev.hardimpact.conn.dev")
             .first(where: { $0.isFinishedLaunching && $0.activationPolicy == .regular }) else {
             throw XCTSkip("No running Conn development app")
         }

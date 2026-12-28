@@ -18,6 +18,8 @@ extension StudioFixture {
             let browser = surface.id == "browser-unlock"
             var requester = browser ? AccessRequester.chrome : MacDemo.terminal
             requester.destination = "github.com"
+            // Public fixture identity: a verified client gets the 1 minute note.
+            if !browser { requester.signer = .init(teamID: "PUBLIC", signingIdentifier: "com.apple.Terminal") }
             if state == "conn" { requester = .conn }
             if state == "long-request" { requester.name = "A long application name for reviewing panel layout" }
             let password = state.hasPrefix("password")
@@ -27,7 +29,8 @@ extension StudioFixture {
             }, revoke: { _ in })
             let panel = AccessRequestPanel()
             panel.prepareStudio(.init(requester: requester,
-                title: browser ? ChromeFillController.unlockTitle(requester) : MacSSHAgent.title(requester: requester, key: state == "unlock" ? nil : "Development key")),
+                title: browser ? ChromeFillController.unlockTitle(requester) : MacSSHAgent.title(requester: requester, key: state == "unlock" ? nil : "Development key"),
+                showsGraceNote: !browser && state != "unlock"),
                 approval: approval, browser: browser, fallback: { [weak self] in self?.finish("Selected another demo provider"); self?.closed = true })
             if state == "password-error" { approval.password = "public-fixture"; approval.submitPassword() }
             access = panel

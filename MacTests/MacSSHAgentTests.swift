@@ -51,7 +51,8 @@ import BitwardenSdk
         XCTAssertTrue(MacSSHAgent.permitsSigning(.init(id: 3, kind: "sign", cipher_id: id, process: "ssh", forwarding: true), vault: session))
         XCTAssertFalse(MacSSHAgent.permitsSigning(.init(id: 4, kind: "unlock", cipher_id: id, process: "ssh", forwarding: false), vault: session))
 
-        // Every signature needs a fresh approval.
+        // An unverified client has no identity to reuse, so each of its signatures needs its own approval.
+        // Verified clients and the minute of grace are covered below and in SSHGraceTests.
         let agent = MacSSHAgent()
         agent.session = session
         agent.history = AccessHistory(defaults: nil)
@@ -96,7 +97,7 @@ import BitwardenSdk
         XCTAssertEqual(agent.history.entries.map(\.operation), [.sshSign, .sshSign, .sshSign, .sshSign])
         let forwarded = await agent.handle(.init(id: 5, kind: "sign", cipher_id: id, process: "ssh", forwarding: true))
         XCTAssertFalse(forwarded, "A forwarded request can be denied")
-        // A previous local signer still prompts for EVERY forwarded signature.
+        // Without a verified signer, every forwarded signature still prompts.
         asking = AccessRequester(name: "Terminal", bundleIdentifier: "com.apple.Terminal", chain: ["ssh"], destination: "first-hop.public.invalid")
         let forwardedRequest = NativeSSHAgent.Request(id: 50, kind: "sign", cipher_id: id, process: "ssh", forwarding: true)
         approve = true
@@ -140,6 +141,33 @@ import BitwardenSdk
         }
         let firstLocalUse = await forwardOnly.handle(signing)
         XCTAssertTrue(firstLocalUse); XCTAssertEqual(forwardOnlyPrompts, 3)
+        XCTAssertNil(forwardOnly.grace, "Neither the unlock nor an unverified client starts grace")
+
+        // A verified client: one prompt, then a local signature at once and a forwarded one after a wait.
+        let hybrid = MacSSHAgent(); hybrid.session = session; hybrid.history = AccessHistory(defaults: nil)
+        let hybridPanel = AccessRequestPanel()
+        hybrid.panel = hybridPanel
+        var hybridPrompts: [AccessRequestPanel.Request?] = []
+        hybridPanel.present = { _ in hybridPrompts.append(hybridPanel.request); hybridPanel.approval?.attached() }
+        hybrid.canAuthenticate = { _ in true }; hybrid.confirm = { _, _ in true }
+        let verified = AccessRequester(name: "Terminal", path: "/Terminal.app",
+                                       signer: .init(teamID: "", signingIdentifier: "com.apple.ssh"))
+        hybrid.requester = { _ in verified }
+        let stage1 = await hybrid.handle(signing), local = await hybrid.handle(signing)
+        XCTAssertTrue(stage1); XCTAssertTrue(local)
+        XCTAssertEqual(hybridPrompts.count, 1, "The follow-up reuses the minute")
+        XCTAssertEqual(hybridPrompts.first??.showsGraceNote, true)
+        XCTAssertEqual(hybridPrompts.first??.title, "Terminal wants to sign with ‘Public SSH fixture’")
+        let held = Task { await hybrid.handle(forwardedRequest) }
+        let heldUntil = ContinuousClock.now + .seconds(3)
+        while hybrid.waiting.isEmpty && ContinuousClock.now < heldUntil { await Task.yield() }
+        XCTAssertEqual(hybrid.waiting.count, 1, "A forwarded follow-up waits for a Cancel")
+        session.lock(); hybrid.vaultLocked()
+        let heldAnswer = await held.value
+        XCTAssertFalse(heldAnswer); XCTAssertNil(hybrid.grace)
+        XCTAssertTrue(hybrid.recent.isEmpty); XCTAssertEqual(hybridPrompts.count, 1)
+        hybrid.stop()
+        await session.unlock(password: TEST_PASSWORD)
 
         // A guessed app always prompts.
         asking = AccessRequester(name: "Forward-only app", bundleIdentifier: "public.forward-only", guessed: true)

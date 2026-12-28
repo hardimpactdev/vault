@@ -1212,7 +1212,7 @@ final class VaultSession {
         generation = UUID(); accessToken = nil
     }
 
-    /// An unlocked session still needs explicit authorization for each signature.
+    /// An unlocked session still needs explicit authorization to sign.
     /// Validate its master password with the SDK without publishing another session.
     func verifyMasterPassword(_ password: String, request: VaultUnlockRequest) async -> Bool {
         #if VAULT_STUDIO

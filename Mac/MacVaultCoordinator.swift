@@ -42,6 +42,7 @@ final class MacVaultCoordinator {
     @ObservationIgnored var recoverAfterFailedRelaunch: (@MainActor () -> Void)?
     let vault: VaultSession
     let updateWatcher: UpdateWatcher
+    @ObservationIgnored let sshAgent: MacSSHAgent
     var activeSheetCount = 0
     @ObservationIgnored private(set) lazy var desktopUnlock = DesktopUnlock(vault: vault, didUnlock: { [weak self] in self?.activity() })
     var showPassword = false {
@@ -98,9 +99,10 @@ final class MacVaultCoordinator {
 
     init(vault: VaultSession? = nil, defaults: UserDefaults? = MacVaultCoordinator.isTestHost ? nil : .standard, browserLaunch: Bool = MacVaultCoordinator.isBackgroundLaunch,
          automaticSyncEnabled: Bool? = nil, desktopActivationEnabled: Bool? = nil, automaticSyncInterval: Duration = .seconds(30),
-         updateWatcher: UpdateWatcher = UpdateWatcher()) {
+         updateWatcher: UpdateWatcher = UpdateWatcher(), sshAgent: MacSSHAgent = .shared) {
         self.vault = vault ?? VaultSession(updatesAutoFillIndex: Self.publishesCodeSuggestions())
         self.updateWatcher = updateWatcher
+        self.sshAgent = sshAgent
         var enableDesktop = desktopActivationEnabled ?? !Self.isTestHost
         #if DEBUG
         if MacDemo.enabled, desktopActivationEnabled == nil { enableDesktop = false }
@@ -186,6 +188,7 @@ final class MacVaultCoordinator {
             || vault.isSyncing
             || activeSheetCount > 0
             || AccessRequestPanel.shared.request != nil
+            || !sshAgent.waiting.isEmpty
             || MacPopupWindow.ownsActivation
             || ConnectedAppRegistry.shared.pairingWindow != nil
             || ConnectedAppRegistry.shared.pairingController != nil
@@ -215,6 +218,8 @@ final class MacVaultCoordinator {
     private func sessionLocked() {
         MacClipboard.clearOwned()
         connectedAppsDidLock?()
+        // Every lock ends here, also one that comes before the agent watches this session.
+        sshAgent.vaultLocked()
         desktopUnlock.cancel()
         attemptedUnlock = true
         showPassword = false
