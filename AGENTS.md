@@ -12,6 +12,8 @@ as `../design-kit`; read its `DESIGN.md` before you change UI.
 - Build from the command line, with output in a git-ignored `.build*` folder.
 - Create your own simulators (`xcrun simctl create "vault-<task>" "iPhone 18 Pro"`),
   pass their UDIDs to every build, test and screenshot, and delete them when done.
+- Write a new security note as `security-review/YYYY-MM-DD-<slug>.md`. Do not number it
+  or add it to `security-review/README.md`; see "Adding a note" there.
 
 ## Verification
 
