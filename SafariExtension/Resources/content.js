@@ -774,6 +774,11 @@ globalThis.__vaultFillPlan = (() => {
   // A gap that is narrower than most word spaces and has no space in the page's text. An
   // address on both sides of it is read as one.
   const thin = "\u2009";
+  // Marks that page text cannot hold, because its spaces are collapsed and these are removed:
+  // a space at the edge of a box, a space at the edge of a link or button, a form field around
+  // its value, and an inline element around its whole text.
+  const boxEdge = "\u2002", linkEdge = "\u2003", field = "\ufffc", whole = "\u2061";
+  const clean = value => value.replace(/[\ufffc\u2061]/g, "").trim().replace(/\s+/g, " ");
   // What stands between two pieces of text, by where they are on screen: styles such as
   // inline-block and flex split elements that a person reads as one word, and the reverse.
   function separator(before, after, space, broke) {
@@ -795,16 +800,29 @@ globalThis.__vaultFillPlan = (() => {
   // The displayed lines of a document and its open shadow roots.
   function displayedLines(doc, rendered) {
     const view = doc.defaultView ?? globalThis;
-    let text = "", last = null, space = false, broke = false;
-    function add(node) {
+    let text = "", last = null, space = false, broke = false, edge = "";
+    function append(boxes, value, before) {
+      const between = separator(last, boxes[0], before, broke);
+      text += (between === " " && edge ? edge : between) + value;
+      last = boxes.at(-1); space = broke = false; edge = "";
+    }
+    // The value of a field stands where a person reads it: "Username: [admin] Edit".
+    function addField(el) {
+      const box = el.getBoundingClientRect();
+      if (el.type === "hidden" || !rendered(el) || !(box.width > 0 && box.height > 0)) return;
+      const readable = el.tagName === "INPUT" ? ["text", "email", "tel", "url", "number", "search", ""].includes(el.type) : el.tagName === "SELECT";
+      const value = el.tagName === "SELECT" ? el.selectedOptions?.[0]?.textContent : el.value;
+      append([box], field + (readable ? clean(value ?? "") : "") + field, space);
+    }
+    function add(node, marked) {
       const {data} = node, start = data.search(/\S/);
       if (start < 0) { space ||= data !== ""; return; }
       const range = doc.createRange();
       range.setStart(node, start); range.setEnd(node, data.trimEnd().length);
       const boxes = [...range.getClientRects()].filter(box => box.width > 0 && box.height > 0);
       if (!boxes.length) return;
-      text += separator(last, boxes[0], space || start > 0, broke) + data.trim().replace(/\s+/g, " ");
-      last = boxes.at(-1); space = /\s$/.test(data); broke = false;
+      append(boxes, marked ? whole + clean(data) + whole : clean(data), space || start > 0);
+      space = /\s$/.test(data);
     }
     function walk(el, shown) {
       const css = view.getComputedStyle(el), {display} = css;
@@ -812,49 +830,90 @@ globalThis.__vaultFillPlan = (() => {
       // A contact link names the site's address, not the account.
       const contact = el.tagName === "A" && /^mailto:/i.test(el.getAttribute("href") ?? "");
       if (el.tagName === "BR" || contact || clipped(el, css)) { broke = true; return; }
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) { addField(el); return; }
       const inline = /^(inline|contents|ruby)/.test(display);
+      const action = ["A", "BUTTON", "SUMMARY"].includes(el.tagName) || ["button", "link"].includes(el.getAttribute("role"));
+      const crossed = () => { broke ||= !inline; if (!/^(inline|contents)$/.test(display)) edge = boxEdge; else if (action) edge ||= linkEdge; };
       // An element with display: contents has no box of its own.
       if (display !== "contents") shown = rendered(el);
-      broke ||= !inline;
+      crossed();
       const slotted = el.tagName === "SLOT" ? el.assignedNodes({flatten: true}) : [];
       for (const node of slotted.length ? slotted : (el.shadowRoot ?? el).childNodes) {
-        if (node.nodeType === 3) { if (shown) add(node); } else if (node.nodeType === 1) walk(node, shown);
+        if (node.nodeType === 3) { if (shown) add(node, display === "inline" && el.childNodes.length === 1); }
+        else if (node.nodeType === 1) walk(node, shown);
       }
-      broke ||= !inline;
+      crossed();
     }
     walk(doc.documentElement, true);
     return text.split("\n");
   }
 
-  // "Signed in as admin", "You are logged in as admin. Not you?", "Username: admin". Only at the
-  // start of a sentence, so that "You must be signed in as admin" states nothing.
-  const statement = new RegExp("(?:^|[.!?,;:|\u00b7\u2022]\\s+|\\s[-\u2013\u2014]\\s+)(?:" +
-    "(?:you(?: are|['\u2019]re) )?(?:(?:currently|already|now) )?(?:signed|logged|signing|logging)[ -]in as:?\\s|" +
-    "(?:(?:je|u) bent |du bist |sie sind )?(?:ingelogd|aangemeld|eingeloggt|angemeldet) als:?\\s|" +
-    "(?:user ?name|user|account|gebruikersnaam|gebruiker|benutzername|benutzer|konto)\\s?:)(?=(.*)$)", "gu");
+  // A sentence starts a line or a box, or follows a sentence, also behind a symbol. Not a link:
+  // "You must be [signed in as admin]" states nothing.
+  const opening = "(?:^|[.!?,;:|\u00b7\u2022]\\s+|[(\u2002\u2009]\\s*|\\s[-\u2013\u2014]\\s+)(?:[^\\p{L}\\p{N}\\s\ufffc]+\\s*)?";
+  const sentence = (...forms) => new RegExp(`${opening}(?:${forms.join("|")})(?=(.*)$)`, "gu");
+  // "Signed in as admin", "You are logged in as admin. Not you?", "Username: admin".
+  const statement = sentence("(?:you(?: are|['\u2019]re) )?(?:(?:currently|already|now) )?(?:signed|logged|signing|logging)[ -]in as\\s?:?(?=\\s|$)",
+    "(?:(?:je|u) bent |du bist |sie sind )?(?:ingelogd|aangemeld|eingeloggt|angemeldet) als\\s?:?(?=\\s|$)",
+    "(?:user ?name|user|account|gebruikersnaam|gebruiker|benutzername|benutzer|konto)\\s?:");
+  // "Enter your password for admin".
+  const prompt = sentence("(?:please )?(?:(?:enter|type|provide|confirm|verify|re-?enter) )?(?:(?:your|the) )?(?:current )?password for(?: (?:the )?(?:account|user(?: ?name)?):?(?=\\s))?(?=\\s|$)",
+    "(?:(?:voer|vul) )?(?:(?:je|uw|het) )?wachtwoord (?:in )?voor(?=\\s|$)", "(?:(?:geben sie|gib) )?(?:(?:ihr|dein|das) )?passwort f\u00fcr(?=\\s|$)");
   // What can follow the name on its line: a way out, or where the account is signed in.
-  const aside = /\s+(?:(?:on|at|to|with|via|for|op|bij|bei|auf|mit)\s|not (?:you|\S+\?)|switch|change|sign ?out|log ?out|use (?:another|a different)|niet (?:jij|u)|nicht (?:du|sie)|uitloggen|afmelden|abmelden|wechseln|wijzig).*$/u;
-  // "Signed in as an administrator, you can ..." describes a role.
-  const role = /^(?:an?|the|another|someone|somebody|een|ein|eine|einen)\b/u;
+  const aside = /\s+(?:(?:on|at|to|with|via|for|op|bij|bei|auf|mit)\s|not (?:you|\S+\?)|edit|modify|switch|change|sign ?out|log ?out|use (?:another|a different)|niet (?:jij|u)|nicht (?:du|sie)|uitloggen|afmelden|abmelden|wechseln|wijzig|bewerk|bearbeiten|\u00e4ndern|(?:ein|in)$).*$/u;
+  // Words where a name could stand: "Signed in as an administrator", "Username: Edit", "Enter
+  // your password for this site".
+  const noName = new RegExp("^(?:an?|the|your|this|that|these|each|every|any|another|someone|somebody|part of|usual|expected|long|soon|well|of|to|and|or|if|before|" +
+    "edit|modify|change|switch|forgot|required|optional|need|help|enter|create|sign|log|password|security|verification|confirmation|access|authentication|" +
+    "een|de|het|je|uw|dit|deze|wijzig|bewerk|wachtwoord|vergeten|eine?|einen|der|die|das|den|dein|ihr|diese|\u00e4ndern|bearbeiten|passwort)(?![\\p{L}\\p{N}_@.+-])", "u");
   const greeting = /^(?:welcome(?: back|(?! back))|hi|hello|hey|welkom(?: terug|(?! terug))|hallo|willkommen(?: zur\u00fcck|(?! zur\u00fcck)))[,!]?\s+/u;
-  // What one line says about the account: true, false, or nothing.
-  function lineSigns(line, username) {
-    const found = addresses(line.replaceAll(thin, ""));
+  // A line about signing in, and words that make it advice or a condition instead.
+  const signIn = /\b(?:password|passcode|wachtwoord|passwort|account|user ?name|sign(?:ed|ing)?[ -]in|log(?:ged|ging)?[ -]in|continue|ingelogd|angemeldet)\b/u;
+  const advice = /\b(?:must|if|unless|only|not|never|cannot|ask|contact|reset|forgot|change|moet|vraag|muss|m\u00fcssen|wenn)\b/u;
+  const fields = /\ufffc[^\ufffc]*\ufffc/gu;
+  // What one line says about the account: true, false, or nothing. A name stands on the line
+  // below when this line ends before it.
+  function lineSigns(lines, i, username) {
+    const line = lines[i], below = n => normalized(lines[i + n] ?? "");
+    const found = addresses(line.replaceAll(thin, "").replaceAll(whole, "").replace(fields, " "));
     if (found.length) return found.map(address => address === username);
-    const is = name => name === username || name.replace(/[\s.,!?;:\u2026\u25be\u25bc\u203a]+$/u, "") === username;
+    const is = name => name === username || name.replace(/[\s.,!?;:)\u2026\u25be\u25bc\u203a]+$/u, "") === username;
     const names = text => is(text) || is(text.replace(aside, ""));
-    const words = normalized(line), signs = [];
-    for (const [, rest] of words.matchAll(statement)) {
-      const stated = rest.trim(), name = stated.split(/[.,;!?\u2026]+(?:\s|$)|\s[|\u00b7\u2022\u2013\u2014-]\s|\s*\(/u)[0].trim();
-      const inBrackets = stated.match(/^[^()]*\(([^()]+)\)/u)?.[1];
-      if (names(stated) || names(name) || (inBrackets && is(inBrackets.trim()))) signs.push(true);
-      else if (name && !role.test(name)) signs.push(false);
+    const firstWords = text => text.split(/[.,;!?\u2026]+(?:\s|$)|\s[|\u00b7\u2022\u2013\u2014-]\s|\s*\(/u)[0].trim();
+    function named(text, site) {
+      // A field after the words holds the whole name; what follows it is another thing.
+      const value = text.match(/^\s*\ufffc([^\ufffc]*)\ufffc/u)?.[1];
+      if (value !== undefined) return value ? [value === username] : [];
+      const stated = text.split(/[\ufffc\u2002\u2003]/u).map(part => part.trim()).find(Boolean) ?? "", name = firstWords(stated);
+      const inBrackets = text.match(/^[^()]*\(([^()]+)\)/u)?.[1];
+      if (names(stated) || names(name) || (inBrackets && is(inBrackets.trim()))) return [true];
+      return !name || noName.test(name) || (site && namesSite(name)) ? [] : [false];
     }
+    const words = normalized(line), signs = [];
+    for (const [form, site] of [[statement, false], [prompt, true]])
+      for (const [, rest] of words.matchAll(form)) {
+        const inline = rest.trim() !== "", said = named(inline ? rest : below(1), site);
+        // An account card: a person's name, and the address of the account right below it.
+        const card = said[0] === false && username.includes("@") && names(below(inline ? 1 : 2));
+        signs.push(...(card ? [true] : said));
+      }
     if (signs.length) return signs;
     // The name alone, maybe after a greeting or beside its initial. A username can be an
     // ordinary word, and a greeting can show a person's name, so other text says nothing.
-    const alone = words.replace(greeting, "");
-    return names(alone) || (alone[0] === username[0] && names(alone.replace(/^\S\s+/u, ""))) ? [true] : [];
+    for (const part of words.split(fields)) {
+      const alone = part.trim(), greeted = alone.replace(greeting, "");
+      if (names(greeted) || (greeted !== alone && names(firstWords(greeted))) || (alone[0] === username[0] && names(alone.replace(/^\S\s+/u, "")))) return [true];
+    }
+    // The name as an element of its own, inside a sentence about signing in.
+    if (!signIn.test(words) || advice.test(words)) return [];
+    const parts = line.replaceAll(thin, "").split(whole), beside = "[\\p{L}\\p{N}_@+\\-]";
+    return parts.some((part, i) => i % 2 && normalized(part) === username && !new RegExp(`${beside}\\.?$`, "u").test(parts[i - 1]) &&
+      !new RegExp(`^\\.?${beside}`, "u").test(parts[i + 1])) ? [true] : [];
+  }
+  // "Enter your password for Example" on example.com names the website.
+  function namesSite(name) {
+    const word = name.split(/[^\p{L}\p{N}]+/u)[0];
+    return word.length > 2 && location.hostname.replace(/[^a-z0-9]/g, "").includes(word);
   }
   function showsAccount({roots, allInputs, classify, visible, rendered}, expected) {
     const username = normalized(expected);
@@ -875,7 +934,8 @@ globalThis.__vaultFillPlan = (() => {
       }
     }
     for (const doc of roots) {
-      if (doc.documentElement) for (const line of displayedLines(doc, rendered)) signs.push(...lineSigns(line, username));
+      if (!doc.documentElement) continue;
+      displayedLines(doc, rendered).forEach((_, i, lines) => signs.push(...lineSigns(lines, i, username)));
     }
     return signs.length > 0 && signs.every(Boolean);
   }

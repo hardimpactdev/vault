@@ -272,6 +272,70 @@ test("a username that is no address counts where the page names an account", asy
   const prose = ["The admin panel", "Ask an admin for help", "administrator", "evil-admin", "admin.other", "You must be signed in as admin to change this", "Signed in as an administrator, you can change this.", "If you are signed in as guest, sign out first", "Welcome back", "Welcome, Ada", "Sign in as guest", "Username:"];
   for (const text of prose) { assert.ok(run(chips(chip(text)))[0].error, text); assert.equal(run(identity, chips(chip(text)))[0].filled, true, text); }
 });
+// A visible field that has a place in the page's text, as well as in the form.
+const placed = (values = {}) => {
+  const p = globalThis, el = new p.HTMLInputElement({type: "text", autocomplete: "username", stored: "admin", readOnly: true, ...values});
+  return Object.assign(el, {nodeType: 1, tagName: "INPUT", childNodes: [], style: {display: "inline-block"}});
+};
+const link = text => box("a", {style: {display: "inline"}, attrs: {href: "/change"}}, text), label = (...children) => box("label", {style: {display: "inline"}}, ...children);
+// Runs an automatic fill for "admin". `make` returns the text elements, once the page exists.
+function forAdmin(make, {beside = false} = {}) {
+  const p = stepTwo(...(beside ? [hidden({name: "username", stored: "admin"})] : [])), shown = make(p); p.others.push(...[shown].flat());
+  const outcome = pageFields("login", location.href, {...credential, username: "admin"}, {submissionToken: "public-token", ...automatic});
+  return {p, outcome};
+}
+async function fillsOnce(name, make, options) {
+  const {p, outcome} = forAdmin(make, options); assert.deepEqual(outcome, {filled: true, loginStage: "password", canSubmit: true}, name); assert.equal(p.password.stored, credential.password, name);
+  assert.deepEqual(await submit(), {submitted: true}, name); assert.ok(submit().error, name); assert.equal(p.form.submits, 1, name);
+}
+function refusesAll(name, make, options) {
+  const {p, outcome} = forAdmin(make, options); assert.ok(outcome.error, name); assert.equal(p.password.stored, "", name); assert.deepEqual(p.password.events, [], name);
+  assert.ok(submit().error, name); assert.equal(p.form.submits, 0, name);
+}
+test("a stated account is read in every ordinary layout", async () => {
+  const layouts = {
+    heading: name => chip(`Signed in as ${name}`), "name below": name => box("div", {}, chip("Signed in as"), chip(name)), "line break": name => box("div", {}, "Signed in as", box("br"), name),
+    "beside a logo": name => flex(12, box("span", {}, "Example"), box("span", {}, `Signed in as ${name}`)), "at the far side": name => flex(80, box("span", {}, "Signed in as"), box("span", {}, name)),
+    "in brackets": name => chip(`(Signed in as ${name})`), "after a symbol": name => chip(`\u2713 Signed in as ${name}`), "with a link": name => box("div", {}, "Signed in as ", inline(name), " ", link("Modify")),
+    "name in a link": name => box("div", {}, "Signed in as ", link(name)), "label and value": name => box("div", {}, chip("Username:"), chip(name)),
+    "password prompt": name => chip(`Enter your password for ${name}`), "prompt for an account": name => chip(`Please enter the password for account ${name}.`), "marked prompt": name => box("h2", {}, "Enter your password for ", inline(name)),
+    "marked prompt with an end": name => box("h2", {}, "Enter your password for ", inline(name), " to continue"), "name below the prompt": name => box("div", {}, chip("Enter your password for"), chip(name)),
+  };
+  for (const [name, layout] of Object.entries(layouts)) {
+    if (name !== "marked prompt with an end") await fillsOnce(name, () => layout("admin"));
+    await fillsOnce(`${name} beside a matching input`, () => layout("admin"), {beside: true});
+    for (const other of ["guest", "administrator", "evil-admin", "admin2", "admin.other"]) { refusesAll(`${name}: ${other}`, () => layout(other)); refusesAll(`${name}: ${other} beside a matching input`, () => layout(other), {beside: true}); }
+  }
+});
+test("a marked name confirms the account only in a sentence about signing in", async () => {
+  const yes = [[inline("admin"), "'s password"], ["Hi ", inline("admin"), ", enter your password"], ["Continue as ", inline("admin")], ["Password for the ", inline("admin"), " account"]];
+  for (const parts of yes) await fillsOnce(JSON.stringify(parts.length), () => box("p", {}, ...parts));
+  const no = [["The ", inline("admin"), " panel"], ["You must be signed in as ", inline("admin"), " to change this"], ["Ask ", inline("admin"), " for a new password"], ["Only ", inline("admin"), " can sign in"],
+    ["Enter the password of ", inline("administrator")], ["Password: evil-", inline("admin")], ["Password: ", inline("admin"), ".other"], ["Password: ", inline("admin"), "istrator"]];
+  for (const parts of no) refusesAll(JSON.stringify(parts.map(part => part.innerText ?? part)), () => box("p", {}, ...parts));
+  // Neither the prompt for a website nor other prose contradicts a matching field.
+  for (const text of ["Enter your password for this website", "Enter your password for security reasons", "Enter your password for Example", "Enter your password for your account", "Enter your password", "Account: Sign out", "Stay signed in as long as you like"])
+    await fillsOnce(text, () => chip(text), {beside: true});
+});
+test("the value of a labelled field is the name, and an action beside it is not", async () => {
+  const row = (value, action, extra = {}) => p => { const el = placed({form: p.form, stored: value, ...extra}); p.inputs.unshift(el); return box("div", {}, label("Username: ", el), " ", ...action); };
+  for (const [name, action] of Object.entries({Edit: [link("Edit")], Modify: [link("Modify")], "any words": [link("Not the right one?")], button: [box("button", {style: {display: "inline-block"}}, "Edit")], text: ["Edit"], none: []})) {
+    await fillsOnce(name, row("admin", action)); await fillsOnce(`${name}, editable`, row("ADMIN", action, {readOnly: false}));
+    refusesAll(`${name}, other`, row("guest", action)); refusesAll(`${name}, other beside a matching input`, row("guest", action), {beside: true});
+  }
+  // An action without a field, a field below its label, and an empty field that is no username.
+  await fillsOnce("action only", () => box("div", {}, "Username: ", link("Edit")), {beside: true});
+  await fillsOnce("below", p => { const el = placed({form: p.form}); p.inputs.unshift(el); return box("div", {}, chip("Username:"), el, " ", link("Edit")); });
+  await fillsOnce("empty", p => box("div", {}, "Account: ", placed({form: p.form, stored: "", autocomplete: "off", name: "q"}), " ", link("Search")), {beside: true});
+  // A field that only the words before it name as the account.
+  refusesAll("unnamed field", p => box("div", {}, "Signed in as ", placed({form: p.form, stored: "guest", autocomplete: "off"})), {beside: true});
+  refusesAll("separate statement", p => [row("admin", [link("Edit")])(p), chip("Signed in as guest")]);
+});
+test("an account card may show a person's name above the address", () => {
+  const card = (name, address) => box("div", {}, chip("Signed in as"), chip(name), chip(address));
+  check(true, "card", chips(card("Ada Lovelace", user))); check(true, "one line", chips(chip("Signed in as Ada Lovelace"), chip(user)));
+  check(false, "another address", chips(card("Ada Lovelace", "other@example.com"))); check(false, "no address", hidden({name: "identifier"}), chips(card("guest", "Not you?")));
+});
 test("an email account is contradicted by another stated name", () => {
   check(false, "guest", hidden({name: "identifier"}), chips(chip("Signed in as guest"))); check(true, "greeting", hidden({name: "identifier"}), chips(chip("Welcome, Ada")));
 });

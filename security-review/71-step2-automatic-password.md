@@ -53,13 +53,21 @@ expected account and none of another:
   text, still joins an address.
 - Text for screen readers only (a clipped box of at most one pixel) is not displayed text. A
   `mailto:` link names a contact, not the account.
-- A statement starts a sentence: "Signed in as", "You are logged in as", "Username:" and the like,
-  in English, Dutch and German. The stated name must be the username. **Any other name is a
-  conflict**, also a person's name, unless the username follows it in brackets. "Signed in as an
-  administrator" names a role and says nothing.
+- The value of a visible field is part of its line. In "Username: [admin] Edit" the name is the
+  field's value. What follows a field, a link, a button or another box is not part of the name.
+- A statement starts a sentence, a line or a box: "Signed in as", "You are logged in as",
+  "Username:" and "Enter your password for", in English, Dutch and German. When the line ends
+  there, the name is on the line below. The stated name must be the username. **Any other name is a
+  conflict**, also a person's name, unless the username follows it in brackets or, for an address,
+  stands right below it.
+- "Signed in as an administrator", "Username: Edit", "Enter your password for security reasons" and
+  a prompt that names the website's host state no account. "You must be signed in as admin" is
+  not a statement.
 - A username that is not an address can be an ordinary word. Without a statement it counts only
-  when it stands alone on its line, maybe after a greeting or beside its initial. A greeting with
-  another name, and other prose, say nothing.
+  when it stands alone on its line, maybe after a greeting or beside its initial, or when it is the
+  whole text of an inline element in a sentence about signing in ("**admin**'s password"). It does not
+  count in advice or conditions ("Ask **admin** for a new password"). A greeting with another name,
+  and other prose, say nothing.
 
 An editable username field in the password form keeps its text exactly, also in another letter
 case. Only the password is written.
@@ -89,6 +97,9 @@ and `inline.js` opens the picker without a second request.
   picker. So does a hidden field with an account name and another value.
 - Any form with one username field looks like a step 1 (note 70). Its username can then continue on
   a password page of the same origin that shows the same account.
+- A prompt that names the website by a name that is not in its host opens the picker, because the
+  name could be an account. Statements in other languages are not read; an address, a field and a
+  name that stands alone still are.
 - Text that a style sheet generates (`::before`, `::after`) is not read.
 - Closed shadow roots and frames of another origin are not read.
 - SSO on another origin is not followed.

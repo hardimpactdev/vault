@@ -14,6 +14,11 @@ export function textPage(body, query) {
   const row = () => { if (cursor.x) Object.assign(cursor, {x: 0, y: cursor.y + 20}); cursor.start = true; };
   function place(el) {
     const display = el.style.display ?? "block", block = display === "block" || display === "flex";
+    if (["INPUT", "SELECT"].includes(el.tagName)) {
+      const {x: left, y: top} = cursor;
+      el.getBoundingClientRect = () => ({left, right: left + 100, top, bottom: top + 18, width: 100, height: 18});
+      cursor.x += 100; cursor.start = false; return;
+    }
     if (el.tagName === "BR") { cursor.x ||= 1; row(); return; }
     if (block) row();
     el.childNodes.forEach((node, i) => {

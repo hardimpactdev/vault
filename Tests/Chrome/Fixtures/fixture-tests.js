@@ -129,7 +129,21 @@ async function runDetectionFixtures(fixtures, inlineSource) {
     assert(admin(html) && admin(html, "admin"), html);
   for (const html of ["<h2>Signed in as guest</h2>", "<h2>Signed in as administrator</h2>", "<h2>Signed in as <span style='display:inline-block'>evil-</span><span style='display:inline-block'>admin</span></h2>", "<div style='display:flex;gap:4px'><span>Signed in as</span><span>guest</span></div>"])
     assert(!admin(html) && !admin(html, "admin") && !document.getElementById("secret").value, html);
-  for (const html of ["<p>The admin panel</p>", "<p>You must be signed in as admin to change this.</p>"]) assert(!admin(html) && admin(html, "admin"), html);
+  // The name in a prompt, below its words, beside other items, and as the value of a field.
+  const layouts = {
+    prompt: name => `<h2>Enter your password for <strong>${name}</strong></h2>`, "plain prompt": name => `<h2>Enter your password for ${name}</h2>`,
+    below: name => `<div><div>Signed in as</div><div>${name}</div></div>`, "line break": name => `<p>Signed in as<br>${name}</p>`, list: name => `<dl><dt>Username:</dt><dd>${name}</dd></dl>`,
+    header: name => `<div style="display:flex;gap:12px"><b>Example</b><span>Signed in as ${name}</span></div>`, "far side": name => `<div style="display:flex;justify-content:space-between"><span>Signed in as</span><span>${name}</span></div>`,
+    field: name => `<div><label>Username: <input autocomplete="username" readonly value="${name}"></label> <a href="/change">Edit</a></div>`,
+    "field and button": name => `<div style="display:flex;gap:8px"><label>Username: <input autocomplete="username" readonly value="${name}"></label><button type="button">Modify</button></div>`,
+    "field below": name => `<div><label for="shown-user">Username:</label><br><input id="shown-user" autocomplete="username" readonly value="${name}"> <a href="/change">Edit</a></div>`,
+  };
+  for (const [name, layout] of Object.entries(layouts)) {
+    assert(admin(layout("admin")) && admin(layout("admin"), "admin"), `${name}: admin`);
+    for (const other of ["guest", "administrator", "evil-admin"]) assert(!admin(layout(other)) && !admin(layout(other), "admin") && !document.getElementById("secret").value, `${name}: ${other}`);
+  }
+  assert(!admin(`${layouts.field("admin")}<p>Signed in as guest</p>`), "A field and another statement");
+  for (const html of ["<p>The <b>admin</b> panel</p>", "<p>You must be signed in as <b>admin</b> to change this.</p>", "<p>The admin panel</p>", "<p>You must be signed in as admin to change this.</p>"]) assert(!admin(html) && admin(html, "admin"), html);
   // The page keeps the letter case the user typed.
   mount("cloudflare-password"); const typedEmail = document.querySelector("input[type=email]"); typedEmail.readOnly = false; typedEmail.value = "PUBLIC@example.com";
   assert(fill("login", {automaticPassword: true}).filled && typedEmail.value === "PUBLIC@example.com" && document.getElementById("password").value === credential.password, "Editable username in another letter case");
