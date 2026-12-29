@@ -370,6 +370,29 @@ test("a role name is an account where the page states one", async () => {
   // Only "Signed in as" can add the username in brackets.
   for (const text of ["Username: guest (admin)", "Enter your password for guest (admin)"]) assert.ok(as("admin", text, "admin")[0].error, text);
 });
+test("a linked display name keeps the username in brackets behind it", async () => {
+  const profile = text => box("a", {style: {display: "inline"}, attrs: {href: "/profile"}}, text), button = text => box("button", {style: {display: "inline-block"}}, text);
+  const headers = {
+    "linked name": name => block("p", "Signed in as ", profile("Operations Team"), ` (${name})`), "linked name and an action": name => block("p", "Signed in as ", profile("Operations Team"), ` (${name}) `, link("Switch")),
+    "marked username": name => block("p", "Signed in as ", profile("Operations Team"), " (", inline(name), ")"), "linked username": name => block("p", "Signed in as ", profile("Operations Team"), " (", profile(name), ")"),
+    "styled brackets": name => block("p", "Signed in as ", profile("Operations Team"), " ", inlineBlock(`(${name})`)), "name in a button": name => block("p", "Signed in as ", button("Operations Team"), ` (${name})`),
+    "name below": name => block("div", chip("Signed in as"), block("p", profile("Operations Team"), ` (${name})`)), "plain text": name => chip(`Signed in as Operations Team (${name})`),
+  };
+  for (const [name, header] of Object.entries(headers)) {
+    await fillsOnce(name, () => header("admin")); await fillsOnce(`${name} beside a matching input`, () => header("admin"), {beside: true});
+    for (const other of ["guest", "administrator", "evil-admin"]) { refusesAll(`${name}: ${other}`, () => header(other)); refusesAll(`${name}: ${other} beside a matching input`, () => header(other), {beside: true}); }
+    // A label states the username itself, on another line or behind the header.
+    refusesAll(`${name} and a label`, () => [header("admin"), chip("Username: guest")], {beside: true});
+  }
+  for (const [name, parts] of Object.entries({"plain label": [" Username: guest"], "label behind a link": [" ", link("Switch"), " Username: guest"], "label in a box": [" ", inlineBlock("Username: guest")]}))
+    refusesAll(name, () => block("p", "Signed in as ", profile("Operations Team"), " (admin)", ...parts), {beside: true});
+  refusesAll("label behind the linked name", () => block("p", "Signed in as ", profile("Operations Team"), " Username: guest"), {beside: true});
+  await fillsOnce("matching label", () => block("p", "Signed in as ", profile("Operations Team"), " (admin) Username: admin"));
+  await fillsOnce("prose around a link", () => block("p", "Go to your ", link("account"), ": change the settings there"), {beside: true});
+  // Brackets that follow something else do not belong to the name.
+  for (const action of [link("Switch"), button("Switch"), link("Need help?")]) refusesAll("brackets behind an action", () => block("p", "Signed in as ", profile("guest"), " ", action, " (admin)"), {beside: true});
+  refusesAll("a linked label", () => block("p", "Username: ", profile("guest"), " (admin)"), {beside: true});
+});
 test("a label keeps its field when a hint stands between them", async () => {
   for (const [value, works] of [["admin", true], ["guest", false]]) for (const below of [false, true]) {
     const make = p => { const el = placed({form: p.form, stored: value}); p.inputs.unshift(el); return below ? block("div", chip("Username: (required)"), block("div", el)) : block("div", label("Username: ", span("required"), " ", el), " ", link("Edit")); };

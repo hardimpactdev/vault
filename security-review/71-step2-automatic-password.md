@@ -67,8 +67,8 @@ expected account and none of another:
 
   So "Signed in as security" and "Username: help" name accounts. "You must be signed in as admin"
   is not a statement.
-- After "Signed in as" only, a person's name is no conflict when the username follows it in
-  brackets, or when the expected address stands right below it **in the same group**: the same
+- After "Signed in as" only, a person's name is no conflict when the username follows it directly
+  in brackets, also when the name is a link ("Signed in as [Operations Team] (admin)"), or when the expected address stands right below it **in the same group**: the same
   parent element, never across a header, main, form or another section of the page. A label or a
   prompt states the username itself, so nothing excuses another one there.
 - A username that is not an address can be an ordinary word. Without a statement it counts only

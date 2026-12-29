@@ -146,6 +146,9 @@ async function runDetectionFixtures(fixtures, inlineSource) {
   for (const role of ["security", "help"]) for (const words of ["Signed in as", "Username:"]) assert(!admin(`<h2>${words} ${role}</h2>`) && !admin(`<h2>${words} ${role}</h2>`, "admin"), `${words} ${role}`);
   for (const html of ["<h2>Enter your password for <strong>admin</strong><span>2</span></h2>", "<h2>Enter your password for <span>evil-</span><strong>admin</strong></h2>", "<p>Continue as <strong>admin</strong><span>2</span></p>"]) assert(!admin(html), html);
   for (const html of ["<p><b>admin</b>'s password</p>", "<p>Continue as <b>admin</b></p>", "<p>Password for the <b>admin</b> account</p>"]) assert(admin(html) && admin(html, "admin"), html);
+  const linked = (name, rest = "") => `<p>Signed in as <a href="/profile">Operations Team</a> (${name})${rest}</p>`;
+  assert(admin(linked("admin")) && admin(linked("admin"), "admin"), "Linked name and username in brackets"); assert(admin(`<div style="width:120px">${linked("admin")}</div>`), "Wrapped linked name");
+  for (const html of [linked("guest"), linked("administrator"), linked("admin", " Username: guest"), linked("admin") + "<p>Username: guest</p>", `<p>Signed in as <a href="/profile">guest</a> <a href="/switch">Switch</a> (admin)</p>`]) assert(!admin(html) && !admin(html, "admin"), html);
   const email = "public@example.com";
   for (const html of [`<header>Username: guest</header><main><div>${email}</div></main>`, `<header>Signed in as guest</header><main><div>${email}</div></main>`, `<div><div>Username: guest</div><div>${email}</div></div>`]) assert(!heading(html) && !heading(html, email), html);
   for (const html of [`<div>Signed in as Ada Lovelace</div><div>${email}</div>`, `<div>Signed in as</div><div>Ada Lovelace</div><div>${email}</div>`, `<p>Signed in as <b>Ada Lovelace</b><br>${email}</p>`]) assert(heading(html) && heading(html, email), html);

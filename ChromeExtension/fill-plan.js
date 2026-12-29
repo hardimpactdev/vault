@@ -155,13 +155,14 @@ globalThis.__vaultFillPlan = (() => {
 
   // A sentence starts a line or a box, or follows a sentence, also behind a symbol. Not a link:
   // "You must be [signed in as admin]" states nothing.
-  const opening = "(?:^|[.!?,;:|\u00b7\u2022]\\s+|[(\u2002\u2009]\\s*|\\s[-\u2013\u2014]\\s+)(?:[^\\p{L}\\p{N}\\s\ufffc]+\\s*)?";
-  const sentence = (...forms) => new RegExp(`${opening}(?:${forms.join("|")})(?=(.*)$)`, "gu");
+  const opening = "(?:^|[.!?,;:)|\u00b7\u2022]\\s+|[(\u2002\u2009]\\s*|\\s[-\u2013\u2014]\\s+)(?:[^\\p{L}\\p{N}\\s\ufffc]+\\s*)?";
+  const statement = (start, forms) => new RegExp(`${start}(?:${forms.join("|")})(?=(.*)$)`, "gu");
+  const sentence = (...forms) => statement(opening, forms);
   // "Signed in as admin", "You are logged in as admin. Not you?".
   const signedIn = sentence("(?:you(?: are|['\u2019]re) )?(?:(?:currently|already|now) )?(?:signed|logged|signing|logging)[ -]in as\\s?:?(?=\\s|$)",
     "(?:(?:je|u) bent |du bist |sie sind )?(?:ingelogd|aangemeld|eingeloggt|angemeldet) als\\s?:?(?=\\s|$)");
-  // "Username: admin".
-  const label = sentence("(?:user ?name|user|account|gebruikersnaam|gebruiker|benutzername|benutzer|konto)\\s?:");
+  // "Username: admin". Its colon makes it a statement behind a link too, but not in "your [account]:".
+  const label = statement(`(?:${opening}|(?<!(?:^|\\s)(?:an?|the|your|my|this|to|for|of|in|with|and|or))\u2003)`, ["(?:user ?name|user|account|gebruikersnaam|gebruiker|benutzername|benutzer|konto)\\s?:"]);
   // "Enter your password for admin", "... for the admin account".
   const prompt = sentence("(?:please )?(?:(?:enter|type|provide|confirm|verify|re-?enter) )?(?:(?:your|the) )?(?:current )?password for(?: (?:the )?(?:account|user(?: ?name)?):?(?=\\s))?(?=\\s|$)",
     "(?:(?:voer|vul) )?(?:(?:je|uw|het) )?wachtwoord (?:in )?voor(?=\\s|$)", "(?:(?:geben sie|gib) )?(?:(?:ihr|dein|das) )?passwort f\u00fcr(?=\\s|$)");
@@ -224,7 +225,9 @@ globalThis.__vaultFillPlan = (() => {
       const name = slot?.[1] ?? firstWords(stated);
       if ((!slot && names(stated)) || names(name)) return [true];
       // "Signed in as Ada Lovelace (admin)". A label or a prompt states the username itself.
-      const inBrackets = kind === "signedIn" ? stated.match(/^[^()]*\(([^()]+)\)/u)?.[1] : null;
+      // The brackets follow the name directly, also when the name is a link or a box.
+      const brackets = kind === "signedIn" ? text.slice(text.indexOf(stated)).match(/^[^()\ufffc\u2002\u2003]*\s*\(([^()]+)\)/u) : null;
+      const inBrackets = brackets?.[1];
       if (inBrackets && is(inBrackets.trim())) return [true];
       return !name || noName[kind].test(slot ? name : stated) || (kind === "prompt" && namesSite(name)) ? [] : [false];
     }
