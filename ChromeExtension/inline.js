@@ -246,7 +246,8 @@
       if (host.style[key] !== `${value}px`) host.style.setProperty(key, `${value}px`, "important");
     }
   }
-  async function show(el, feedback, saveToken) {
+  // `attempted`: the automatic fill for this field was just refused; do not ask again.
+  async function show(el, feedback, saveToken, attempted = false) {
     // The step-2 list this may open follows the username. A submission whose handlers are
     // still running is judged first.
     checkStep();
@@ -254,7 +255,7 @@
     const mode = saveToken ? "save" : kind(el);
     if (disposed || document.visibilityState !== "visible" || !mode || (anchor === el && !replacing && !feedback && !saveToken)) return;
     if (mode === "card" && cardGesture !== el) return;
-    if (!feedback && mode !== "save" && !el.value && (mode === "code" || (mode === "login" && classify(el) === "password"))) {
+    if (!attempted && !feedback && mode !== "save" && !el.value && (mode === "code" || (mode === "login" && classify(el) === "password"))) {
       const result = await automaticFill(mode);
       if (disposed || result?.filled || el.value) { if (replacing && anchor === el) close(); return; }
     }
@@ -579,7 +580,7 @@
       const mode = fields.codeTargets.includes(field) ? "code" : "login";
       const result = await automaticFill(mode);
       if (result && "filled" in result) attemptedFields.add(field);
-      if (!disposed && result?.filled === false && field.isConnected && !field.value) show(field);
+      if (!disposed && result?.filled === false && field.isConnected && !field.value) show(field, undefined, undefined, true);
     }
     const focused = focusedInput();
     if (!disposed && focused && !focused.value && kind(focused)) show(focused);

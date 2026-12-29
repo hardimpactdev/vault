@@ -41,6 +41,9 @@ globalThis.__vaultFillExecutor = (() => {
     let {passwords, visible} = selection.detection;
     const auto = globalThis.__vaultAutoSubmit;
     const sensitive = el => mode === "code" || passwords.includes(el);
+    // The page has had the password, whatever happens next: an automatic fill is used up.
+    let delivered = false;
+    const failed = error => ({error, ...(delivered ? {delivered} : {})});
     if (!protect(assignments.filter(([el]) => sensitive(el)), {splitCode})) return {error: "Vault cannot protect this form."};
     const originalTargets = targets.map(el => ({el, form: el.form}));
     const observation = token && auto.observe(targets, token);
@@ -52,21 +55,23 @@ globalThis.__vaultFillExecutor = (() => {
           selection.detection = globalThis.__vaultDetectFields();
           ({passwords, visible} = selection.detection);
           const {allInputs, codeFields, classify} = selection.detection;
-          if (passwords.length !== 1 || codeFields.length) return {error: "The password form changed. Choose a login."};
+          if (passwords.length !== 1 || codeFields.length) return failed("The password form changed. Choose a login.");
           if (passwords[0] !== el) {
             const account = allInputs.filter(input => classify(input, true) === "username");
-            if (!account.length || account.some(input => input.value !== credential.username)) return {error: "The account changed. Choose a login."};
+            if (!account.length || account.some(input => input.value !== credential.username)) return failed("The account changed. Choose a login.");
             targets[targets.indexOf(el)] = passwords[0];
             el = passwords[0]; assignments[i] = [el, value];
           }
         }
-        if (globalThis.__vaultFillPlan.keepsText(el, value, selection)) return {error: "The field already contains text. Clear it to choose another login."};
+        if (globalThis.__vaultFillPlan.keepsText(el, value, selection)) return failed("The field already contains text. Clear it to choose another login.");
         // Revalidate after each event: framework handlers can replace fields/forms.
         if (!el.isConnected || !visible(el) || !globalThis.__vaultDetectFields().allInputs.includes(el) || location.href !== expectedURL ||
             !allowedAction(el)) {
-          return {error: "The form changed while filling. Check the fields before continuing."};
+          return failed("The form changed while filling. Check the fields before continuing.");
         }
-        if (!write(el, value, {sensitive: sensitive(el), unchanged: el.value === value, splitCode})) return {error: "Vault cannot protect this form."};
+        const password = mode === "login" && passwords.includes(el);
+        if (!write(el, value, {sensitive: sensitive(el), unchanged: el.value === value, splitCode})) return failed("Vault cannot protect this form.");
+        delivered ||= password;
         globalThis.__vaultInline?.filledByVault?.(el);
       }
       const stage = mode === "code" ? {} : {loginStage: passwords.length ? "password" : "username"};
@@ -78,7 +83,7 @@ globalThis.__vaultFillExecutor = (() => {
         return {filled: true, ...stage, transitioned: true, canSubmit: false};
       }
       if (assignments.some(([el, value]) => el.value !== value || !el.isConnected || !visible(el, true) || !allowedAction(el)) || location.href !== expectedURL) {
-        return {error: "The form changed while filling. Check the fields before continuing."};
+        return failed("The form changed while filling. Check the fields before continuing.");
       }
       if (!observation) return {filled: true};
       const originalOwners = originalTargets.every(({el, form}, i) => el === targets[i] && el.form === form);

@@ -708,7 +708,7 @@ final class SafariBrokerTests: XCTestCase {
         let typed = await broker.handle(passwordList())
         XCTAssertEqual(typed.suggestions?.map(\.username), ["public1"])
         let continued = await broker.handle(request("continue"))
-        XCTAssertEqual(continued.status, "none", "The earlier pick's password does not follow")
+        XCTAssertEqual(continued.credential?.username, "public1", "The earlier pick's password does not follow")
         // A finished login is no step 1.
         try await pick(stage: "password")
         let after = await broker.handle(passwordList())
@@ -824,6 +824,91 @@ final class SafariBrokerTests: XCTestCase {
         let back = await broker.handle(passwordList()); XCTAssertEqual(back.suggestions?.count, 2); XCTAssertEqual(back.narrowed, false)
         var kept = passwordList(); kept.tab = 8
         let list = await broker.handle(kept); XCTAssertEqual(list.suggestions?.map(\.username), ["public2"])
+    }
+    // MARK: The automatic password step (security-review/71)
+
+    /// A broker whose tab finished step 1 as "public2": typed and submitted, or picked in Vault.
+    @MainActor private func afterStepOne(_ vault: VaultSession, typed: Bool, now: Date = .now) async throws -> SafariCredentialBroker {
+        let broker = SafariCredentialBroker(vault: vault)
+        if typed { _ = await broker.handle(remember(" PUBLIC2 ", submitted: now), now: now); return broker }
+        var r = request()
+        let selected = try await select(broker, r, now: now)
+        r.action = "commit"; r.token = selected.token; r.stage = "username"
+        let committed = await broker.handle(r, now: now); XCTAssertEqual(committed.status, "committed")
+        return broker
+    }
+    @MainActor func testAUniqueStepTwoPasswordContinuesOnceAndLeadsToTheCode() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        for typed in [true, false] {
+            let broker = try await afterStepOne(vault, typed: typed)
+            var r = request("continue"); r.url = "https://id.laravel.com/password"
+            var code = r; code.mode = "code"
+            let early = await broker.handle(code); XCTAssertEqual(early.status, "none", "A code never follows step 1")
+            let password = await broker.handle(r)
+            XCTAssertEqual(password.status, "ok"); XCTAssertEqual(password.itemID, vault.items[1].id)
+            XCTAssertEqual(password.credential?.username, "public2"); XCTAssertEqual(password.credential?.password, "public-password-2")
+            r.action = "commit"; r.token = password.token; r.stage = "password"
+            let committed = await broker.handle(r); XCTAssertEqual(committed.status, "committed")
+            // The wrong password: nothing is left to send again.
+            let again = await broker.handle(request("continue")); XCTAssertEqual(again.status, "none"); XCTAssertNil(again.credential)
+            let list = await broker.handle(passwordList()); XCTAssertEqual(list.narrowed, false)
+            let next = await broker.handle(code); XCTAssertEqual(next.itemID, vault.items[1].id); XCTAssertNotNil(next.credential?.code)
+        }
+    }
+    @MainActor func testStepTwoNeedsTheOnlyExactHostLoginWithTheUsername() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        let items = vault.items
+        func other(_ username: String?, password: String? = "public", host: String = "id.laravel.com", reprompt: Bool = false) -> VaultItem {
+            VaultItem(id: loginID(99), name: "Other", username: username, password: password, notes: nil,
+                uris: [LoginUriView(uri: "https://" + host, match: nil, uriChecksum: nil)], requiresMasterPassword: reprompt, isLogin: true)
+        }
+        var deleted = other("public2"); deleted.deletedAt = .now
+        var hidden = other("public2"); hidden.canViewSecrets = false
+        let cases: [(String, VaultItem, Bool)] = [
+            ("a duplicate", other("public2"), false), ("without a password", other("public2", password: nil), false), ("with an empty password", other("public2", password: ""), false),
+            ("in another letter case", other(" Public2 "), false), ("another username", other("public22"), true), ("a related host", other("public2", host: "laravel.com"), true),
+            ("with a master password prompt", other("public2", reprompt: true), true), ("deleted", deleted, true), ("not viewable", hidden, true),
+        ]
+        for typed in [true, false] {
+            for (name, extra, fills) in cases {
+                vault.items = items
+                let broker = try await afterStepOne(vault, typed: typed)
+                for order in [items + [extra], [extra] + items] {
+                    vault.items = order
+                    let reply = await broker.handle(request("continue"))
+                    XCTAssertEqual(reply.status, fills ? "ok" : "none", "\(name), typed: \(typed)"); XCTAssertEqual(reply.credential == nil, !fills, name)
+                    // The picker still offers what matches.
+                    if !fills { let list = await broker.handle(passwordList()); XCTAssertEqual(list.status, "suggestions"); XCTAssertEqual(list.narrowed, true) }
+                }
+            }
+            vault.items = items
+        }
+        // Only a related host, no login, or no password.
+        for lone in [[other("public2", host: "laravel.com")], [], [other("public2", password: nil)], [other("public2", password: "")]] {
+            vault.items = lone
+            let broker = SafariCredentialBroker(vault: vault); _ = await broker.handle(remember("public2"))
+            let reply = await broker.handle(request("continue")); XCTAssertEqual(reply.status, "none"); XCTAssertNil(reply.credential)
+        }
+    }
+    @MainActor func testStepTwoIsBoundToTabProfileOriginTimeAndLock() async throws {
+        let vault = try await fixture(); defer { vault.lock() }
+        let now = Date()
+        let changes: [(String, Bool, (inout SafariFillRequest) -> Double)] = [
+            ("in time", true, { _ in 299 }), ("expired", false, { _ in 300 }), ("tab", false, { $0.tab += 1; return 1 }), ("profile", false, { $0.profile = "other"; return 1 }),
+            ("port", false, { $0.url = "https://id.laravel.com:8443/password"; return 1 }), ("host", false, { $0.url = "https://forge.laravel.com/password"; return 1 }),
+            ("another mode", false, { $0.mode = "new-password"; return 1 }),
+        ]
+        for typed in [true, false] {
+            for (name, fills, change) in changes {
+                let broker = try await afterStepOne(vault, typed: typed, now: now)
+                var r = request("continue"); let seconds = change(&r)
+                let reply = await broker.handle(r, now: now.addingTimeInterval(seconds))
+                XCTAssertEqual(reply.status, fills ? "ok" : "none", "\(name), typed: \(typed)"); XCTAssertEqual(reply.credential == nil, !fills, name)
+            }
+        }
+        let broker = try await afterStepOne(vault, typed: true)
+        vault.lock()
+        let locked = await broker.handle(request("continue")); XCTAssertEqual(locked.status, "locked"); XCTAssertNil(locked.credential); XCTAssertFalse(vault.isUnlocked)
     }
     func testStepOneFieldsAreBoundedAndOnlyForTheirActions() {
         var timed = remember("public"); timed.time = nil; XCTAssertFalse(timed.isValid, "A submission has a time")

@@ -303,9 +303,16 @@ import UniformTypeIdentifiers
                   offer.matches(r, now: now), let id = r.itemID, offer.ids.contains(id), vault.stillReviewed(id, in: offer.revisions) else { return reply("error", "Focus the field again.") }
             selected = items.first { $0.id == id }
         } else if r.action == "continue" {
-            guard let hint = recent[r.scope], hint.origin == r.origin, hint.revision == vault.itemRevisions[hint.itemID],
-                  (r.mode == "code" ? !hint.nextPassword : hint.nextPassword) else { return reply("none") }
-            selected = items.first { $0.id == hint.itemID }
+            let hint = recent[r.scope].flatMap { $0.origin == r.origin && $0.revision == vault.itemRevisions[$0.itemID] ? $0 : nil }
+            if r.mode == "code" {
+                guard let hint, !hint.nextPassword else { return reply("none") }
+                selected = items.first { $0.id == hint.itemID }
+            } else if r.mode == "login" {
+                // A typed username and a pick replace each other, so only one is present.
+                let typed = step1Users[r.scope]?.username
+                selected = InlineLoginSearch.automaticPassword(in: vault.items, service: r.url,
+                    itemID: hint?.nextPassword == true ? hint?.itemID : nil, username: typed)
+            } else { return reply("none") }
         } else { return reply("error") }
         guard let item = selected else { return reply("none") }
         var credential = SafariFillResponse.Credential(mode: r.mode)

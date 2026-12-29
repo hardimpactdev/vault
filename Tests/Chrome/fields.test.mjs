@@ -667,3 +667,13 @@ test("an obsolete pick writes nothing, not even into an emptied field", () => {
     }
   } finally { delete globalThis.__vaultInline; }
 });
+
+test("an automatic password works from inputs alone, without a document body", () => {
+  const password = {type: "password", autocomplete: "current-password", stored: ""};
+  for (const [account, filled] of [[{type: "hidden", name: "identifier", stored: "PUBLIC@example.com"}, true], [{type: "email", name: "identifier", hidden: true, stored: login.username}, true],
+    [{type: "text", name: "identifier", readOnly: true, stored: login.username}, true], [{type: "hidden", name: "identifier", stored: "other@example.com"}, false], [{type: "hidden", name: "csrf", stored: login.username}, false]]) {
+    const {inputs} = page([account, password]); assert.equal(document.body, undefined);
+    assert.equal(pageFields("login", location.href, login, {automaticPassword: true}).filled === true, filled, JSON.stringify(account));
+    assert.equal(inputs[1].stored, filled ? login.password : ""); assert.equal(inputs[0].stored, account.stored);
+  }
+});

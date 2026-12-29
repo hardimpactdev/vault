@@ -434,7 +434,8 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
             }
         } else if let item = request.automaticItem(in: vault.items) { fill(item, userInitiated: !request.mode.hasPrefix("automatic-")) }
         else if request.mode == "automatic-code" { finish(message: "This login has no matching verification code. Choose a code with Vault.") }
-        else if request.mode == "automatic-login" { finish(message: "The selected login no longer matches this website. Choose a login to continue.") }
+        // No login, several, or one without a password. The browser opens its picker instead.
+        else if request.mode == "automatic-login" { finish(response: ChromeFillResponse(id: request.id, status: "none")) }
         else { showWindow() }
     }
 

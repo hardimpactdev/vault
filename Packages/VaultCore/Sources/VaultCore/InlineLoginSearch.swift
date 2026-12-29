@@ -28,6 +28,24 @@ public enum InlineLoginSearch {
         return logins.filter { trimmed($0.username).caseInsensitiveCompare(username) == .orderedSame }
     }
 
+    /// The one login whose password an automatic step 2 may fill (security-review/71), or nil.
+    /// The step-1 username comes from Vault's pick (`itemID`) or from the user (`username`).
+    /// Every usable login of this exact host counts, also one without a password: a second
+    /// login with the username leaves the choice to the user.
+    public static func automaticPassword(in items: [VaultItem], service: String, itemID: String?, username: String?) -> VaultItem? {
+        guard (itemID == nil) != (username == nil) else { return nil }
+        let logins = items.filter {
+            $0.isLogin && $0.deletedAt == nil && $0.canViewSecrets && !$0.requiresMasterPassword &&
+            DomainMatcher.matches($0, services: [service], exactHostOnly: true)
+        }
+        let username = username ?? logins.first { $0.id == itemID }?.username
+        guard let username, !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let matches = matching(logins, username: username)
+        guard matches.count == 1, let item = matches.first, itemID == nil || item.id == itemID,
+              !(item.password ?? "").isEmpty else { return nil }
+        return item
+    }
+
     /// The leading rows whose JSON fits the budget. Sizes are measured, because escaping
     /// can make a label several times longer than its text.
     public static func rows<Row: Encodable>(_ items: [VaultItem], _ row: (VaultItem) -> Row) throws -> [Row] {

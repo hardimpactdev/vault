@@ -1,0 +1,4 @@
+<!-- Synthetic password step with the account in a chip and a hidden identifier, and no username field. -->
+<style>.chip{display:inline-flex;border:1px solid;border-radius:16px;padding:4px 12px}.away{position:absolute;opacity:0;pointer-events:none}</style>
+<div><h1>Welcome</h1><div class="chip"><span>P</span><div id="chip">public@example.com</div></div></div>
+<form method="post" action="/session"><input class="away" type="email" name="identifier" id="hiddenEmail" tabindex="-1" aria-hidden="true" autocomplete="username" value="public@example.com"><label for="secret">Enter your password</label><input id="secret" type="password" autocomplete="current-password"><button>Next</button></form>

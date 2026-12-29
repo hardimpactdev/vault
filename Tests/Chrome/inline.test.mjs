@@ -477,7 +477,9 @@ test("a Vault pick and a typed submission on step 1 replace each other", async (
   reset(); await remember(); await pickStepOne();
   let p = await passwordPicker(); assert.deepEqual(scope(p), ["password", undefined, undefined, account.id], "the pick narrows"); p.value.disconnect();
   await remember(); nativePorts = [];
-  await message({action: "automatic-login"}); assert.equal(nativePorts.length, 0, "the earlier pick's password does not follow");
+  const passive = message({action: "automatic-login"}); await pause();
+  assert.deepEqual([nativePorts[0].messages[0].recentItemID, nativePorts[0].messages[0].usernameHint], [null, "person@example.com"], "the earlier pick's password does not follow");
+  nativePorts[0].onMessage.emit({id: nativePorts[0].messages[0].id, status: "none"}); assert.deepEqual(await passive, {filled: false});
   p = await passwordPicker(); assert.deepEqual(scope(p), ["password", "person@example.com", undefined, null]); p.value.disconnect();
   // An ordinary recent account marks its row and hides nothing.
   reset(); await seedRecentAccount(); p = await passwordPicker(); assert.deepEqual(scope(p), ["password", undefined, true, account.id]); p.value.disconnect(); reset();
@@ -530,4 +532,51 @@ test("a password picker that replaces an open username picker withdraws it, narr
   p.reply([account], {totalCount: 2, narrowed: true}); await pause(); assert.equal(p.last().narrowed, true);
   p.showAll(); await pause(); p.reply([account, second], {totalCount: 2, narrowed: false}); await pause();
   assert.deepEqual(p.last().suggestions.map(item => item.id), [account.id, second.id]); p.value.disconnect(); reset();
+});
+
+// The automatic password step (security-review/71). `reply` answers the passive native request.
+async function automaticPassword(reply, during = () => {}) {
+  const feedback = [], original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg, target) => { if (msg.action === "show-feedback") feedback.push(msg.message); return original(id, msg, target); };
+  try {
+    nativePorts = []; const result = message({action: "automatic-login"}); await pause();
+    const request = nativePorts[0]?.messages[0];
+    if (request) { await during(); if (reply === null) nativePorts[0].disconnect(); else nativePorts[0].onMessage.emit({id: request.id, itemID: account.id, ...reply}); }
+    return {request, reply: await result, feedback};
+  } finally { chrome.tabs.sendMessage = original; }
+}
+const released = (username = "person@example.com") => ({status: "ok", credential: {mode: "login", username, password: "fixture"}});
+test("a refused automatic password is quiet and leaves the narrowed picker", async () => {
+  for (const reply of [{status: "locked"}, {status: "none"}, {status: "cancelled", message: "The selected login no longer matches this website."}, null, released("other@example.com"), {...released(), credential: {mode: "login", password: "fixture"}}]) {
+    reset(); await remember(); const outcome = await automaticPassword(reply);
+    assert.deepEqual(outcome.reply, {filled: false}); assert.deepEqual(outcome.feedback, []); assert.equal(fillResults.length, 0);
+    assert.equal(outcome.request.allowUnlock, false); assert.equal(outcome.request.mode, "automatic-login");
+    const p = await passwordPicker(); assert.deepEqual(scope(p), ["password", "person@example.com", undefined, null]);
+    assert.equal(p.value.messages.some(m => m.status === "error"), false); p.value.disconnect();
+  }
+  reset(); await pickStepOne(); fillResults = [];
+  let outcome = await automaticPassword({...released(), itemID: second.id}); assert.deepEqual(outcome.reply, {filled: false}); assert.equal(fillResults.length, 0, "another item than the pick");
+  // The page shows another account, or none.
+  reset(); await remember(); fillOutcome = {error: "This page is for a different account. Choose a login."};
+  outcome = await automaticPassword(released()); assert.deepEqual(outcome.reply, {filled: false}); assert.deepEqual(outcome.feedback, []);
+  const p = await passwordPicker(); assert.equal(p.request.usernameHint, "person@example.com"); p.value.disconnect(); reset();
+});
+test("a first step that changes while Vault answers gets no password", async () => {
+  for (const change of [() => remember("second@example.com"), () => chrome.tabs.onUpdated.emit(7, {url: "https://id.example.com/"}, {url: "https://id.example.com/"})]) {
+    reset(); await remember(); const outcome = await automaticPassword(released(), change);
+    assert.deepEqual(outcome.reply, {filled: false}); assert.equal(fillResults.length, 0);
+  }
+  reset();
+});
+test("a password the page has received is never sent twice, whatever the page reports", async () => {
+  for (const typed of [true, false]) for (const failure of ["reported", "lost"]) {
+    reset(); if (typed) await remember(); else await pickStepOne();
+    const original = chrome.scripting.executeScript;
+    fillOutcome = {error: "The form changed while filling. Check the fields before continuing.", delivered: true};
+    if (failure === "lost") chrome.scripting.executeScript = async options => { if (options.args?.[0] === "login") throw new Error("The frame was removed."); return original(options); };
+    const outcome = await automaticPassword(released()).finally(() => { chrome.scripting.executeScript = original; });
+    assert.deepEqual(outcome.reply, {filled: false}); assert.equal(outcome.feedback.length, failure === "reported" ? 1 : 0);
+    currentDocument = "after-wrong-password"; assert.equal((await automaticPassword(released())).request, undefined, `${typed} ${failure}`);
+  }
+  reset();
 });

@@ -22,9 +22,12 @@ when automatic filling is unavailable. Vault can submit a verification-code
 form after filling it if the submit action is safe and unambiguous.
 
 Selecting a login fills and submits a recognised login form when its submit action
-is unambiguous and safe. For a username-first flow, the selected account continues
-once into the empty password step on the same origin within five minutes. The
-password step submits and its OTP follows automatically while Vault is unlocked.
+is unambiguous and safe. For a username-first flow, the selected account, or the
+username you typed and submitted, continues once into the empty password step on the
+same origin within five minutes. This needs an unlocked Vault, exactly one login of
+that website with the username, and a page that shows that account and no other.
+Otherwise the password list opens. The password step submits and its OTP follows
+automatically while Vault is unlocked.
 No account is guessed, existing passwords are not replaced automatically, and
 ambiguous submit controls leave the form filled for manual submission.
 

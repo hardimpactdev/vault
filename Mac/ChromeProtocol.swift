@@ -21,7 +21,8 @@ struct ChromeFillRequest: Codable, Sendable {
     /// The login field a `list-login` or `filter` is for. `password` narrows the list to the
     /// step-1 username: `usernameHint`, else the username of `recentItemID`.
     var field: String? = nil
-    /// The username the user typed and submitted on the login's first step.
+    /// The username the user typed and submitted on the login's first step. An `automatic-login`
+    /// continues either this or `recentItemID`, never both.
     var usernameHint: String? = nil
     /// Lists every exact-host login despite a step-1 username.
     var showAll: Bool? = nil
@@ -37,16 +38,22 @@ struct ChromeFillRequest: Codable, Sendable {
               parts.url != nil else { return false }
         if fillMode == "card", recipient == nil { return false }
         if let query, !["list-login", "filter"].contains(mode) || !InlineLoginSearch.isValid(query) { return false }
-        if field != nil || usernameHint != nil || showAll != nil {
-            guard ["list-login", "filter"].contains(mode), field == nil || ["username", "password"].contains(field!),
-                  InlineLoginSearch.isValid(usernameHint ?? "") else { return false }
+        if field != nil || showAll != nil {
+            guard ["list-login", "filter"].contains(mode), field == nil || ["username", "password"].contains(field!) else { return false }
+        }
+        if let usernameHint {
+            guard ["list-login", "filter", "automatic-login"].contains(mode), InlineLoginSearch.isValid(usernameHint) else { return false }
         }
         if let panel, !panel.isValid { return false }
         if mode == "panel-state" { return panel != nil && confirmation == nil }
         if mode == "panel-confirm" { return confirmation.flatMap(UUID.init(uuidString:)) != nil && panel != nil }
         guard confirmation == nil else { return false }
         guard recentItemID == nil || UUID(uuidString: recentItemID!) != nil else { return false }
-        if ["automatic-code", "automatic-login"].contains(mode), recentItemID == nil { return false }
+        if mode == "automatic-code", recentItemID == nil { return false }
+        if mode == "automatic-login" {
+            guard (recentItemID == nil) != (usernameHint == nil),
+                  usernameHint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true else { return false }
+        }
         // A passkey sign-in exists only with Vault's native panel; nothing signs without it.
         if mode == "passkey-get", panel == nil { return false }
         if mode.hasPrefix("passkey-") {
@@ -86,7 +93,6 @@ struct ChromeFillRequest: Codable, Sendable {
         if fillMode == "card" { return LoginMatchGroups(cards: items) }
         return LoginMatchGroups(items: items.filter {
             $0.isLogin && $0.canViewSecrets && !$0.requiresMasterPassword &&
-            (mode != "automatic-login" || !($0.password ?? "").isEmpty) &&
             (fillMode == "code" ? !($0.totp ?? "").isEmpty : ($0.password != nil || $0.username != nil))
         }, services: [url], preferredID: recentItemID)
     }
@@ -111,9 +117,12 @@ struct ChromeFillRequest: Codable, Sendable {
     func automaticItem(in items: [VaultItem]) -> VaultItem? {
         // A card is always chosen: no website or recent hint identifies it.
         guard !choose, !isList, fillMode != "card" else { return nil }
+        if mode == "automatic-login" {
+            return InlineLoginSearch.automaticPassword(in: items, service: url, itemID: recentItemID, username: usernameHint)
+        }
         let groups = groups(in: items)
         if let recentItemID, let recent = (groups.exact + groups.related).first(where: { $0.id == recentItemID }) { return recent }
-        if ["automatic-code", "automatic-login"].contains(mode) { return nil }
+        if mode == "automatic-code" { return nil }
         return groups.exact.count == 1 && groups.related.isEmpty ? groups.exact.first : nil
     }
 }

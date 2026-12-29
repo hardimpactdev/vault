@@ -5,13 +5,13 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 3));
 globalThis.crypto ??= (await import("node:crypto")).webcrypto;
 const itemID = "00000000-0000-0000-0000-000000000001";
 let stage = "username", documentID = "username", sameDocument = false, destinationOrigin = "https://example.com";
-let rejectPassword = false, skipPassword = false, transitionOnInput = false;
+let nativeReply = null, rejectPassword = false, skipPassword = false, transitionOnInput = false;
 let values = {}, steps = [], requests = [], earlyRequests = [], failures = [];
 const url = () => `${stage === "username" ? "https://example.com" : destinationOrigin}/${stage}`;
 const tab = () => ({id: 7, active: true, url: url()});
-function message(action) {
+function message(action, extra = {}) {
   return new Promise(resolve => {
-    const results = chrome.runtime.onMessage.emit({action}, {tab: tab(), frameId: 0, documentId: documentID, url: sameDocument ? "https://example.com/username" : url(), origin: new URL(url()).origin}, resolve);
+    const results = chrome.runtime.onMessage.emit({action, ...extra}, {tab: tab(), frameId: 0, documentId: documentID, url: sameDocument ? "https://example.com/username" : url(), origin: new URL(url()).origin}, resolve);
     if (!results.includes(true)) resolve();
   });
 }
@@ -24,6 +24,7 @@ globalThis.chrome = {
           queueMicrotask(() => port.onMessage.emit({id: request.id, status: "cancelled"}));
           return;
         }
+        if (nativeReply && request.mode === "automatic-login") { queueMicrotask(() => port.onMessage.emit({id: request.id, ...nativeReply})); return; }
         queueMicrotask(() => port.onMessage.emit({id:request.id,status:"ok",itemID,credential: request.mode.endsWith("code")
           ? {mode:"code",code:"123456",expiresAt:Date.now()+30000} : {mode:"login",username:"public",password:"fixture"}}));
       }};return port;
@@ -78,7 +79,7 @@ async function settle(predicate) {
 async function reset(spa=false,origin="https://example.com") {
   chrome.tabs.onRemoved.emit(7);await pause();await pause();
   values={};steps=[];requests=[];earlyRequests=[];failures=[];stage="username";documentID="username";
-  rejectPassword=false; skipPassword=false; transitionOnInput=false; sameDocument=spa;destinationOrigin=origin;
+  nativeReply=null; rejectPassword=false; skipPassword=false; transitionOnInput=false; sameDocument=spa;destinationOrigin=origin;
 }
 for(const spa of [false,true])test(`selected username continues password and OTP across ${spa ? "SPA" : "document"} navigation`,async()=>{
   await reset(spa);chrome.action.onClicked.emit(tab());
@@ -140,4 +141,46 @@ test("native context-menu card requests disclose the canonical recipient and por
     assert.equal(requests[0].url, "https://" + recipient);
     assert.equal(requests[0].recentItemID, null);
   }
+});
+
+// The user typed and submitted step 1; the page is now on its password step.
+async function typedStepOne(spa = false, username = " Public ") {
+  await reset(spa);
+  await message("remember-step1-username", {username: username.trim(), time: Date.now()});
+  stage = "password"; if (!spa) documentID = "password";
+}
+for (const spa of [false, true]) test(`a typed username continues password and OTP across ${spa ? "SPA" : "document"} navigation, once`, async () => {
+  await typedStepOne(spa, "Public");
+  assert.deepEqual(await message("automatic-login"), {filled: true}); await settle(() => steps.length === 4);
+  assert.deepEqual(steps, ["fill password", "submit password", "fill code", "submit code"]);
+  assert.deepEqual(requests.map(r => [r.mode, r.recentItemID, r.usernameHint, r.allowUnlock]),
+    [["automatic-login", null, "Public", false], ["automatic-code", itemID, undefined, false]]);
+  assert.equal(values["vault-login-next:7"], undefined); assert.equal(values["vault-step1:7"], undefined);
+  assert.equal(JSON.stringify(values).includes("fixture"), false);
+});
+test("a wrong password is never sent again: not after a reload, not after a redraw", async () => {
+  for (const typed of [true, false]) for (const reload of [true, false]) {
+    if (typed) { await typedStepOne(true); await message("automatic-login"); }
+    else { await reset(true); chrome.action.onClicked.emit(tab()); }
+    await settle(() => steps.includes("submit password")); await pause();
+    const sent = () => requests.filter(r => r.mode === "automatic-login").length; assert.equal(sent(), 1);
+    stage = "password"; if (reload) documentID = "password-again";
+    for (let i = 0; i < 3; i++) assert.deepEqual(await message("automatic-login"), {});
+    assert.equal(sent(), 1, `${typed} ${reload}`);
+    // A new first step by the user may continue once more, also in the same document.
+    await message("remember-step1-username", {username: "public", time: Date.now()});
+    assert.deepEqual(await message("automatic-login"), {filled: true}); await settle(() => sent() === 2);
+  }
+});
+test("locked, missing and ambiguous logins fill nothing and keep the first step for the picker", async () => {
+  for (const status of ["locked", "none"]) {
+    await typedStepOne(); nativeReply = {status};
+    assert.deepEqual(await message("automatic-login"), {filled: false});
+    assert.deepEqual(steps, []); assert.equal(values["vault-step1:7"].username, "Public"); assert.equal(values["vault-login-attempt:7"], undefined);
+  }
+});
+test("a typed username is not a login for the code step, and expires after five minutes", async () => {
+  await typedStepOne(); stage = "code"; assert.deepEqual(await message("automatic-code"), {}); assert.equal(requests.length, 0);
+  await typedStepOne(); const real = Date.now, later = real() + 300000; Date.now = () => later;
+  try { assert.deepEqual(await message("automatic-login"), {}); assert.equal(requests.length, 0); } finally { Date.now = real; }
 });

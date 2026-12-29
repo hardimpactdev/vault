@@ -89,6 +89,23 @@ async function runDetectionFixtures(fixtures, inlineSource) {
   document.querySelector("input").placeholder = "Postal code";
   assert(__vaultDetectFields().codeTargets.length === 0, "Postal code is not an OTP");
   results.push("safety-and-replacement");
+  // A password step without a username field: a chip and a hidden identifier (security-review/71).
+  const automatic = change => {
+    mount("step2-chip"); change?.(document.getElementById("chip"), document.getElementById("hiddenEmail"));
+    const filled = Boolean(fill("login", {automaticPassword: true}).filled);
+    assert(document.getElementById("secret").value === (filled ? credential.password : ""), "A refusal leaves the password empty");
+    return filled;
+  };
+  assert(automatic(), "Chip and hidden identifier"); assert(automatic(chip => chip.remove()), "Hidden identifier alone");
+  assert(automatic((chip, input) => input.remove()), "Chip alone"); assert(automatic((chip, input) => { input.remove(); chip.innerHTML = "Signed in as <b>public@</b><i>example.com</i>."; }), "An address split over inline elements reads as one");
+  for (const [name, change] of Object.entries({
+    "other chip": chip => { chip.textContent = "other@example.com"; }, "other hidden identifier": (chip, input) => { input.value = "other@example.com"; },
+    "other data-email": chip => { chip.dataset.email = "other@example.com"; }, "longer local part": chip => { chip.innerHTML = "<b>evil-</b><span>public@example.com</span>"; },
+    "longer domain": chip => { chip.textContent = "public@example.com.evil.com"; }, "invisible chip only": (chip, input) => { input.remove(); chip.style.visibility = "hidden"; },
+    "transparent chip only": (chip, input) => { input.remove(); chip.parentElement.style.opacity = "0"; }, "nothing": (chip, input) => { chip.remove(); input.remove(); },
+    "other aria-hidden chip": chip => { chip.textContent = "other@example.com"; chip.setAttribute("aria-hidden", "true"); },
+  })) assert(!automatic(change), name);
+  results.push("step2-account-chip");
   mount("no-form");
   await mountFrame();
   assert(__vaultDetectFields().passwords.length === 1 && fill().filled, "Same-origin iframe fill");

@@ -86,8 +86,8 @@ username is that of the picked item. When this hides other exact-host logins the
 - After a page cancels `submit`, its later script decides what happens. A page that then calls
   `form.submit()` with GET (after showing step 2, in a hidden or blank frame, or after changing
   `method` or `target`) is not detected. A content script cannot foresee it. The entry holds only
-  the user's own username, in memory for five minutes, narrows one list that has **Show all**,
-  and never fills or submits anything.
+  the user's own username, in memory for five minutes. It narrows one list that has **Show all**,
+  and can continue one password step under the checks of [note 71](71-step2-automatic-password.md).
 - A page that cancels the click or key itself and moves on later is not followed. Step 2 then
   lists every login. The same holds for a page that rewrites the typed text, for example to
   lower case, before it submits.

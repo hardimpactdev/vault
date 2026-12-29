@@ -299,6 +299,7 @@ final class ChromeProtocolTests: XCTestCase {
             value.usernameHint = nil; value.field = "code"; XCTAssertFalse(value.isValid)
         }
         for mode in ["login", "code", "card", "list-code", "list-card", "select", "automatic-login", "automatic-code", "ping", "status"] {
+            // An automatic password takes a username instead of an item, never both.
             for change: (inout ChromeFillRequest) -> Void in [{ $0.field = "password" }, { $0.usernameHint = "public" }, { $0.showAll = true }] {
                 var value = request(mode: mode, recent: mode.hasPrefix("automatic-") ? itemID : nil)
                 if mode == "select" { value.selectedItemID = itemID }
@@ -373,6 +374,65 @@ final class ChromeProtocolTests: XCTestCase {
         XCTAssertNil(automatic.automaticItem(in: [item(id: "00000000-0000-0000-0000-000000000002")]))
         XCTAssertNil(automatic.automaticItem(in: [item(host: "unrelated.example")]))
         XCTAssertNil(automatic.automaticItem(in: [item(reprompt: true)]))
+        XCTAssertNil(automatic.automaticItem(in: [item(host: "app.example.com")]), "A related host is not this host")
+    }
+
+    // MARK: The automatic password step (security-review/71)
+
+    func automaticPassword(recent: String? = nil, hint: String? = nil) -> ChromeFillRequest {
+        var value = request(mode: "automatic-login", recent: recent); value.usernameHint = hint
+        return value
+    }
+    func login(_ id: String, username: String? = "public", password: String? = "public") -> VaultItem {
+        VaultItem(id: id, name: "Public fixture", username: username, password: password, notes: nil,
+                  uris: [LoginUriView(uri: "https://id.example.com", match: nil, uriChecksum: nil)], requiresMasterPassword: false, isLogin: true)
+    }
+    @MainActor func testAutomaticPasswordContinuesEitherAPickOrATypedUsername() throws {
+        for hint in ["public", String(repeating: "é", count: 128)] { XCTAssertTrue(automaticPassword(hint: hint).isValid) }
+        for hint in ["", " \n", String(repeating: "é", count: 129)] { XCTAssertFalse(automaticPassword(hint: hint).isValid) }
+        XCTAssertFalse(automaticPassword(recent: itemID, hint: "public").isValid, "Never both")
+        XCTAssertFalse(automaticPassword().isValid, "Never neither")
+        for recent in [nil, itemID] {
+            var code = request(mode: "automatic-code", recent: recent); code.usernameHint = "public"
+            XCTAssertFalse(code.isValid, "A code never follows a typed username")
+        }
+        let frame = try JSONEncoder().encode(automaticPassword(hint: "public"))
+        XCTAssertTrue(ChromeNativeHost.accepts(frame, from: .chrome)); XCTAssertFalse(ChromeNativeHost.accepts(frame, from: .conn))
+    }
+    func testAutomaticPasswordNeedsTheOnlyExactHostLoginWithTheUsername() {
+        let otherID = "00000000-0000-0000-0000-000000000002"
+        var unviewable = login(otherID), deleted = login(otherID)
+        unviewable.canViewSecrets = false; deleted.deletedAt = .now
+        let sources = [automaticPassword(recent: itemID), automaticPassword(hint: "public"), automaticPassword(hint: " PUBLIC\n")]
+        for source in sources {
+            XCTAssertEqual(source.automaticItem(in: [item()])?.id, itemID)
+            // Logins that do not compete.
+            for ignored in [login(otherID, username: "someone"), login(otherID, username: nil), item(host: "app.example.com", id: otherID), item(host: "unrelated.example", id: otherID),
+                            item(reprompt: true, id: otherID), unviewable, deleted] {
+                XCTAssertEqual(source.automaticItem(in: [item(), ignored])?.id, itemID)
+            }
+            // A second login with the username, also one without a password, in either order.
+            for duplicate in [login(otherID), login(otherID, password: nil), login(otherID, password: ""), login(otherID, username: " Public ")] {
+                XCTAssertNil(source.automaticItem(in: [item(), duplicate])); XCTAssertNil(source.automaticItem(in: [duplicate, item()]))
+            }
+            for password in [nil, ""] { XCTAssertNil(source.automaticItem(in: [login(itemID, password: password)])) }
+            for unusable in [item(host: "app.example.com"), item(host: "unrelated.example"), item(reprompt: true)] { XCTAssertNil(source.automaticItem(in: [unusable])) }
+            XCTAssertNil(source.automaticItem(in: []))
+        }
+        XCTAssertNil(automaticPassword(recent: itemID).automaticItem(in: [login(otherID)]), "Never another item than the pick")
+        XCTAssertNil(automaticPassword(hint: "publi").automaticItem(in: [item()]), "Never a part of a username")
+        for username in [nil, "", " "] { XCTAssertNil(automaticPassword(recent: itemID).automaticItem(in: [login(itemID, username: username)])) }
+    }
+    @MainActor func testAutomaticPasswordAnswersOkOrNone() async throws {
+        let only = session([item()]); defer { only.close() }
+        let filled = try await only.send(automaticPassword(hint: "public"))
+        XCTAssertEqual(filled.status, "ok"); XCTAssertEqual(filled.itemID, itemID); XCTAssertEqual(filled.credential?.username, "public"); XCTAssertEqual(filled.credential?.password, "public")
+        let bare = login("00000000-0000-0000-0000-000000000002", password: nil)
+        for source in [automaticPassword(recent: itemID), automaticPassword(hint: "public")] {
+            let several = session([item(), bare]); defer { several.close() }
+            let refused = try await several.send(source)
+            XCTAssertEqual(refused.status, "none"); XCTAssertNil(refused.credential); XCTAssertNil(refused.message); XCTAssertNil(refused.itemID)
+        }
     }
 
     func testAutomaticCodeNeverFallsBackToAnotherAccount() {

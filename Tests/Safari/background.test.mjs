@@ -501,3 +501,49 @@ test('an offer is handed over only to its own document, and not kept when no pic
     } finally {f.dispose()}
   }
 });
+
+// The automatic password step (security-review/71). `continues` is what Vault answers, once.
+function automaticStep(outcome, continues = {status:'ok',token:'receipt',itemID:'second',credential:{mode:'login',username:'public',password:'public-password'}}) {
+  const f=fixture();let committed=false;f.setOutcome(outcome);
+  f.setNative(r=>{if(r.action==='commit'){committed=true;return {status:'committed'};}
+    if(r.action==='continue')return committed?{status:'none'}:structuredClone(continues);});
+  f.actions=()=>f.requests.map(r=>r.action==='commit'?`commit ${r.stage}`:r.action);
+  return f;
+}
+test('a verified step-2 password fills, commits before submission, and is not sent again',async()=>{
+  const f=automaticStep({filled:true,loginStage:'password',canSubmit:true});try {
+    await f.send({action:'remember-step1-username',username:'public',time:Date.now()});
+    assert.equal((await f.send({action:'automatic-login'})).filled,true);
+    assert.deepEqual(f.actions(),['remember-username','continue','commit password']);
+    assert.equal(f.requests[1].allowUnlock,false);
+    const [fill,submit]=f.injections.filter(args=>!args[1].startsWith('inspect'));
+    assert.equal(fill[4].automaticPassword,true);assert.equal(submit[1],'submit-login');
+    // The wrong password: the same document asks no more, a new one gets nothing.
+    assert.equal((await f.send({action:'automatic-login'})).filled,false);assert.equal(f.requests.length,3);
+    f.setDocument('after-reload');assert.equal((await f.send({action:'automatic-login'})).filled,false);
+    assert.equal(f.injections.filter(args=>args[1]==='login').length,1);
+    // A new first step may continue in the same document.
+    f.setDocument('public-document');await f.send({action:'remember-step1-username',username:'public',time:Date.now()});
+    const before=f.requests.length;await f.send({action:'automatic-login'});assert.deepEqual(f.actions().slice(before).at(-1),'continue');
+  } finally {f.dispose()}
+});
+test('a locked, missing or refused step-2 login fills nothing and sends no message',async()=>{
+  for(const status of ['locked','none']) {
+    const f=automaticStep({filled:true},{status});try {
+      assert.equal((await f.send({action:'automatic-login'})).filled,false);assert.deepEqual(f.actions(),['continue']);
+      assert.equal(f.injections.some(args=>args[1]==='login'),false);assert.equal(f.messages.length,0);
+    } finally {f.dispose()}
+  }
+  const f=automaticStep({error:'This page is for a different account. Choose a login.'});try {
+    assert.equal((await f.send({action:'automatic-login'})).filled,false);await tick();
+    assert.deepEqual(f.actions(),['continue','cancel']);assert.equal(f.messages.length,0);
+    assert.equal(f.injections.some(args=>args[1]==='submit-login'),false);
+  } finally {f.dispose()}
+});
+test('a page that had the password and then failed uses the first step up',async()=>{
+  const f=automaticStep({error:'The form changed.',delivered:true});try {
+    await f.send({action:'automatic-login'});assert.deepEqual(f.actions(),['continue','commit password']);
+    f.setDocument('after-reload');await f.send({action:'automatic-login'});
+    assert.equal(f.injections.filter(args=>args[1]==='login').length,1);
+  } finally {f.dispose()}
+});
