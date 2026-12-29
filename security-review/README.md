@@ -7,6 +7,23 @@ Reviewed the first-party client: Swift app and extensions, the Chrome extension,
 
 This is not a sign-off. The tree is careful in a lot of places, and it is not safe to treat as done.
 
+## Adding a note
+
+Name a new note `YYYY-MM-DD-<slug>.md`: the date you write it and a short lowercase,
+hyphenated slug, for example `2026-12-29-example-topic.md`. Put it in this folder.
+
+- Do not take a number. The numbered series ended at 71.
+- Do not add a row or link to this README. Each note stands alone, and the folder
+  listing is the index, so concurrent pull requests do not edit the same file.
+- If the note changes an earlier result, name that note in the new one. Edit
+  [REMEDIATION.md](REMEDIATION.md) only when a control or finding listed there changes.
+- In code comments and other docs, cite the full filename, not only the date.
+
+Notes `01`–`71` and the older notes without a date keep their names, so existing links
+and short citations such as `security-review/64` stay valid. The numbers have a gap (36)
+and a duplicate (43); leave both. The tables below are an archive of the numbered
+series, not a complete list of notes.
+
 ## Crypto boundary
 
 First-party code does not hash master passwords, derive keys, encrypt ciphers, generate TOTP, or sign passkeys or SSH challenges. Those calls go to the official SDK or the official SSH agent.
