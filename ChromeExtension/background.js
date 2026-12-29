@@ -220,7 +220,8 @@ async function applyCredential(source, response, automaticPassword = false, repl
   if (outcome?.superseded) return {superseded: true};
   if (!outcome?.filled) {
     const delivered = outcome?.delivered === true;
-    if (automaticPassword && delivered) await endStep1(source.tabId);
+    // Without an answer the page may have the password.
+    if (automaticPassword && (delivered || !outcome)) await endStep1(source.tabId);
     throw Object.assign(new Error(outcome?.error || "The form changed. Choose a login again."), {delivered});
   }
   if (source.mode === "login") {

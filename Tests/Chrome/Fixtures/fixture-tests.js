@@ -105,7 +105,35 @@ async function runDetectionFixtures(fixtures, inlineSource) {
     "transparent chip only": (chip, input) => { input.remove(); chip.parentElement.style.opacity = "0"; }, "nothing": (chip, input) => { chip.remove(); input.remove(); },
     "other aria-hidden chip": chip => { chip.textContent = "other@example.com"; chip.setAttribute("aria-hidden", "true"); },
   })) assert(!automatic(change), name);
-  results.push("step2-account-chip");
+  // Real layout: what a person reads as one address is one, however it is styled.
+  const block = style => `<span style="display:${style}">`;
+  const heading = (html, value) => automatic((chip, input) => { chip.parentElement.outerHTML = `<div id="shown">${html}</div>`; if (value) input.value = value; else input.remove(); });
+  for (const [name, html] of Object.entries({
+    "inline-block prefix": `evil-${block("inline-block")}public@example.com</span>`, "inline-block suffix": `${block("inline-block")}public@example.com</span>.evil.com`,
+    "inline-flex prefix": `evil-${block("inline-flex")}public@example.com</span>`, "two boxes": `${block("inline-block")}evil-</span>${block("inline-block")}public@example.com</span>`,
+    "flex items": `<div style="display:flex"><span>evil-</span> <span>public@example.com</span></div>`, "wrapped": `<div style="width:60px">evil-${block("inline-block")}public@example.com</span></div>`,
+    "floats": `<div style="float:left">evil-</div><div style="float:left">public@example.com</div>`, "contents": `evil-${block("contents")}public@example.com</span>`,
+  })) { assert(!heading(html), `${name} alone`); assert(!heading(html, "public@example.com"), `${name} beside a matching input`); }
+  for (const [name, html] of Object.entries({
+    "inline-block": `Signed in as ${block("inline-block")}public@example.com</span>`, "avatar": `<div style="display:flex;gap:12px"><span>P</span><span>public@example.com</span></div>`,
+    "inline avatar": `<span style="display:inline-block;margin-right:12px">P</span>${block("inline-block")}public@example.com</span>`, "line break": "public@example.com<br>Not you?", "block below": "public@example.com<div>Not you?</div>",
+    "contents": `${block("contents")}public@example.com</span>`, "screen reader text": `<span style="position:absolute;width:1px;height:1px;overflow:hidden">Account</span>${block("inline-block")}public@example.com</span>`,
+  })) { assert(heading(html), `${name} alone`); assert(heading(html, "public@example.com"), `${name} beside a matching input`); }
+  // A username that is no address.
+  const admin = (html, value) => {
+    mount("step2-chip"); document.getElementById("chip").parentElement.outerHTML = html;
+    const input = document.getElementById("hiddenEmail"); if (value) input.value = value; else input.remove();
+    return Boolean(__vaultPageFields("login", location.href, {...credential, username: "admin"}, {automaticPassword: true}).filled) && document.getElementById("secret").value === credential.password;
+  };
+  for (const html of ["<h2>Signed in as admin</h2>", "<p>Signed in as <b>admin</b>. <a href='#'>Not you?</a></p>", "<div style='display:flex;gap:4px'><span>Signed in as</span><span>admin</span></div>", "<div style='width:70px'>Signed in as <b>admin</b></div>", "<div>admin</div>"])
+    assert(admin(html) && admin(html, "admin"), html);
+  for (const html of ["<h2>Signed in as guest</h2>", "<h2>Signed in as administrator</h2>", "<h2>Signed in as <span style='display:inline-block'>evil-</span><span style='display:inline-block'>admin</span></h2>", "<div style='display:flex;gap:4px'><span>Signed in as</span><span>guest</span></div>"])
+    assert(!admin(html) && !admin(html, "admin") && !document.getElementById("secret").value, html);
+  for (const html of ["<p>The admin panel</p>", "<p>You must be signed in as admin to change this.</p>"]) assert(!admin(html) && admin(html, "admin"), html);
+  // The page keeps the letter case the user typed.
+  mount("cloudflare-password"); const typedEmail = document.querySelector("input[type=email]"); typedEmail.readOnly = false; typedEmail.value = "PUBLIC@example.com";
+  assert(fill("login", {automaticPassword: true}).filled && typedEmail.value === "PUBLIC@example.com" && document.getElementById("password").value === credential.password, "Editable username in another letter case");
+  results.push("step2-account-chip", "step2-account-text");
   mount("no-form");
   await mountFrame();
   assert(__vaultDetectFields().passwords.length === 1 && fill().filled, "Same-origin iframe fill");

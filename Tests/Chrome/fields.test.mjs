@@ -631,7 +631,9 @@ test("no other fill replaces text", () => {
   refused(typed, {replaceUsernameToken: "other"});
   refused(typed, {...pick, automaticPassword: true});
   // The automatic check ignores case, so this is the right account; its text still stays.
-  refused([{...typed[0], stored: "PUBLIC@example.com"}, typed[1]], {...pick, automaticPassword: true});
+  const same = page([{...typed[0], stored: "PUBLIC@example.com"}, typed[1]]).inputs; anchored(same[0]);
+  try { assert.equal(pageFields("login", location.href, login, {...pick, automaticPassword: true}).filled, true); } finally { delete globalThis.__vaultInline; }
+  assert.deepEqual([same[0].stored, same[0].events, same[1].stored], ["PUBLIC@example.com", [], login.password]);
   refused(typed, pick, inputs => inputs[1]); refused(typed, pick, () => ({})); refused(typed, pick, () => null);
   // The username may be replaced; a password the user typed may not, and nothing is written.
   refused([typed[0], {...typed[1], stored: "typed-secret"}], pick);

@@ -13,6 +13,15 @@ const refreshedDocuments = new Map();
 // its memory-only session storage: origin, document and time, never the username.
 const step1Key = tabId => `vault-step1:${tabId}`;
 const step1Lifetime = 300000;
+// Set before a page gets a login, so that no failure afterwards, nor an unloaded script, lets
+// the same first step send a password again. Only a new first step removes it.
+const usedKey = tabId => `vault-step1-used:${tabId}`;
+const step1Used = async tabId => (await api.storage.session.get(usedKey(tabId)))[usedKey(tabId)] === true;
+const useStep1 = tabId => api.storage.session.set({[usedKey(tabId)]: true});
+async function renewStep1(tabId) {
+  for (const key of attempts) if (key.startsWith(`${tabId}:`) && key.endsWith(":login")) attempts.delete(key);
+  await api.storage.session.remove(usedKey(tabId));
+}
 // Changes run in order and every reader waits for them, so a list that is opened right
 // after a submission already follows it.
 let step1Changes = Promise.resolve();
@@ -60,11 +69,12 @@ function rememberStep1(message, sender) {
   step1Changes = step1Changes.then(async () => {
     const {url} = await api.tabs.get(tabId);
     if (originOf(url) !== origin || Date.now() - time >= step1Lifetime) return;
-    // A new first step may fill one password again, also in the same document.
-    for (const key of attempts) if (key.startsWith(`${tabId}:`) && key.endsWith(":login")) attempts.delete(key);
     await api.storage.session.set({[step1Key(tabId)]: {origin, document: documentID, time}});
     // Vault counts the five minutes from the submission, however long this takes to arrive.
-    await native({tabId, document: documentID, url}, "remember-username", {username, time});
+    const {status} = await native({tabId, document: documentID, url}, "remember-username", {username, time});
+    // May fill one password again, also in the same document. Until Vault has the new
+    // username, it still holds the earlier first step.
+    if (status === "remembered") await renewStep1(tabId);
   }).catch(() => {});
 }
 function forgetStep1(tabId, origin = null) {
@@ -173,6 +183,8 @@ async function apply(source, response, automaticPassword = false, replacement = 
   const useUp = () => native(source, "commit", {token: response.token, stage: "password"});
   try {
     await live(source);
+    const login = source.mode === "login", used = login && await step1Used(source.tabId);
+    if (login) await useStep1(source.tabId);
     let result;
     try {
       result = await inject(source, source.mode, response.credential, {submissionToken, automaticPassword, ...replacement});
@@ -181,14 +193,18 @@ async function apply(source, response, automaticPassword = false, replacement = 
       throw error;
     }
     response.credential = undefined;
+    // Without an answer the page may have the password.
+    const refused = Boolean(result) && !result.filled && !result.delivered;
+    if (login && !used && refused) await api.storage.session.remove(usedKey(source.tabId));
     if (result?.superseded) return false;
     if (!result?.filled) {
-      if (automaticPassword && result?.delivered) await useUp();
-      throw Object.assign(new Error(result?.error || "The form changed."), {refused: !result?.delivered});
+      if (automaticPassword && !refused) await useUp();
+      throw Object.assign(new Error(result?.error || "The form changed."), {refused});
     }
     const stage = source.mode === "code" ? source.mode : result.loginStage;
     const committed = await native(source, "commit", {token: response.token, stage});
     if (committed.status !== "committed") throw new Error("Filled. Continue manually; the account handoff expired.");
+    if (stage === "username") await renewStep1(source.tabId); // This pick is a new first step.
     for (const key of attempts) if (key.startsWith(`${source.tabId}:`)) attempts.delete(key);
     // Payment forms are never submitted for the user.
     if (result.canSubmit) await fields(source, "submit-login", {submissionToken});
@@ -200,12 +216,13 @@ async function apply(source, response, automaticPassword = false, replacement = 
 }
 async function automatic(source) {
   const key = `${source.tabId}:${source.document}:${source.url}:${source.mode}`;
-  if (pending.has(source.tabId) || attempts.has(key)) return false;
+  if (pending.has(source.tabId)) return false;
   pending.add(source.tabId);
   try {
+    await step1Changes;
+    if (attempts.has(key) || (source.mode === "login" && await step1Used(source.tabId))) return false;
     const inspection = await fields(source, source.mode === "login" ? "inspect-password" : "inspect-code");
     if (!inspection || inspection.error) return false;
-    await step1Changes;
     const result = await native(source, "continue");
     if (result.status !== "ok") return false;
     try { await apply(source, result, source.mode === "login"); }
@@ -533,6 +550,7 @@ api.runtime.onConnect.addListener(port => {
 api.tabs.onRemoved.addListener(tabId => {
   forgetSave(tabId); captureSources.delete(tabId);
   refreshedDocuments.delete(tabId); forgetStep1(tabId);
+  api.storage.session.remove(usedKey(tabId)).catch(() => {});
   for (const [token, session] of sessions) if (session.tabId === tabId) close(token);
   for (const key of attempts) if (key.startsWith(`${tabId}:`)) attempts.delete(key);
 });

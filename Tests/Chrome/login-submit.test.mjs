@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {pageFields} from "../../ChromeExtension/fields.js";
+import {box, textPage} from "./text-layout-fixture.mjs";
 const reactAction="javascript:throw new Error('React form unexpectedly submitted.')";
 const credential={mode:"login",username:"public@example.com",password:"public-password"};
 function page(stage="password",action=reactAction) {
@@ -28,7 +29,7 @@ function page(stage="password",action=reactAction) {
   const button={form,type:"submit",disabled:false,isConnected:true,attrs:{},getClientRects:()=>[{}],getAttribute(name){return this.attrs[name]??null;}};
   const buttons=[button],others=[];
   Object.assign(globalThis,{HTMLInputElement:Input,HTMLFormElement:Form,location:new URL(href),window:new EventTarget(),
-    document:{querySelectorAll:selector=>selector==="input"?inputs:selector==="*"?[form,...inputs,...others]:[]},getComputedStyle:el=>({visibility:"visible",display:el?.style?.display??"block",opacity:"1"})});window.top=window;
+    document:textPage(others,selector=>selector==="input"?inputs:selector==="*"?[form,...inputs]:[]),getComputedStyle:el=>({visibility:"visible",display:"block",opacity:"1",overflow:"visible",...el?.style})});window.top=window;
   delete globalThis.__vaultLoginSubmission;
   return {form,username,password,inputs,button,buttons,others,Input};
 }
@@ -163,14 +164,10 @@ test("a pick that replaced partial text submits like any other explicit fill", a
   }
 });
 
-// Step 2 of a multi-step login (security-review/71). `text` is an element's own text; `line`
-// is what a person reads on its line, when inline siblings belong to it.
+// Step 2 of a multi-step login (security-review/71).
 const automatic = {automaticPassword: true}, user = credential.username;
-function chip(text, {attrs = {}, line, display = "block", shown = true, parentElement = null} = {}) {
-  return {childNodes: [{nodeType: 3, data: text}], innerText: line ?? text, parentElement, isConnected: true, style: {display},
-    getAttribute: name => attrs[name] ?? null, getClientRects: () => shown ? [{}] : [],
-    closest: selector => selector === "a[href]" && attrs.href ? {getAttribute: name => attrs[name]} : null};
-}
+const chip = (text, options) => box("div", options, text), inlineBlock = (...children) => box("span", {style: {display: "inline-block"}}, ...children);
+const inline = (...children) => box("b", {style: {display: "inline"}}, ...children), flex = (gap, ...children) => box("div", {style: {display: "flex"}, gap}, ...children);
 const chips = (...values) => p => p.others.push(...values);
 const hidden = (values = {}) => p => p.inputs.push(new p.Input({form: p.form, type: "hidden", stored: user, ...values}));
 const ariaHidden = (values = {}) => p => {
@@ -222,14 +219,28 @@ test("text that only contains the username is another account", () => {
     assert.ok(pageFields("login", location.href, {...credential, username: "user@example.com"}, {submissionToken: "public-token", ...automatic}).error, spoof);
     assert.equal(p.password.stored, "", spoof);
   }
-  // Inline siblings join into one address on screen.
-  const line = chip("evil-", {line: `evil-${user}`}); check(false, "split address", chips(chip(user, {display: "inline", parentElement: line})));
+});
+test("an address is read as it stands on screen, however its elements are styled", () => {
+  const identity = hidden({name: "identifier"}), longer = {
+    "inline prefix": box("div", {}, "evil-", inline(user)), "inline-block prefix": box("div", {}, "evil-", inlineBlock(user)), "inline-block suffix": box("div", {}, inlineBlock(user), ".evil.com"),
+    "suffix in its own box": box("div", {}, inlineBlock(user), inlineBlock(".evil.com")), "nested boxes": box("div", {}, inlineBlock("evil", inlineBlock("-", inline(user)))),
+    "flex items": flex(0, box("span", {}, "evil-"), box("span", {}, user)), "flex items with a trimmed space": flex(0, box("span", {}, "evil- "), box("span", {}, ` ${user}`)),
+    "a narrow gap": flex(3, box("span", {}, "evil-"), box("span", {}, user)), "a split name": box("div", {}, "evil-", inlineBlock("public@"), inlineBlock("example.com")),
+  };
+  for (const [name, el] of Object.entries(longer)) { check(false, name, chips(el)); check(false, `${name} beside a matching input`, identity, chips(el)); }
+  const discrete = {
+    "inline-block": box("div", {}, inlineBlock(user)), "after a space": box("div", {}, "Signed in as ", inlineBlock(user)), "with an avatar": flex(12, box("span", {}, "P"), box("span", {}, user)),
+    "an inline-block avatar": box("div", {}, box("span", {style: {display: "inline-block"}, margin: 12}, "P"), inlineBlock(user)), "before a line break": box("div", {}, user, box("br"), "Not you?"),
+    "before a block": box("div", {}, user, chip("Not you?")), "split over boxes": box("div", {}, inlineBlock("public@"), inlineBlock("example.com")),
+    "after screen reader text": box("div", {}, box("span", {clipped: true, style: {overflow: "hidden"}}, "Account"), inlineBlock(user)),
+  };
+  for (const [name, el] of Object.entries(discrete)) { check(true, name, chips(el)); check(true, `${name} beside a matching input`, identity, chips(el)); }
 });
 test("no sign of the account refuses", () => {
   check(false, "nothing"); check(false, "a heading", chips(chip("Enter your password")));
   check(false, "text that is not displayed", chips(chip(user, {shown: false})));
-  check(false, "an attribute that is not displayed", chips(chip("", {shown: false, attrs: {"data-email": user}})));
-  check(false, "a contact link", chips(chip(user, {attrs: {href: `mailto:${user}`}})));
+  check(false, "an attribute that is not displayed", chips(chip("x", {shown: false, attrs: {"data-email": user}})));
+  check(false, "a contact link", chips(box("div", {}, "Contact ", box("a", {style: {display: "inline"}, attrs: {href: `mailto:${user}`}}, user))));
   check(false, "an unrelated hidden field", hidden({name: "login_challenge"})); check(false, "an empty hidden field", hidden({name: "username", stored: ""}));
   const p = stepTwo(hidden({name: "username"}));
   for (const username of [undefined, null, "", " "]) assert.ok(pageFields("login", location.href, {...credential, username}, automatic).error);
@@ -238,15 +249,41 @@ test("no sign of the account refuses", () => {
 test("other fields and a contact link say nothing about the account", () => {
   const match = hidden({name: "identifier"});
   for (const [name, sign] of Object.entries({token: hidden({name: "login_challenge", stored: "abc"}), remember: hidden({name: "remember_user", stored: "1"}),
-    honeypot: hidden({name: "email", stored: ""}), client: hidden({name: "client_identifier", stored: "web"}), contact: chips(chip("help@example.com", {attrs: {href: "mailto:help@example.com"}}))}))
+    honeypot: hidden({name: "email", stored: ""}), client: hidden({name: "client_identifier", stored: "web"}), contact: chips(box("div", {}, "Help: ", box("a", {style: {display: "inline"}, attrs: {href: "mailto:help@example.com"}}, "help@example.com")))}))
     check(true, name, match, sign);
 });
-test("a username that can be an ordinary word counts only as an element's whole text", () => {
-  const fillAs = (username, ...signs) => { const p = stepTwo(...signs); return [pageFields("login", location.href, {...credential, username}, automatic), p]; };
-  for (const [text, line] of [["admin", "admin"], ["admin", "Welcome admin."], ["Admin", "Hi, Admin!"]]) assert.equal(fillAs("admin", chips(chip(text, {line})))[0].filled, true, line);
-  for (const [text, line] of [["The admin panel", "The admin panel"], ["admin", "evil-admin"], ["admin", "admin.other"], ["admin", "admin@example.com"], ["administrator", "administrator"]]) {
-    const [outcome, p] = fillAs("admin", chips(chip(text, {line}))); assert.ok(outcome.error, line); assert.equal(p.password.stored, "");
+test("a username that is no address counts where the page names an account", async () => {
+  const run = (...signs) => { const p = stepTwo(...signs); return [pageFields("login", location.href, {...credential, username: "admin"}, {submissionToken: "public-token", ...automatic}), p]; };
+  const identity = hidden({name: "username", stored: "admin"});
+  const named = ["Signed in as admin", "Signed in as admin.", "You are signed in as Admin", "You're currently logged in as admin. Not you?", "Welcome back. Signed in as: admin", "Signed in as admin Not you?", "Signed in as admin on example.com",
+    "Signed in as Ada Lovelace (admin)", "Username: admin", "Account:admin", "Ingelogd als admin", "Angemeldet als admin", "admin", "Welcome admin.", "Hi, Admin!", "A admin"];
+  for (const text of named) {
+    const [outcome, p] = run(chips(chip(text))); assert.equal(outcome.filled, true, text); assert.equal(p.password.stored, credential.password, text);
+    assert.deepEqual(await submit(), {submitted: true}, text); assert.equal(p.form.submits, 1, text);
   }
+  for (const el of [box("div", {}, "Signed in as ", inline("admin")), box("div", {}, "Signed in as ", inlineBlock("admin"), " ", inline("Not you?")), flex(6, box("span", {}, "Signed in as"), box("span", {}, "admin")), flex(3, box("span", {}, "Signed in as"), box("span", {}, "admin"))])
+    assert.equal(run(chips(el))[0].filled, true);
+  const others = ["Signed in as guest", "You are logged in as guest.", "Signed in as administrator", "Signed in as evil-admin", "Signed in as admin.other", "Signed in as admin2", "Signed in as guest. Not admin?", "Signed in as Ada Lovelace", "Username: guest", "Ingelogd als guest", "Welcome back. Signed in as guest"];
+  for (const text of others) for (const beside of [[], [identity], [chips(chip("admin"))]]) {
+    const [outcome, p] = run(...beside, chips(chip(text))); assert.ok(outcome.error, text); assert.equal(p.password.stored, "", text); assert.deepEqual(p.password.events, []); assert.ok(submit().error); assert.equal(p.form.submits, 0, text);
+  }
+  for (const el of [box("div", {}, "Signed in as ", inlineBlock("evil-"), inlineBlock("admin")), box("div", {}, "Signed in as ", inline("guest")), flex(3, box("span", {}, "Signed in as"), box("span", {}, "guest"))]) assert.ok(run(identity, chips(el))[0].error);
+  // Prose says nothing: it neither confirms the account nor contradicts one.
+  const prose = ["The admin panel", "Ask an admin for help", "administrator", "evil-admin", "admin.other", "You must be signed in as admin to change this", "Signed in as an administrator, you can change this.", "If you are signed in as guest, sign out first", "Welcome back", "Welcome, Ada", "Sign in as guest", "Username:"];
+  for (const text of prose) { assert.ok(run(chips(chip(text)))[0].error, text); assert.equal(run(identity, chips(chip(text)))[0].filled, true, text); }
+});
+test("an email account is contradicted by another stated name", () => {
+  check(false, "guest", hidden({name: "identifier"}), chips(chip("Signed in as guest"))); check(true, "greeting", hidden({name: "identifier"}), chips(chip("Welcome, Ada")));
+});
+test("an editable username keeps the text the page shows; only the password is filled", async () => {
+  for (const stored of ["PUBLIC@example.com", " public@Example.com ", user]) {
+    const p = stepTwo(visibleUser({stored})); assert.deepEqual(fill(automatic), {filled: true, loginStage: "password", canSubmit: true}, stored);
+    assert.equal(p.inputs[0].stored, stored); assert.deepEqual(p.inputs[0].events, []); assert.equal(p.password.stored, credential.password);
+    assert.deepEqual(await submit(), {submitted: true}); assert.equal(p.form.submits, 1); assert.equal(p.inputs[0].stored, stored); assert.ok(submit().error);
+  }
+  check(false, "another account", visibleUser({stored: "OTHER@example.com"}));
+  // A fill the user asked for still never replaces other text without a pick for that field.
+  const p = stepTwo(visibleUser({stored: "PUBLIC@example.com"})); assert.ok(fill().error); assert.equal(p.password.stored, "");
 });
 test("a confirmed account does not lift the form rules", () => {
   for (const mutate of [p => { p.form.action = "https://attacker.invalid/collect"; }, p => { p.form.action = location.href; p.form.method = "get"; },

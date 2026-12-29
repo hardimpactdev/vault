@@ -569,11 +569,12 @@ test("a first step that changes while Vault answers gets no password", async () 
   reset();
 });
 test("a password the page has received is never sent twice, whatever the page reports", async () => {
-  for (const typed of [true, false]) for (const failure of ["reported", "lost"]) {
+  for (const typed of [true, false]) for (const failure of ["reported", "lost", "silent"]) {
     reset(); if (typed) await remember(); else await pickStepOne();
     const original = chrome.scripting.executeScript;
     fillOutcome = {error: "The form changed while filling. Check the fields before continuing.", delivered: true};
     if (failure === "lost") chrome.scripting.executeScript = async options => { if (options.args?.[0] === "login") throw new Error("The frame was removed."); return original(options); };
+    if (failure === "silent") fillOutcome = null;
     const outcome = await automaticPassword(released()).finally(() => { chrome.scripting.executeScript = original; });
     assert.deepEqual(outcome.reply, {filled: false}); assert.equal(outcome.feedback.length, failure === "reported" ? 1 : 0);
     currentDocument = "after-wrong-password"; assert.equal((await automaticPassword(released())).request, undefined, `${typed} ${failure}`);

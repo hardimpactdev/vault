@@ -771,26 +771,90 @@ globalThis.__vaultFillPlan = (() => {
     return text.split(/[\s<>()[\],;:"\u201c\u201d\u00ab\u00bb]+/).filter(part => part.includes("@"))
       .map(part => normalized(part.replace(/^(['\u2018])(.*)['\u2019]$/, "$2").replace(/[.!?\u2026]+$/, "")));
   }
-  // The text a person reads around `el`: up to its line's box, so that inline siblings join.
-  function lineText(el) {
-    const {getComputedStyle} = el.ownerDocument?.defaultView ?? globalThis;
-    let box = el;
-    while (box.parentElement && getComputedStyle(box).display === "inline") box = box.parentElement;
-    return box.innerText ?? box.textContent ?? "";
+  // A gap that is narrower than most word spaces and has no space in the page's text. An
+  // address on both sides of it is read as one.
+  const thin = "\u2009";
+  // What stands between two pieces of text, by where they are on screen: styles such as
+  // inline-block and flex split elements that a person reads as one word, and the reverse.
+  function separator(before, after, space, broke) {
+    if (!before) return "";
+    const height = Math.min(before.height, after.height);
+    const sameRow = Math.min(before.bottom, after.bottom) - Math.max(before.top, after.top) > height / 2;
+    const gap = Math.max(before.left, after.left) - Math.min(before.right, after.right);
+    if (sameRow && gap < height * (space && !broke ? 0.05 : 0.12)) return "";
+    const apart = space || gap >= height * 0.35 ? " " : thin;
+    if (broke) return sameRow && gap < height * 1.5 ? apart : "\n";
+    // Without a space, text that continues on the next row was wrapped inside a word.
+    return sameRow || space ? apart : "";
   }
-  // What each displayed text says about the account: true, false, or nothing. Any address is a
-  // sign. Another kind of username can be an ordinary word, so it counts only as an element's
-  // whole text, and never as a sign of another account.
-  function textSigns(el, username) {
-    const own = [...(el.childNodes ?? [])].filter(node => node.nodeType === 3).map(node => node.data).join("");
-    const whole = normalized(own) === username;
-    if (!whole && !own.includes("@")) return [];
-    // A contact link names the site's address, not the account.
-    if (/^mailto:/i.test(el.closest?.("a[href]")?.getAttribute("href") ?? "")) return [];
-    const text = lineText(el), found = addresses(text);
+  // For screen readers only: a box of at most one pixel that hides the rest.
+  function clipped(el, css) {
+    const box = el.getBoundingClientRect();
+    return css.overflow !== "visible" && (box.width <= 1 || box.height <= 1);
+  }
+  // The displayed lines of a document and its open shadow roots.
+  function displayedLines(doc, rendered) {
+    const view = doc.defaultView ?? globalThis;
+    let text = "", last = null, space = false, broke = false;
+    function add(node) {
+      const {data} = node, start = data.search(/\S/);
+      if (start < 0) { space ||= data !== ""; return; }
+      const range = doc.createRange();
+      range.setStart(node, start); range.setEnd(node, data.trimEnd().length);
+      const boxes = [...range.getClientRects()].filter(box => box.width > 0 && box.height > 0);
+      if (!boxes.length) return;
+      text += separator(last, boxes[0], space || start > 0, broke) + data.trim().replace(/\s+/g, " ");
+      last = boxes.at(-1); space = /\s$/.test(data); broke = false;
+    }
+    function walk(el, shown) {
+      const css = view.getComputedStyle(el), {display} = css;
+      if (display === "none") return;
+      // A contact link names the site's address, not the account.
+      const contact = el.tagName === "A" && /^mailto:/i.test(el.getAttribute("href") ?? "");
+      if (el.tagName === "BR" || contact || clipped(el, css)) { broke = true; return; }
+      const inline = /^(inline|contents|ruby)/.test(display);
+      // An element with display: contents has no box of its own.
+      if (display !== "contents") shown = rendered(el);
+      broke ||= !inline;
+      const slotted = el.tagName === "SLOT" ? el.assignedNodes({flatten: true}) : [];
+      for (const node of slotted.length ? slotted : (el.shadowRoot ?? el).childNodes) {
+        if (node.nodeType === 3) { if (shown) add(node); } else if (node.nodeType === 1) walk(node, shown);
+      }
+      broke ||= !inline;
+    }
+    walk(doc.documentElement, true);
+    return text.split("\n");
+  }
+
+  // "Signed in as admin", "You are logged in as admin. Not you?", "Username: admin". Only at the
+  // start of a sentence, so that "You must be signed in as admin" states nothing.
+  const statement = new RegExp("(?:^|[.!?,;:|\u00b7\u2022]\\s+|\\s[-\u2013\u2014]\\s+)(?:" +
+    "(?:you(?: are|['\u2019]re) )?(?:(?:currently|already|now) )?(?:signed|logged|signing|logging)[ -]in as:?\\s|" +
+    "(?:(?:je|u) bent |du bist |sie sind )?(?:ingelogd|aangemeld|eingeloggt|angemeldet) als:?\\s|" +
+    "(?:user ?name|user|account|gebruikersnaam|gebruiker|benutzername|benutzer|konto)\\s?:)(?=(.*)$)", "gu");
+  // What can follow the name on its line: a way out, or where the account is signed in.
+  const aside = /\s+(?:(?:on|at|to|with|via|for|op|bij|bei|auf|mit)\s|not (?:you|\S+\?)|switch|change|sign ?out|log ?out|use (?:another|a different)|niet (?:jij|u)|nicht (?:du|sie)|uitloggen|afmelden|abmelden|wechseln|wijzig).*$/u;
+  // "Signed in as an administrator, you can ..." describes a role.
+  const role = /^(?:an?|the|another|someone|somebody|een|ein|eine|einen)\b/u;
+  const greeting = /^(?:welcome(?: back|(?! back))|hi|hello|hey|welkom(?: terug|(?! terug))|hallo|willkommen(?: zur\u00fcck|(?! zur\u00fcck)))[,!]?\s+/u;
+  // What one line says about the account: true, false, or nothing.
+  function lineSigns(line, username) {
+    const found = addresses(line.replaceAll(thin, ""));
     if (found.length) return found.map(address => address === username);
-    const edge = "[\\p{L}\\p{N}_@+\\-]", literal = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return whole && new RegExp(`(?<!${edge}|${edge}\\.)${literal}(?!${edge}|\\.${edge})`, "u").test(normalized(text)) ? [true] : [];
+    const is = name => name === username || name.replace(/[\s.,!?;:\u2026\u25be\u25bc\u203a]+$/u, "") === username;
+    const names = text => is(text) || is(text.replace(aside, ""));
+    const words = normalized(line), signs = [];
+    for (const [, rest] of words.matchAll(statement)) {
+      const stated = rest.trim(), name = stated.split(/[.,;!?\u2026]+(?:\s|$)|\s[|\u00b7\u2022\u2013\u2014-]\s|\s*\(/u)[0].trim();
+      const inBrackets = stated.match(/^[^()]*\(([^()]+)\)/u)?.[1];
+      if (names(stated) || names(name) || (inBrackets && is(inBrackets.trim()))) signs.push(true);
+      else if (name && !role.test(name)) signs.push(false);
+    }
+    if (signs.length) return signs;
+    // The name alone, maybe after a greeting or beside its initial. A username can be an
+    // ordinary word, and a greeting can show a person's name, so other text says nothing.
+    const alone = words.replace(greeting, "");
+    return names(alone) || (alone[0] === username[0] && names(alone.replace(/^\S\s+/u, ""))) ? [true] : [];
   }
   function showsAccount({roots, allInputs, classify, visible, rendered}, expected) {
     const username = normalized(expected);
@@ -809,7 +873,9 @@ globalThis.__vaultFillPlan = (() => {
         const value = normalized(el.getAttribute?.(name));
         if (value) signs.push(value === username);
       }
-      signs.push(...textSigns(el, username));
+    }
+    for (const doc of roots) {
+      if (doc.documentElement) for (const line of displayedLines(doc, rendered)) signs.push(...lineSigns(line, username));
     }
     return signs.length > 0 && signs.every(Boolean);
   }
@@ -827,9 +893,11 @@ globalThis.__vaultFillPlan = (() => {
       !Number.isFinite(credential.expiresAt) || credential.expiresAt <= Date.now() || (targets.length > 1 && targets.length !== credential.code.length))) {
       return {error: "The code expired or its fields changed. Click Vault again."};
     }
+    // An automatic fill has confirmed the username field. Its text stays exactly as it is.
+    const username = el => options.automaticPassword ? el.value : credential.username;
     const assignments = targets.map((el, i) => [el, mode === "code"
       ? (targets.length === 1 ? credential.code : credential.code[i])
-      : classify(el) === "password" ? credential.password : credential.username]).filter(([, value]) => typeof value === "string");
+      : classify(el) === "password" ? credential.password : username(el)]).filter(([, value]) => typeof value === "string");
     if (assignments.some(([el, value]) => keepsText(el, value, selection))) return {error: "The field already contains text. Clear it to choose another login."};
     if (!assignments.length) return {error: "This login does not contain the value this form needs."};
     const splitCode = mode === "code" && targets.length > 1 ? credential.code : undefined;

@@ -44,21 +44,39 @@ expected account and none of another:
 | Visible username input | Its value, also when editable, read-only or disabled. An empty one is a conflict |
 | Hidden or `aria-hidden` input | An `email` type, a `username` or `email` autocomplete token, or a name or id that ends in an account word (`user[email]`, `hiddenEmail`, `identifier`). An empty one says nothing |
 | `data-email`, `data-identifier` | The attribute of a displayed element |
-| Displayed text | Every address in it, whole. Text with `aria-hidden` counts: people see it |
+| Displayed text | Every address in it, whole, and every statement such as "Signed in as admin". Text with `aria-hidden` counts: people see it |
 
-- Text is read as a line on screen (`innerText`), so `evil-` and `user@example.com` in two
-  elements are one other address. `user@example.com.evil.com` and a masked address are others too.
-- A `mailto:` link names a contact, not the account.
-- A username that is not an address can be an ordinary word. It counts only when it is the whole
-  text of an element and stands alone on its line. Such text is never a conflict.
+- Text is read as lines on screen, from the position of each piece of text (`Range.getClientRects`)
+  and not from the style of its element. `evil-` beside `user@example.com` is one other address,
+  also when either is an inline-block or a flex item. So are `user@example.com` beside `.evil.com`
+  and a masked address. A gap that is narrower than most word spaces, without a space in the page's
+  text, still joins an address.
+- Text for screen readers only (a clipped box of at most one pixel) is not displayed text. A
+  `mailto:` link names a contact, not the account.
+- A statement starts a sentence: "Signed in as", "You are logged in as", "Username:" and the like,
+  in English, Dutch and German. The stated name must be the username. **Any other name is a
+  conflict**, also a person's name, unless the username follows it in brackets. "Signed in as an
+  administrator" names a role and says nothing.
+- A username that is not an address can be an ordinary word. Without a statement it counts only
+  when it stands alone on its line, maybe after a greeting or beside its initial. A greeting with
+  another name, and other prose, say nothing.
+
+An editable username field in the password form keeps its text exactly, also in another letter
+case. Only the password is written.
 
 ## Once
 
 The first step is used up before the form is submitted: `nextPassword` and the typed username are
 cleared, and `recent` stays for the code step. It is also used up when the page had the password
-and the fill then failed, or when the page was gone before it could answer. A wrong password that
+and the fill then failed, or when the page gave no answer. A wrong password that
 reloads or redraws the page finds nothing to continue. The attempt guard per document stays. Only
 a new step 1 by the user permits another automatic password.
+
+Safari's broker keeps the first step until a commit reaches it, and one native message can fail.
+The background script therefore marks the tab as used in `storage.session` **before** it hands a
+login to the page. The mark holds no account. It survives a failed commit, a reload and an unloaded
+script. Only these remove it: an answer from the page that it got no password, a committed
+username-only pick, a typed username that Vault has confirmed, or closing the tab.
 
 A refusal before the page had the password (locked, `none`, another account, no account) keeps the
 first step, so that the picker is narrowed. The worker answers `{filled: false}` without a message
@@ -71,6 +89,7 @@ and `inline.js` opens the picker without a second request.
   picker. So does a hidden field with an account name and another value.
 - Any form with one username field looks like a step 1 (note 70). Its username can then continue on
   a password page of the same origin that shows the same account.
+- Text that a style sheet generates (`::before`, `::after`) is not read.
 - Closed shadow roots and frames of another origin are not read.
 - SSO on another origin is not followed.
 
