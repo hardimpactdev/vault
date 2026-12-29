@@ -631,7 +631,9 @@ test("no other fill replaces text", () => {
   refused(typed, {replaceUsernameToken: "other"});
   refused(typed, {...pick, automaticPassword: true});
   // The automatic check ignores case, so this is the right account; its text still stays.
-  refused([{...typed[0], stored: "PUBLIC@example.com"}, typed[1]], {...pick, automaticPassword: true});
+  const same = page([{...typed[0], stored: "PUBLIC@example.com"}, typed[1]]).inputs; anchored(same[0]);
+  try { assert.equal(pageFields("login", location.href, login, {...pick, automaticPassword: true}).filled, true); } finally { delete globalThis.__vaultInline; }
+  assert.deepEqual([same[0].stored, same[0].events, same[1].stored], ["PUBLIC@example.com", [], login.password]);
   refused(typed, pick, inputs => inputs[1]); refused(typed, pick, () => ({})); refused(typed, pick, () => null);
   // The username may be replaced; a password the user typed may not, and nothing is written.
   refused([typed[0], {...typed[1], stored: "typed-secret"}], pick);
@@ -666,4 +668,14 @@ test("an obsolete pick writes nothing, not even into an emptied field", () => {
       assert.deepEqual(pageFields("login", location.href, login, {...pick, pickedEdit: 2}), {filled: true});
     }
   } finally { delete globalThis.__vaultInline; }
+});
+
+test("an automatic password works from inputs alone, without a document body", () => {
+  const password = {type: "password", autocomplete: "current-password", stored: ""};
+  for (const [account, filled] of [[{type: "hidden", name: "identifier", stored: "PUBLIC@example.com"}, true], [{type: "email", name: "identifier", hidden: true, stored: login.username}, true],
+    [{type: "text", name: "identifier", readOnly: true, stored: login.username}, true], [{type: "hidden", name: "identifier", stored: "other@example.com"}, false], [{type: "hidden", name: "csrf", stored: login.username}, false]]) {
+    const {inputs} = page([account, password]); assert.equal(document.body, undefined);
+    assert.equal(pageFields("login", location.href, login, {automaticPassword: true}).filled === true, filled, JSON.stringify(account));
+    assert.equal(inputs[1].stored, filled ? login.password : ""); assert.equal(inputs[0].stored, account.stored);
+  }
 });

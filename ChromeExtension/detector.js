@@ -49,7 +49,12 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
   };
   function visible(el, account = false) {
     if (!el?.getClientRects || (!account && (el.disabled || el.readOnly)) || el.type === "hidden" ||
-        attr(el, "aria-hidden") === "true" || !el.getClientRects().length) return false;
+        attr(el, "aria-hidden") === "true") return false;
+    return rendered(el);
+  }
+  // On screen, also when aria-hidden: people still see that text.
+  function rendered(el) {
+    if (!el?.getClientRects?.().length) return false;
     const css = style(el);
     if (css.visibility !== "visible" || css.display === "none" || (Number(css.opacity) === 0 && !otpOverlay(el))) return false;
     for (let node = nodeParent(el); node; node = nodeParent(node)) {
@@ -284,5 +289,5 @@ globalThis.__vaultDetectFields = function detectFields(root = document) {
     group.fields.push(el);
   }
   const cardForms = cardGroups.filter(group => group.fields.some(el => cardRole(el) === "cc-number")).map(group => group.fields);
-  return {roots, allInputs, inputs, passwords, usernames, codeFields, codeTargets, cardFields, cardForms, classify, visible, cardRole};
+  return {roots, allInputs, inputs, passwords, usernames, codeFields, codeTargets, cardFields, cardForms, classify, visible, rendered, cardRole};
 };

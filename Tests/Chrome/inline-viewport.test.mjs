@@ -11,7 +11,7 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 8));
 
 // Models the measured iOS WebKit behavior: with the keyboard open, fixed CSS
 // top:195px produced client top:-60px (visualViewport.offsetTop was 255px).
-function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, username = false, height = 397, top = 384, open, safari = false, values = {}, fieldHeight = 40, wrapper} = {}) {
+function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, username = false, height = 397, top = 384, open, safari = false, values = {}, fieldHeight = 40, wrapper, automatic} = {}) {
   const f = otpOverlayFixture(), requests = [], events = new Map(), windowEvents = new Map();
   let receive, mutation, covered = false, parentOpacity = "1";
   const viewport = {offsetLeft: offsetX, offsetTop: offsetY, width: 393, height,
@@ -61,6 +61,7 @@ function fixture({webkit = true, offsetX = 0, offsetY = 255, card = false, usern
     chrome: {runtime: {id: "test", getManifest: () => ({version: "fixture"}), getURL: p => `chrome-extension://test/${p}`,
       async sendMessage(message) { requests.push(message);
         if (message.action === "open-inline" && open) await open;
+        if (message.action === "automatic-login" && automatic) return automatic;
         return message.action === "open-inline" ? {token: "public-token"} : {}; },
       onMessage: {addListener(fn) {receive = fn;}, removeListener() {}}}},
     MutationObserver: class {constructor(fn) {mutation = fn;} observe() {} disconnect() {}},
@@ -596,4 +597,16 @@ test("a username picker follows its field to a code, and closes when there is no
   }
   // A field that is only disabled while the page works keeps its picker.
   const h = await openUsernamePicker(); h.become({disabled: true}); assert.equal(h.requests.length, 0); h.scope.__vaultInline.dispose();
+});
+
+test("a refused automatic password asks once and opens the password picker without a message", async () => {
+  for (const safari of [false, true]) {
+    const f = fixture({automatic: {filled: false}, safari}); await pause(); f.mutate(); await new Promise(resolve => setTimeout(resolve, 200));
+    const sent = f.requests.filter(r => ["automatic-login", "open-inline"].includes(r.action));
+    assert.deepEqual(sent.map(r => r.action), ["automatic-login", "open-inline"]);
+    assert.equal(sent[1].field, "password"); assert.equal("feedback" in sent[1], false); assert.equal(f.hosts.at(-1).isConnected, true);
+    f.scope.__vaultInline.dispose();
+  }
+  const f = fixture({automatic: {filled: true}}); await pause();
+  assert.equal(f.requests.some(r => r.action === "open-inline"), false); f.scope.__vaultInline.dispose();
 });

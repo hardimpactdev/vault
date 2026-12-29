@@ -89,6 +89,74 @@ async function runDetectionFixtures(fixtures, inlineSource) {
   document.querySelector("input").placeholder = "Postal code";
   assert(__vaultDetectFields().codeTargets.length === 0, "Postal code is not an OTP");
   results.push("safety-and-replacement");
+  // A password step without a username field: a chip and a hidden identifier (security-review/71).
+  const automatic = change => {
+    mount("step2-chip"); change?.(document.getElementById("chip"), document.getElementById("hiddenEmail"));
+    const filled = Boolean(fill("login", {automaticPassword: true}).filled);
+    assert(document.getElementById("secret").value === (filled ? credential.password : ""), "A refusal leaves the password empty");
+    return filled;
+  };
+  assert(automatic(), "Chip and hidden identifier"); assert(automatic(chip => chip.remove()), "Hidden identifier alone");
+  assert(automatic((chip, input) => input.remove()), "Chip alone"); assert(automatic((chip, input) => { input.remove(); chip.innerHTML = "Signed in as <b>public@</b><i>example.com</i>."; }), "An address split over inline elements reads as one");
+  for (const [name, change] of Object.entries({
+    "other chip": chip => { chip.textContent = "other@example.com"; }, "other hidden identifier": (chip, input) => { input.value = "other@example.com"; },
+    "other data-email": chip => { chip.dataset.email = "other@example.com"; }, "longer local part": chip => { chip.innerHTML = "<b>evil-</b><span>public@example.com</span>"; },
+    "longer domain": chip => { chip.textContent = "public@example.com.evil.com"; }, "invisible chip only": (chip, input) => { input.remove(); chip.style.visibility = "hidden"; },
+    "transparent chip only": (chip, input) => { input.remove(); chip.parentElement.style.opacity = "0"; }, "nothing": (chip, input) => { chip.remove(); input.remove(); },
+    "other aria-hidden chip": chip => { chip.textContent = "other@example.com"; chip.setAttribute("aria-hidden", "true"); },
+  })) assert(!automatic(change), name);
+  // Real layout: what a person reads as one address is one, however it is styled.
+  const block = style => `<span style="display:${style}">`;
+  const heading = (html, value) => automatic((chip, input) => { chip.parentElement.outerHTML = `<div id="shown">${html}</div>`; if (value) input.value = value; else input.remove(); });
+  for (const [name, html] of Object.entries({
+    "inline-block prefix": `evil-${block("inline-block")}public@example.com</span>`, "inline-block suffix": `${block("inline-block")}public@example.com</span>.evil.com`,
+    "inline-flex prefix": `evil-${block("inline-flex")}public@example.com</span>`, "two boxes": `${block("inline-block")}evil-</span>${block("inline-block")}public@example.com</span>`,
+    "flex items": `<div style="display:flex"><span>evil-</span> <span>public@example.com</span></div>`, "wrapped": `<div style="width:60px">evil-${block("inline-block")}public@example.com</span></div>`,
+    "floats": `<div style="float:left">evil-</div><div style="float:left">public@example.com</div>`, "contents": `evil-${block("contents")}public@example.com</span>`,
+  })) { assert(!heading(html), `${name} alone`); assert(!heading(html, "public@example.com"), `${name} beside a matching input`); }
+  for (const [name, html] of Object.entries({
+    "inline-block": `Signed in as ${block("inline-block")}public@example.com</span>`, "avatar": `<div style="display:flex;gap:12px"><span>P</span><span>public@example.com</span></div>`,
+    "inline avatar": `<span style="display:inline-block;margin-right:12px">P</span>${block("inline-block")}public@example.com</span>`, "line break": "public@example.com<br>Not you?", "block below": "public@example.com<div>Not you?</div>",
+    "contents": `${block("contents")}public@example.com</span>`, "screen reader text": `<span style="position:absolute;width:1px;height:1px;overflow:hidden">Account</span>${block("inline-block")}public@example.com</span>`,
+  })) { assert(heading(html), `${name} alone`); assert(heading(html, "public@example.com"), `${name} beside a matching input`); }
+  // A username that is no address.
+  const admin = (html, value) => {
+    mount("step2-chip"); document.getElementById("chip").parentElement.outerHTML = html;
+    const input = document.getElementById("hiddenEmail"); if (value) input.value = value; else input.remove();
+    return Boolean(__vaultPageFields("login", location.href, {...credential, username: "admin"}, {automaticPassword: true}).filled) && document.getElementById("secret").value === credential.password;
+  };
+  for (const html of ["<h2>Signed in as admin</h2>", "<p>Signed in as <b>admin</b>. <a href='#'>Not you?</a></p>", "<div style='display:flex;gap:4px'><span>Signed in as</span><span>admin</span></div>", "<div style='width:70px'>Signed in as <b>admin</b></div>", "<div>admin</div>"])
+    assert(admin(html) && admin(html, "admin"), html);
+  for (const html of ["<h2>Signed in as guest</h2>", "<h2>Signed in as administrator</h2>", "<h2>Signed in as <span style='display:inline-block'>evil-</span><span style='display:inline-block'>admin</span></h2>", "<div style='display:flex;gap:4px'><span>Signed in as</span><span>guest</span></div>"])
+    assert(!admin(html) && !admin(html, "admin") && !document.getElementById("secret").value, html);
+  // The name in a prompt, below its words, beside other items, and as the value of a field.
+  const layouts = {
+    prompt: name => `<h2>Enter your password for <strong>${name}</strong></h2>`, "plain prompt": name => `<h2>Enter your password for ${name}</h2>`,
+    below: name => `<div><div>Signed in as</div><div>${name}</div></div>`, "line break": name => `<p>Signed in as<br>${name}</p>`, list: name => `<dl><dt>Username:</dt><dd>${name}</dd></dl>`,
+    header: name => `<div style="display:flex;gap:12px"><b>Example</b><span>Signed in as ${name}</span></div>`, "far side": name => `<div style="display:flex;justify-content:space-between"><span>Signed in as</span><span>${name}</span></div>`,
+    field: name => `<div><label>Username: <input autocomplete="username" readonly value="${name}"></label> <a href="/change">Edit</a></div>`,
+    "field and button": name => `<div style="display:flex;gap:8px"><label>Username: <input autocomplete="username" readonly value="${name}"></label><button type="button">Modify</button></div>`,
+    "field below": name => `<div><label for="shown-user">Username:</label><br><input id="shown-user" autocomplete="username" readonly value="${name}"> <a href="/change">Edit</a></div>`,
+  };
+  for (const [name, layout] of Object.entries(layouts)) {
+    assert(admin(layout("admin")) && admin(layout("admin"), "admin"), `${name}: admin`);
+    for (const other of ["guest", "administrator", "evil-admin"]) assert(!admin(layout(other)) && !admin(layout(other), "admin") && !document.getElementById("secret").value, `${name}: ${other}`);
+  }
+  assert(!admin(`${layouts.field("admin")}<p>Signed in as guest</p>`), "A field and another statement");
+  for (const role of ["security", "help"]) for (const words of ["Signed in as", "Username:"]) assert(!admin(`<h2>${words} ${role}</h2>`) && !admin(`<h2>${words} ${role}</h2>`, "admin"), `${words} ${role}`);
+  for (const html of ["<h2>Enter your password for <strong>admin</strong><span>2</span></h2>", "<h2>Enter your password for <span>evil-</span><strong>admin</strong></h2>", "<p>Continue as <strong>admin</strong><span>2</span></p>"]) assert(!admin(html), html);
+  for (const html of ["<p><b>admin</b>'s password</p>", "<p>Continue as <b>admin</b></p>", "<p>Password for the <b>admin</b> account</p>"]) assert(admin(html) && admin(html, "admin"), html);
+  const linked = (name, rest = "") => `<p>Signed in as <a href="/profile">Operations Team</a> (${name})${rest}</p>`;
+  assert(admin(linked("admin")) && admin(linked("admin"), "admin"), "Linked name and username in brackets"); assert(admin(`<div style="width:120px">${linked("admin")}</div>`), "Wrapped linked name");
+  for (const html of [linked("guest"), linked("administrator"), linked("admin", " Username: guest"), linked("admin") + "<p>Username: guest</p>", `<p>Signed in as <a href="/profile">guest</a> <a href="/switch">Switch</a> (admin)</p>`]) assert(!admin(html) && !admin(html, "admin"), html);
+  const email = "public@example.com";
+  for (const html of [`<header>Username: guest</header><main><div>${email}</div></main>`, `<header>Signed in as guest</header><main><div>${email}</div></main>`, `<div><div>Username: guest</div><div>${email}</div></div>`]) assert(!heading(html) && !heading(html, email), html);
+  for (const html of [`<div>Signed in as Ada Lovelace</div><div>${email}</div>`, `<div>Signed in as</div><div>Ada Lovelace</div><div>${email}</div>`, `<p>Signed in as <b>Ada Lovelace</b><br>${email}</p>`]) assert(heading(html) && heading(html, email), html);
+  for (const html of ["<h2>Sign in to the <strong>admin</strong> panel</h2>", "<p>The <b>admin</b> panel</p>", "<p>You must be signed in as <b>admin</b> to change this.</p>", "<p>The admin panel</p>", "<p>You must be signed in as admin to change this.</p>"]) assert(!admin(html) && admin(html, "admin"), html);
+  // The page keeps the letter case the user typed.
+  mount("cloudflare-password"); const typedEmail = document.querySelector("input[type=email]"); typedEmail.readOnly = false; typedEmail.value = "PUBLIC@example.com";
+  assert(fill("login", {automaticPassword: true}).filled && typedEmail.value === "PUBLIC@example.com" && document.getElementById("password").value === credential.password, "Editable username in another letter case");
+  results.push("step2-account-chip", "step2-account-text");
   mount("no-form");
   await mountFrame();
   assert(__vaultDetectFields().passwords.length === 1 && fill().filled, "Same-origin iframe fill");

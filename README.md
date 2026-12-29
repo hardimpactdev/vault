@@ -299,7 +299,9 @@ implicitly enabled. Embedded login frames are not supported in this first versio
 On a login with separate username and password steps, the password picker in Chrome and
 Safari shows the logins for the username you picked or submitted on the first step.
 **Show all** lists the website's other logins. See
-[the step-1 username note](security-review/70-step1-username.md).
+[the step-1 username note](security-review/70-step1-username.md). If Vault is unlocked, exactly one
+login of that website has the username and the page shows that account, Vault fills and submits the
+password step once. See [the automatic password note](security-review/71-step2-automatic-password.md).
 
 Mac Safari shares the existing desktop/Chrome SDK session through a separate,
 App Group Unix socket. Both endpoints authenticate the peer's audit token and exact
@@ -360,7 +362,8 @@ The Mac uses one desktop/Chrome unlock session with authenticated local
 IPC. Settings offers app-switch, 5-minute, 15-minute (default), 1-hour, or explicit
 locking. Sleep, screen lock, closing Vault, and quitting always lock. The inline
 Chrome picker shows compact entry rows and dismisses on outside focus. Selecting
-a username carries that account through a one-shot password step and OTP filling.
+a username, or submitting one yourself, carries that account through a one-shot password step
+and OTP filling.
 Chrome can submit both login and verification-code forms after filling when the
 submit action is safe and unambiguous. Passive
 suggestions never prompt for Touch ID; explicit unlock shows the biometric prompt

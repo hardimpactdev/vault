@@ -7,7 +7,7 @@ import {webcrypto} from 'node:crypto';
 // `store` is Safari's session storage: it outlives an unloaded background script.
 function fixture(store={}) {
   const tab = {id: 7, active: true, url: 'https://id.laravel.com/login'};
-  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, updated, removed, onNative, visible = true, outcome = null;
+  let documentID = 'public-document', onMessage, onConnect, nativeStatus = 'suggestions', nativeFails = false, poll, updated, removed, onNative, visible = true, outcome = null, silent = false;
   const requests = [], injections = [], replies = [], refreshed = [], messages = [], timers = new Set();
   const api = {
     storage: {session: {async get(key){return {[key]:store[key]};},async set(values){Object.assign(store,values);},async remove(key){delete store[key];}}},
@@ -23,6 +23,7 @@ function fixture(store={}) {
         if (r.action === 'continue') return {id:r.id,status:nativeStatus === 'ok' ? 'ok':'none',token:'receipt',itemID:'second',credential:{mode:r.mode,password:'public-password',code:'123456',expiresAt:Date.now()+30000}};
         if (r.action === 'select') return {id:r.id,status:'ok',token:'receipt',itemID:'second',credential:{mode:r.mode,password:'public-password'}};
         if (r.action === 'commit') return {id:r.id,status:'committed'};
+        if (r.action === 'remember-username') return {id:r.id,status:r.username ? 'remembered' : 'forgotten'};
         return {id:r.id,status:'unlocked'};
       }},
     tabs: {get:async()=>({...tab}),sendMessage:async(id,m)=>{messages.push(m);return {visible}},onRemoved:{addListener:f=>removed=f},onUpdated:{addListener:f=>updated=f}},
@@ -31,6 +32,7 @@ function fixture(store={}) {
       if (!args) return [{result:{document:documentID,url:tab.url,visible:true}}];
       injections.push(args);
       if (args[1].startsWith('inspect')) return [{result:{mode:args[1].includes('code')?'code':'login'}}];
+      if (silent) return [{result:null}];
       if (outcome) return [{result:outcome}];
       return [{result:args[1]==='submit-login'?{submitted:true}:{filled:true,loginStage:'username',canSubmit:true}}];
     }}
@@ -48,7 +50,7 @@ function fixture(store={}) {
     onConnect(port);return {send:m=>message?.(m),drop:()=>disconnect(),disconnected:()=>disconnected};
   }
   return {tab,store,requests,injections,replies,refreshed,messages,send,connect,setDocument:v=>documentID=v,setStatus:v=>nativeStatus=v,
-    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,poll:()=>poll(),updated:(...args)=>updated(...args),removed:id=>removed(id),
+    setNativeFailure:v=>nativeFails=v,setNative:f=>onNative=f,setVisible:v=>visible=v,setOutcome:v=>outcome=v,setSilent:v=>silent=v,poll:()=>poll(),updated:(...args)=>updated(...args),removed:id=>removed(id),
     dispose(){for(const id of timers)clearTimeout(id)}};
 }
 const tick = () => new Promise(r=>setTimeout(r,20));
@@ -500,4 +502,109 @@ test('an offer is handed over only to its own document, and not kept when no pic
       assert.equal(f.held.size,left,JSON.stringify([extra,from]));
     } finally {f.dispose()}
   }
+});
+
+// The automatic password step (security-review/71). `continues` is what Vault answers, once.
+function automaticStep(outcome, continues = {status:'ok',token:'receipt',itemID:'second',credential:{mode:'login',username:'public',password:'public-password'}}) {
+  const f=fixture();let committed=false;f.setOutcome(outcome);
+  f.setNative(r=>{if(r.action==='commit'){committed=true;return {status:'committed'};}
+    if(r.action==='continue')return committed?{status:'none'}:structuredClone(continues);});
+  f.actions=()=>f.requests.map(r=>r.action==='commit'?`commit ${r.stage}`:r.action);
+  return f;
+}
+test('a verified step-2 password fills, commits before submission, and is not sent again',async()=>{
+  const f=automaticStep({filled:true,loginStage:'password',canSubmit:true});try {
+    await f.send({action:'remember-step1-username',username:'public',time:Date.now()});
+    assert.equal((await f.send({action:'automatic-login'})).filled,true);
+    assert.deepEqual(f.actions(),['remember-username','continue','commit password']);
+    assert.equal(f.requests[1].allowUnlock,false);
+    const [fill,submit]=f.injections.filter(args=>!args[1].startsWith('inspect'));
+    assert.equal(fill[4].automaticPassword,true);assert.equal(submit[1],'submit-login');
+    // The wrong password: the same document asks no more, a new one gets nothing.
+    assert.equal((await f.send({action:'automatic-login'})).filled,false);assert.equal(f.requests.length,3);
+    f.setDocument('after-reload');assert.equal((await f.send({action:'automatic-login'})).filled,false);
+    assert.equal(f.injections.filter(args=>args[1]==='login').length,1);
+    // A new first step may continue in the same document.
+    f.setDocument('public-document');await f.send({action:'remember-step1-username',username:'public',time:Date.now()});
+    const before=f.requests.length;await f.send({action:'automatic-login'});assert.deepEqual(f.actions().slice(before).at(-1),'continue');
+  } finally {f.dispose()}
+});
+test('a locked, missing or refused step-2 login fills nothing and sends no message',async()=>{
+  for(const status of ['locked','none']) {
+    const f=automaticStep({filled:true},{status});try {
+      assert.equal((await f.send({action:'automatic-login'})).filled,false);assert.deepEqual(f.actions(),['continue']);
+      assert.equal(f.injections.some(args=>args[1]==='login'),false);assert.equal(f.messages.length,0);
+    } finally {f.dispose()}
+  }
+  const f=automaticStep({error:'This page is for a different account. Choose a login.'});try {
+    assert.equal((await f.send({action:'automatic-login'})).filled,false);await tick();
+    assert.deepEqual(f.actions(),['continue','cancel']);assert.equal(f.messages.length,0);
+    assert.equal(f.injections.some(args=>args[1]==='submit-login'),false);
+  } finally {f.dispose()}
+});
+test('a page that had the password and then failed uses the first step up',async()=>{
+  const f=automaticStep({error:'The form changed.',delivered:true});try {
+    await f.send({action:'automatic-login'});assert.deepEqual(f.actions(),['continue','commit password']);
+    f.setDocument('after-reload');await f.send({action:'automatic-login'});
+    assert.equal(f.injections.filter(args=>args[1]==='login').length,1);
+  } finally {f.dispose()}
+});
+
+// A broker that keeps the first step until a commit reaches it, as the real one does.
+function firstStepBroker(f,{lost=()=>false}={}) {
+  const broker={step:null,recent:false,continued:0};
+  f.setNative(r=>{
+    if(r.action==='commit'){if(lost(r))throw new Error('Could not reach Vault.');broker.step=r.stage==='username'?'pick':null;broker.recent=true;return {status:'committed'};}
+    if(r.action==='remember-username'){if(lost(r))throw new Error('Could not reach Vault.');broker.step='typed';broker.recent=false;return {status:'remembered'};}
+    if(r.action==='continue'&&r.mode==='code')return broker.recent&&!broker.step?{status:'ok',token:'receipt',itemID:'second',credential:{mode:'code',code:'123456',expiresAt:Date.now()+30000}}:{status:'none'};
+    if(r.action==='continue'){if(!broker.step)return {status:'none'};broker.continued++;return {status:'ok',token:'receipt',itemID:'second',credential:{mode:'login',username:'public',password:'public-password'}};}
+  });
+  return broker;
+}
+const typeStepOne=f=>f.send({action:'remember-step1-username',username:'public',time:Date.now()});
+async function pickStepOne(f) {
+  f.setOutcome({filled:true,loginStage:'username'});
+  const {token}=await f.send({action:'open-inline',mode:'login',field:'username'}),port=f.connect(token);
+  port.send({action:'load'});await tick();port.send({action:'select',itemID:'second'});await tick();
+}
+const injected=f=>f.injections.filter(args=>args[1]==='login').length;
+test('a password whose commit never reaches Vault is not sent again without a new first step',async()=>{
+  for(const [name,start] of [['typed',typeStepOne],['picked',pickStepOne]]) for(const outcome of [{filled:true,loginStage:'password',canSubmit:true},{error:'The form changed.',delivered:true},'silent']) {
+    let failing=false;const f=fixture(),broker=firstStepBroker(f,{lost:r=>failing&&r.action==='commit'});let g;try {
+      await start(f);await tick();assert.equal(broker.step,name==='typed'?'typed':'pick');const before=injected(f);
+      failing=true;f.setOutcome(outcome==='silent'?null:outcome);if(outcome==='silent')f.setSilent(true);
+      assert.notEqual((await f.send({action:'automatic-login'})).filled,true);assert.equal(injected(f),before+1);
+      assert.ok(broker.step,'Vault still has the first step');assert.equal(f.injections.some(args=>args[1]==='submit-login'),false);
+      // A redraw in the same document, a reload, and a background script that Safari unloaded.
+      failing=false;f.setSilent(false);f.setOutcome({filled:true,loginStage:'password',canSubmit:true});
+      assert.equal((await f.send({action:'automatic-login'})).filled,false);
+      f.setDocument('after-reload');f.updated(7,{status:'loading'},{url:f.tab.url});assert.equal((await f.send({action:'automatic-login'})).filled,false);
+      assert.equal(injected(f),before+1,name);
+      g=fixture(f.store);const again=firstStepBroker(g);again.step=broker.step;g.setOutcome({filled:true,loginStage:'password',canSubmit:true});
+      assert.equal((await g.send({action:'automatic-login'})).filled,false);assert.equal(injected(g),0);
+      // Only the user's new first step permits another one.
+      await typeStepOne(g);assert.equal((await g.send({action:'automatic-login'})).filled,true);assert.equal(injected(g),1);
+      assert.equal((await g.send({action:'automatic-code'})).filled,true,'the code step follows a committed password');
+    } finally {f.dispose();g?.dispose()}
+  }
+});
+test('a new first step that does not reach Vault renews nothing',async()=>{
+  let failing=false;const f=fixture(),broker=firstStepBroker(f,{lost:()=>failing});try {
+    await typeStepOne(f);await tick();failing=true;f.setOutcome({filled:true,loginStage:'password'});await f.send({action:'automatic-login'});assert.equal(injected(f),1);
+    await typeStepOne(f);await tick();failing=false;f.setDocument('after-reload');
+    assert.equal(broker.step,'typed');assert.equal((await f.send({action:'automatic-login'})).filled,false);assert.equal(injected(f),1);
+  } finally {f.dispose()}
+});
+test('a refusal before the password keeps the first step, and a password the user picked uses it up',async()=>{
+  const f=fixture(),broker=firstStepBroker(f);try {
+    await typeStepOne(f);f.setOutcome({error:'This page is for a different account. Choose a login.'});
+    assert.equal((await f.send({action:'automatic-login'})).filled,false);assert.equal(broker.step,'typed');
+    f.setDocument('account-shown');f.setOutcome({filled:true,loginStage:'password'});assert.equal((await f.send({action:'automatic-login'})).filled,true);assert.equal(broker.step,null);
+  } finally {f.dispose()}
+  const g=fixture(),kept=firstStepBroker(g,{lost:r=>r.action==='commit'});try {
+    await typeStepOne(g);g.setOutcome({filled:true,loginStage:'password'});
+    const {token}=await g.send({action:'open-inline',mode:'login',field:'password'}),port=g.connect(token);
+    port.send({action:'load'});await tick();port.send({action:'select',itemID:'second'});await tick();assert.equal(injected(g),1);
+    g.setDocument('after-reload');assert.equal(kept.step,'typed');assert.equal((await g.send({action:'automatic-login'})).filled,false);assert.equal(injected(g),1);
+  } finally {g.dispose()}
 });

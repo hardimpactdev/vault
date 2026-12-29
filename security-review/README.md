@@ -85,6 +85,7 @@ updated rows.
 | [68](68-inline-login-search.md) | Inline search across every exact-host login in Chrome and Safari: `query`, `totalCount`, Chrome `filter` frames, one-frame row budget |
 | [69](69-live-picker-filter.md) | Live filter while typing, viewport-sized picker, and replacement of typed text only in the username field an inline pick was made for. Changes the settle rule in 58 |
 | [70](70-step1-username.md) | Typed step-1 username kept in memory for one tab and exact origin for five minutes, step-2 password list narrowed to it, guarded **Show all** in Chrome and Safari |
+| [71](71-step2-automatic-password.md) | Automatic password on step 2 after a pick or a typed username: one exact-host login, an account shown by the page and no other, once. Replaces the page check of 14 |
 
 ## Second pass
 

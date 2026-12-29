@@ -15,6 +15,26 @@ let step1Changes = Promise.resolve();
 function changeStep1(change) {
   return step1Changes = step1Changes.then(change).catch(() => log.record("inline", "Could not update the sign-in step."));
 }
+// The active first step of a login in this tab: the username the user submitted, or Vault's
+// pick. Each replaces the other, and both end after five minutes or on another origin.
+async function activeStep1(tabId, origin) {
+  await step1Changes;
+  const typed = await step1.get(tabId, origin);
+  if (typed) return {username: typed.username};
+  const picked = await nextPassword.get(tabId);
+  return picked?.origin === origin ? {itemID: picked.itemID} : null;
+}
+// A password step used the first step up. `recent` stays for the code step.
+async function endStep1(tabId) {
+  await nextPassword.delete(tabId);
+  await changeStep1(() => step1.delete(tabId));
+}
+// A new first step may fill one password again, also in the same document.
+async function allowPasswordAttempt(tabId) {
+  await chrome.storage?.session.remove(`vault-login-attempt:${tabId}`);
+  for (const key of automaticAttempts) if (key.startsWith(`login:${tabId}:`)) automaticAttempts.delete(key);
+}
+const sameUsername = (a, b) => typeof a === "string" && typeof b === "string" && a.trim().toLowerCase() === b.trim().toLowerCase();
 const log = diagnostics(chrome.storage?.session);
 globalThis.addEventListener?.("error", event => log.record("worker", event.error ?? event.message));
 globalThis.addEventListener?.("unhandledrejection", event => log.record("worker", event.reason));
@@ -124,7 +144,8 @@ function nativeOnce(request) {
 function nativeConnectionError(error) {
   return new Error(error?.message ? `Vault connection interrupted: ${error.message}` : "Vault connection closed. Trying again is safe; Chrome does not need to restart.");
 }
-async function fill(tab, forcedMode, choose = false, expectedDocumentID, continuation) {
+// `step` is the first step an automatic password fill continues.
+async function fill(tab, forcedMode, choose = false, expectedDocumentID, step = null) {
   if (!tab?.id || busyNow()) return false;
   const lock = busyLock = {since: Date.now()};
   closeInline(tab.id, undefined, true);
@@ -137,26 +158,35 @@ async function fill(tab, forcedMode, choose = false, expectedDocumentID, continu
     if (!inspection?.documentId || inspection.result?.error) throw new Error(inspection?.result?.error || "Cannot access this page.");
     if (expectedDocumentID && inspection.documentId !== expectedDocumentID) throw new Error("The page changed before code filling.");
     const mode = forcedMode || inspection.result.mode;
-    const selected = continuation ?? await recent.get(tab.id);
+    const selected = step ? null : await recent.get(tab.id);
     // Cards belong to no website, so a recent login never ranks or selects one.
-    const last = !choose && mode !== "card" && selected?.origin === url.origin && Date.now() - selected.time < 300000 ? selected.itemID : null;
+    const last = step ? step.itemID ?? null
+      : !choose && mode !== "card" && selected?.origin === url.origin && Date.now() - selected.time < 300000 ? selected.itemID : null;
     const id = crypto.randomUUID();
     report(tab.id, "");
     // A native card chooser needs only the canonical receiving origin, including its port.
-    response = await native({version: 1, id, url: mode === "card" ? url.origin : tab.url, mode: expectedDocumentID ? `automatic-${mode}` : mode, recentItemID: last, choose, allowUnlock: !expectedDocumentID});
+    response = await native({version: 1, id, url: mode === "card" ? url.origin : tab.url, mode: expectedDocumentID ? `automatic-${mode}` : mode, recentItemID: last, choose, allowUnlock: !expectedDocumentID,
+      ...(step?.username ? {usernameHint: step.username} : {})});
     if (response?.id === id && response.status === "locked") throw new Error(mode === "card" ? "Unlock Vault to fill this card." : mode === "code" ? "Unlock Vault to fill this code." : "Unlock Vault to continue this login.");
     if (response?.id !== id || response?.status !== "ok") throw new Error(response?.message || "Filling cancelled.");
     const current = await chrome.tabs.get(tab.id);
     if (!current.active || current.url !== tab.url) throw new Error("The tab changed. Click Vault again on the intended page.");
-    if (expectedDocumentID && response.itemID !== last) throw new Error("The login account changed. Choose a login.");
+    if (step) {
+      const active = await activeStep1(tab.id, url.origin);
+      if (!active || active.itemID !== step.itemID || active.username !== step.username) throw new Error("The login account changed. Choose a login.");
+    }
+    if (step?.username ? !sameUsername(response.credential?.username, step.username) : expectedDocumentID && response.itemID !== last)
+      throw new Error("The login account changed. Choose a login.");
     const source = {tabId: tab.id, documentId: inspection.documentId, url: tab.url, mode};
-    const outcome = await applyCredential(source, response, Boolean(continuation));
+    const outcome = await applyCredential(source, response, Boolean(step));
     if (mode === "login") filledLoginDocument = inspection.documentId;
     if (outcome.feedback) showFeedback(source, outcome.feedback);
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : "Vault could not fill this page.";
     log.record(expectedDocumentID ? "automatic-fill" : "fill", message);
+    // Nobody asked for an automatic password. If the page got none, its picker opens instead.
+    if (step && !error?.delivered) return false;
     if (await inlineReady()) {
       chrome.tabs.sendMessage?.(tab.id, {action: "show-feedback", message},
         expectedDocumentID ? {documentId: expectedDocumentID} : undefined).catch(() => {});
@@ -175,20 +205,32 @@ async function fill(tab, forcedMode, choose = false, expectedDocumentID, continu
 // to that same Chrome document. Navigation can never outrun the account hint.
 async function applyCredential(source, response, automaticPassword = false, replacement = null) {
   const submissionToken = crypto.randomUUID();
-  const [result] = await fieldScript({target: {tabId: source.tabId, documentIds: [source.documentId]},
-    func: pageFields, args: [source.mode, source.url, response.credential,
+  const target = {tabId: source.tabId, documentIds: [source.documentId]};
+  await pageScript({target, files: fieldScripts});
+  let outcome;
+  try {
+    const [result] = await pageScript({target, func: pageFields, args: [source.mode, source.url, response.credential,
       {submissionToken, automaticPassword, ...replacement}]});
-  const outcome = result?.result;
+    outcome = result?.result;
+  } catch (error) {
+    // The page may have the password and be gone, or be too slow to tell. Never send it twice.
+    if (automaticPassword) await endStep1(source.tabId);
+    throw error;
+  }
   if (outcome?.superseded) return {superseded: true};
-  if (!outcome?.filled) throw new Error(outcome?.error || "The form changed. Choose a login again.");
+  if (!outcome?.filled) {
+    const delivered = outcome?.delivered === true;
+    // Without an answer the page may have the password.
+    if (automaticPassword && (delivered || !outcome)) await endStep1(source.tabId);
+    throw Object.assign(new Error(outcome?.error || "The form changed. Choose a login again."), {delivered});
+  }
   if (source.mode === "login") {
     const hint = {origin: new URL(source.url).origin, itemID: response.itemID, time: Date.now()};
     await recent.set(source.tabId, hint);
     await changeStep1(() => step1.delete(source.tabId)); // The pick replaces a typed username.
     if (outcome.loginStage === "username") {
       await nextPassword.set(source.tabId, hint);
-      await chrome.storage?.session.remove(`vault-login-attempt:${source.tabId}`);
-      for (const key of automaticAttempts) if (key.startsWith(`login:${source.tabId}:`)) automaticAttempts.delete(key);
+      await allowPasswordAttempt(source.tabId);
     } else if (outcome.loginStage === "password") await nextPassword.delete(source.tabId);
   }
   if (outcome.transitioned) return {};
@@ -290,6 +332,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     if (!await inlineReady() || originOf((await chrome.tabs.get(tabId)).url) !== sender.origin || step1Expired(time)) return;
     // The typed account replaces an earlier pick; its password must not follow.
     await nextPassword.delete(tabId); await recent.delete(tabId);
+    await allowPasswordAttempt(tabId);
     await step1.set(tabId, {origin: sender.origin, username, time});
   });
 });
@@ -363,16 +406,15 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return reply({});
     }
     if (message.action === "automatic-code" || message.action === "automatic-login") {
-      await step1Changes;
       if (interactiveInline(source.tabId)) return reply({});
       const isLogin = message.action === "automatic-login";
       const mode = isLogin ? "login" : "code";
       const key = `${mode}:${source.tabId}:${source.documentId}:${source.url}`;
-      if (!isLogin && await nextPassword.get(source.tabId)) return reply({});
-      const last = await (isLogin ? nextPassword : recent).get(source.tabId);
-      // Password continuation exists only after an actual username-only fill.
-      // Generic recent-account hints are exclusively for OTP and ranking.
-      if (!last || last.origin !== new URL(source.url).origin || Date.now() - last.time >= 300000 || automaticAttempts.has(key) || pendingAutomatic.has(key) || busyNow()) return reply({});
+      // A password continues only the first step of this login: a username-only fill, or the
+      // username the user typed and submitted. A code continues only a filled login.
+      const {origin} = new URL(source.url), step = await activeStep1(source.tabId, origin);
+      if (isLogin ? !step : step || (await recent.get(source.tabId))?.origin !== origin) return reply({});
+      if (automaticAttempts.has(key) || pendingAutomatic.has(key) || busyNow()) return reply({});
       pendingAutomatic.add(key);
       try {
         if (isLogin) {
@@ -383,7 +425,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         const attemptKey = `vault-${isLogin ? "login" : "otp"}-attempt:${source.tabId}`;
         const previous = (await chrome.storage?.session.get(attemptKey))?.[attemptKey];
         if (previous?.documentId === source.documentId) return reply({});
-        const filled = await fill(await chrome.tabs.get(source.tabId), mode, false, source.documentId, isLogin ? last : null);
+        const filled = await fill(await chrome.tabs.get(source.tabId), mode, false, source.documentId, isLogin ? step : null);
         if (filled) {
           automaticAttempts.add(key);
           await chrome.storage?.session.set({[attemptKey]: {documentId: source.documentId}});
@@ -632,19 +674,14 @@ async function startInline(session, allowUnlock = false, tryRecent = true) {
   clearTimeout(session.lockPoll);
   await verifyInline(session);
   closeInline(session.tabId, session.token, true);
-  await step1Changes;
+  const {origin} = new URL(session.url);
+  const step = await activeStep1(session.tabId, origin);
   const selected = await recent.get(session.tabId);
   if (inlineSessions.get(session.token) !== session) return;
-  const {origin} = new URL(session.url);
   const last = session.mode !== "card" && selected?.origin === origin && Date.now() - selected.time < 300000 ? selected.itemID : null;
   // A password list follows step 1 of this login: the submitted username, or Vault's pick.
-  let typed = null, picked = null;
-  if (session.field === "password") {
-    typed = await step1.get(session.tabId, origin);
-    if (!typed) picked = await nextPassword.get(session.tabId);
-    if (picked?.origin !== origin) picked = null;
-  }
-  session.automaticItemID = tryRecent && session.mode === "code" && !await nextPassword.get(session.tabId) ? last : null;
+  const follows = session.field === "password" ? step : null;
+  session.automaticItemID = tryRecent && session.mode === "code" && !step ? last : null;
   if (session.automaticItemID) {
     // Explicit unlock continues the login account already chosen in this exact
     // tab/origin. Native matching is rechecked; never infer a different account.
@@ -742,10 +779,10 @@ async function startInline(session, allowUnlock = false, tryRecent = true) {
   });
   port.postMessage({version: 1, id: session.requestID, url: session.url,
     mode: session.automaticItemID ? "automatic-code" : `list-${session.mode}`,
-    recentItemID: picked?.itemID ?? last, choose: !session.automaticItemID, allowUnlock,
-    ...(session.field ? {field: session.field} : {}), ...(typed ? {usernameHint: typed.username} : {}),
+    recentItemID: follows?.itemID ?? last, choose: !session.automaticItemID, allowUnlock,
+    ...(session.field ? {field: session.field} : {}), ...(follows?.username ? {usernameHint: follows.username} : {}),
     // Without a step 1, a recent account only marks its row; it hides no other login.
-    ...(session.field === "password" && (session.showAll || (!typed && !picked)) ? {showAll: true} : {}),
+    ...(session.field === "password" && (session.showAll || !follows) ? {showAll: true} : {}),
     ...(followsUsername(session) && session.query ? {query: session.query} : {})});
 }
 chrome.tabs.onActivated?.addListener(info => {
