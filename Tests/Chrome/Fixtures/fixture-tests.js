@@ -143,7 +143,13 @@ async function runDetectionFixtures(fixtures, inlineSource) {
     for (const other of ["guest", "administrator", "evil-admin"]) assert(!admin(layout(other)) && !admin(layout(other), "admin") && !document.getElementById("secret").value, `${name}: ${other}`);
   }
   assert(!admin(`${layouts.field("admin")}<p>Signed in as guest</p>`), "A field and another statement");
-  for (const html of ["<p>The <b>admin</b> panel</p>", "<p>You must be signed in as <b>admin</b> to change this.</p>", "<p>The admin panel</p>", "<p>You must be signed in as admin to change this.</p>"]) assert(!admin(html) && admin(html, "admin"), html);
+  for (const role of ["security", "help"]) for (const words of ["Signed in as", "Username:"]) assert(!admin(`<h2>${words} ${role}</h2>`) && !admin(`<h2>${words} ${role}</h2>`, "admin"), `${words} ${role}`);
+  for (const html of ["<h2>Enter your password for <strong>admin</strong><span>2</span></h2>", "<h2>Enter your password for <span>evil-</span><strong>admin</strong></h2>", "<p>Continue as <strong>admin</strong><span>2</span></p>"]) assert(!admin(html), html);
+  for (const html of ["<p><b>admin</b>'s password</p>", "<p>Continue as <b>admin</b></p>", "<p>Password for the <b>admin</b> account</p>"]) assert(admin(html) && admin(html, "admin"), html);
+  const email = "public@example.com";
+  for (const html of [`<header>Username: guest</header><main><div>${email}</div></main>`, `<header>Signed in as guest</header><main><div>${email}</div></main>`, `<div><div>Username: guest</div><div>${email}</div></div>`]) assert(!heading(html) && !heading(html, email), html);
+  for (const html of [`<div>Signed in as Ada Lovelace</div><div>${email}</div>`, `<div>Signed in as</div><div>Ada Lovelace</div><div>${email}</div>`, `<p>Signed in as <b>Ada Lovelace</b><br>${email}</p>`]) assert(heading(html) && heading(html, email), html);
+  for (const html of ["<h2>Sign in to the <strong>admin</strong> panel</h2>", "<p>The <b>admin</b> panel</p>", "<p>You must be signed in as <b>admin</b> to change this.</p>", "<p>The admin panel</p>", "<p>You must be signed in as admin to change this.</p>"]) assert(!admin(html) && admin(html, "admin"), html);
   // The page keeps the letter case the user typed.
   mount("cloudflare-password"); const typedEmail = document.querySelector("input[type=email]"); typedEmail.readOnly = false; typedEmail.value = "PUBLIC@example.com";
   assert(fill("login", {automaticPassword: true}).filled && typedEmail.value === "PUBLIC@example.com" && document.getElementById("password").value === credential.password, "Editable username in another letter case");

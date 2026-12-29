@@ -311,6 +311,7 @@ test("a marked name confirms the account only in a sentence about signing in", a
   const yes = [[inline("admin"), "'s password"], ["Hi ", inline("admin"), ", enter your password"], ["Continue as ", inline("admin")], ["Password for the ", inline("admin"), " account"]];
   for (const parts of yes) await fillsOnce(JSON.stringify(parts.length), () => box("p", {}, ...parts));
   const no = [["The ", inline("admin"), " panel"], ["You must be signed in as ", inline("admin"), " to change this"], ["Ask ", inline("admin"), " for a new password"], ["Only ", inline("admin"), " can sign in"],
+    ["Sign in to the ", inline("admin"), " panel"], ["Enter your password for the ", inline("admin"), " panel"], ["Log in to ", inline("admin"), " tools"], ["Your account: open ", inline("admin"), " settings"],
     ["Enter the password of ", inline("administrator")], ["Password: evil-", inline("admin")], ["Password: ", inline("admin"), ".other"], ["Password: ", inline("admin"), "istrator"]];
   for (const parts of no) refusesAll(JSON.stringify(parts.map(part => part.innerText ?? part)), () => box("p", {}, ...parts));
   // Neither the prompt for a website nor other prose contradicts a matching field.
@@ -330,6 +331,68 @@ test("the value of a labelled field is the name, and an action beside it is not"
   // A field that only the words before it name as the account.
   refusesAll("unnamed field", p => box("div", {}, "Signed in as ", placed({form: p.form, stored: "guest", autocomplete: "off"})), {beside: true});
   refusesAll("separate statement", p => [row("admin", [link("Edit")])(p), chip("Signed in as guest")]);
+});
+const block = (tag, ...children) => box(tag, {}, ...children), span = text => box("span", {style: {display: "inline"}}, text);
+test("a marked name is read with everything around it", async () => {
+  // The reported prompt, as the only sign.
+  await fillsOnce("prompt", () => block("h2", "Enter your password for ", box("strong", {style: {display: "inline"}}, "admin")));
+  for (const parts of [["Enter ", inline("admin"), "'s password"], [inline("admin"), "\u2019s account"], ["Hi ", inline("admin"), ", enter your password"], ["Proceed as ", inline("admin")], ["Enter your password for my ", inline("admin"), " account to continue"],
+    ["Password for ", inline("admin"), " to continue"], ["Enter the password for the ", inline("admin"), " account"]]) await fillsOnce(JSON.stringify(parts.length), () => block("p", ...parts));
+  // Elements that touch the name make it another one, alone and beside a matching input.
+  const joined = {suffix: [inline("admin"), span("2")], prefix: [span("evil-"), inline("admin")], both: [span("x"), inline("admin"), span("y")], domain: [inline("admin"), span("."), span("other")]};
+  for (const [name, parts] of Object.entries(joined)) for (const words of ["Enter your password for ", "Signed in as ", "Username: "]) {
+    refusesAll(`${words}${name}`, () => block("h2", words, ...parts)); refusesAll(`${words}${name} beside a matching input`, () => block("h2", words, ...parts), {beside: true});
+  }
+  for (const [name, parts] of Object.entries(joined)) for (const [before, after] of [["", "'s account"], ["Continue as ", ""], ["Hi ", ", enter your password"], ["Password for the ", " account"]])
+    refusesAll(`${before}${name}${after}`, () => block("p", before, ...parts, after));
+  // A prompt that names another account.
+  for (const parts of [["Enter your password for the ", inline("guest"), " account"], ["Enter ", inline("guest"), "'s password"], ["Enter your password for the guest account"], ["Enter guest's password"]])
+    refusesAll(parts.length, () => block("p", ...parts), {beside: true});
+  for (const text of ["Enter your password for the same account", "Enter the user's password", "Enter your password for your Example account"]) await fillsOnce(text, () => chip(text), {beside: true});
+});
+test("a role name is an account where the page states one", async () => {
+  const as = (username, text, stored) => {
+    const p = stepTwo(...(stored ? [hidden({name: "username", stored})] : []), chips(block("h2", text)));
+    return [pageFields("login", location.href, {...credential, username}, {submissionToken: "public-token", ...automatic}), p];
+  };
+  for (const role of ["security", "help", "access", "verification", "support", "password", "log", "required", "a.user", "a-admin", "the.boss", "someone.else"]) for (const words of ["Signed in as", "You are logged in as", "Username:", "Account:"]) {
+    const text = `${words} ${role}`;
+    for (const stored of [undefined, "admin"]) {
+      const [outcome, p] = as("admin", text, stored); assert.ok(outcome.error, text); assert.equal(p.password.stored, "", text); assert.deepEqual(p.password.events, [], text); assert.ok(submit().error); assert.equal(p.form.submits, 0, text);
+    }
+    const [outcome, p] = as(role, text); assert.equal(outcome.filled, true, text); assert.equal(p.password.stored, credential.password);
+    assert.deepEqual(await submit(), {submitted: true}, text); assert.equal(p.form.submits, 1, text);
+  }
+  // No account: a role that is described, an action, and the purpose of a prompt.
+  for (const text of ["Signed in as an administrator", "Signed in as someone", "Username: Edit", "Username: Change", "Account: Log out", "Enter your password for security", "Enter your password for verification purposes"])
+    assert.equal(as("admin", text, "admin")[0].filled, true, text);
+  assert.equal(as("security", "Enter your password for security")[0].filled, true);
+  // Only "Signed in as" can add the username in brackets.
+  for (const text of ["Username: guest (admin)", "Enter your password for guest (admin)"]) assert.ok(as("admin", text, "admin")[0].error, text);
+});
+test("a label keeps its field when a hint stands between them", async () => {
+  for (const [value, works] of [["admin", true], ["guest", false]]) for (const below of [false, true]) {
+    const make = p => { const el = placed({form: p.form, stored: value}); p.inputs.unshift(el); return below ? block("div", chip("Username: (required)"), block("div", el)) : block("div", label("Username: ", span("required"), " ", el), " ", link("Edit")); };
+    if (works) await fillsOnce("hint", make); else refusesAll("hint", make, {beside: true});
+  }
+  await fillsOnce("labels in a column", () => block("div", chip("Username:"), chip("Password:")), {beside: true});
+});
+test("an address excuses a person's name only in the same account card", () => {
+  const separate = {
+    "label in a header": [block("header", "Username: guest"), block("main", chip(user))], "statement in a header": [block("header", "Signed in as guest"), block("main", chip(user))],
+    "nested header": [block("header", chip("Signed in as guest")), block("main", chip(user))], "another box": [chip("Signed in as guest"), block("div", chip(user))],
+    "landmark role": [box("div", {attrs: {role: "banner"}}, "Signed in as guest"), block("div", user)], "the form": [chip("Signed in as guest"), block("form", user)],
+    "label in the same card": [block("div", chip("Username: guest"), chip(user))], "label above the value": [block("div", chip("Account:"), chip("guest"), chip(user))], "user label": [block("section", chip("User: guest"), chip(user))],
+    "prompt in the same card": [block("div", chip("Enter your password for guest"), chip(user))], "name in a header": [block("header", chip("Signed in as"), chip("guest")), block("main", chip(user))],
+  };
+  for (const [name, elements] of Object.entries(separate)) { check(false, name, chips(...elements)); check(false, `${name} beside a matching input`, hidden({name: "identifier"}), chips(...elements)); }
+  const cards = {
+    "one box": block("div", chip("Signed in as Ada Lovelace"), chip(user)), "in a header": block("header", chip("Signed in as Ada Lovelace"), chip(user)), "three lines": block("section", chip("Signed in as"), chip("Ada Lovelace"), chip(user)),
+    "line break": block("p", "Signed in as Ada Lovelace", box("br"), user), "marked name": block("div", block("p", "Signed in as ", inline("Ada Lovelace")), block("p", user)),
+  };
+  for (const [name, el] of Object.entries(cards)) check(true, name, chips(el));
+  // The card does not lift a conflict elsewhere.
+  check(false, "card and a label", chips(cards["one box"], chip("Username: guest")));
 });
 test("an account card may show a person's name above the address", () => {
   const card = (name, address) => box("div", {}, chip("Signed in as"), chip(name), chip(address));

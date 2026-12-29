@@ -55,19 +55,29 @@ expected account and none of another:
   `mailto:` link names a contact, not the account.
 - The value of a visible field is part of its line. In "Username: [admin] Edit" the name is the
   field's value. What follows a field, a link, a button or another box is not part of the name.
-- A statement starts a sentence, a line or a box: "Signed in as", "You are logged in as",
-  "Username:" and "Enter your password for", in English, Dutch and German. When the line ends
-  there, the name is on the line below. The stated name must be the username. **Any other name is a
-  conflict**, also a person's name, unless the username follows it in brackets or, for an address,
-  stands right below it.
-- "Signed in as an administrator", "Username: Edit", "Enter your password for security reasons" and
-  a prompt that names the website's host state no account. "You must be signed in as admin" is
-  not a statement.
+- A statement starts a sentence, a line or a box, in English, Dutch and German. When the line
+  ends there, the name is on the line below. The stated name must be the username. **Any other
+  name is a conflict.** What does not name an account differs by form:
+
+  | Form | Says nothing |
+  | --- | --- |
+  | "Signed in as", "You are logged in as" | A described role ("an administrator"), "someone" |
+  | "Username:", "Account:", "User:" | An article or "your", and actions such as Edit, Change or Log out |
+  | "Enter your password for", "... for the admin account", "Enter admin's password" | An article or "your", a purpose ("security", "verification"), and the website's own host |
+
+  So "Signed in as security" and "Username: help" name accounts. "You must be signed in as admin"
+  is not a statement.
+- After "Signed in as" only, a person's name is no conflict when the username follows it in
+  brackets, or when the expected address stands right below it **in the same group**: the same
+  parent element, never across a header, main, form or another section of the page. A label or a
+  prompt states the username itself, so nothing excuses another one there.
 - A username that is not an address can be an ordinary word. Without a statement it counts only
   when it stands alone on its line, maybe after a greeting or beside its initial, or when it is the
-  whole text of an inline element in a sentence about signing in ("**admin**'s password"). It does not
-  count in advice or conditions ("Ask **admin** for a new password"). A greeting with another name,
-  and other prose, say nothing.
+  whole text of an inline element in one of these places: "**admin**'s password", "Hi **admin**, enter
+  your password", "Continue as **admin**", "password for your **admin** account". Everything that touches
+  the element is part of the name, so **admin** beside "2" is another one. Advice and conditions do
+  not count ("Ask **admin** for a new password"), nor does "Sign in to the **admin** panel". A greeting
+  with another name, and other prose, say nothing.
 
 An editable username field in the password form keeps its text exactly, also in another letter
 case. Only the password is written.
