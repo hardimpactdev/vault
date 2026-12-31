@@ -76,6 +76,32 @@ extension ConnectedAppRegistry {
         }
     }
 
+    func testOnlyTheUnpairedCompiledConnEntryIsBuiltInConn() throws {
+        func edited(_ edit: (inout [String: Any]) -> Void) throws -> ConnectedApp {
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ConnectedApp.conn)) as? [String: Any])
+            edit(&object)
+            return try JSONDecoder().decode(ConnectedApp.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        XCTAssertTrue(ConnectedApp.conn.isBuiltInConn)
+        XCTAssertTrue(try edited { _ in }.isBuiltInConn)
+        for id in ["fixture", ConnectedApp.retiredConnID, "dev.hardimpact.conn.dev", ""] {
+            let other = try edited { $0["id"] = id }
+            XCTAssertFalse(other.paired)
+            XCTAssertFalse(other.isBuiltInConn, id)
+        }
+        for tier in ["standardPicker", "scopedMetadata", "server"] {
+            XCTAssertFalse(try edited { $0["tier"] = tier }.isBuiltInConn, tier)
+        }
+        let cache = EncryptedVault(version: 1, server: "https://public.invalid", email: TEST_EMAIL,
+            kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
+            encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY,
+            sync: Data(#"{"profile":{"id":"00000000-0000-0000-0000-000000000001"},"ciphers":[]}"#.utf8), syncedAt: .now)
+        let binding = try JSONSerialization.jsonObject(with: JSONEncoder().encode(VaultBinding(cache)))
+        let paired = try edited { $0["accountBinding"] = binding }
+        XCTAssertTrue(paired.paired)
+        XCTAssertFalse(paired.isBuiltInConn)
+    }
+
     /// Drive the desktop controller directly, bypassing both relays.
     func testCrossProtocolFramesNeverUnlockOrDispatchOnDesktop() async throws {
         let registry = ConnectedAppRegistry.enabledFixture()

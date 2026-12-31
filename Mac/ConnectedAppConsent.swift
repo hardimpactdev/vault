@@ -2,6 +2,7 @@ import Foundation
 import VaultCore
 
 /// An in-memory, single-use offer. No credentials or OTP seeds are captured.
+/// The user confirms it with Share once, except for built-in Conn.
 struct ConnectedAppConfirmation: Equatable {
     let clientID: String
     let generation: UUID
@@ -59,7 +60,12 @@ extension ChromeFillController {
         }
         confirmation = summary
         observeOffer(in: vault, revision: summary.revision)
-        showWindow()
+        guard connection.app?.isBuiltInConn == true else { showWindow(); return }
+        // Built-in Conn skips only the prompt. The offer above still cancels on any
+        // change, and confirmRelease resolves it again, also after a wait for the next
+        // code. Hide this request's unlock window, so that wait never shows Share once.
+        window?.orderOut(nil)
+        confirmRelease()
     }
 
     func confirmRelease() {

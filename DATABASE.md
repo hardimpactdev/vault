@@ -49,13 +49,13 @@ the production app `dev.hardimpact.conn` signed by team `9SVJ4SYB9B`. Only Debug
 also accepts the team's development runtime. The Chrome relay refuses Conn requests.
 
 - `list-database` returns the connection details without a password.
-- `database-credential` requires **Share once** in Vault for each call. Check
-  the entry, host, port, database and username before approving.
+- `database-credential` returns one entry with its password. While Vault is
+  unlocked, built-in Conn needs no **Share once** prompt.
 - Only viewable entries without a master-password reprompt qualify. Vault
-  checks the entry and session again at approval. Locking, cancelling or
-  turning off Conn access ends the request.
-- `allowUnlock` permits an unlock attempt. Unlocking does not approve the
-  release. Reading credentials does not restart the idle timer.
+  checks the entry and session again before delivery. Locking or turning off
+  Conn access ends the request.
+- `allowUnlock` permits an unlock attempt. After the unlock, Vault releases the
+  requested entry. Reading credentials does not restart the idle timer.
 
 Conn keeps no copy: it stores the entry ID and fetches the credentials for every
 database call.

@@ -34,7 +34,7 @@ cryptography was added. Personal vault contents were not used in regression test
 | 26 | **Limitation documented; suggested change rejected.** Assigning an empty local copy does not release the original Swift String argument or promise zeroization. Master passwords stay transient and are not persisted/logged. A fake clearing assignment would misrepresent the memory guarantee. |
 | 27 | **Fixed for interrupted writes.** A metadata-only durable marker is written before a server mutation and cleared only after verified encrypted-cache persistence. Lock/cancel cannot return success. The next unlock requires authenticated sync while the marker exists; offline recovery refuses stale release. File leases serialize app/extension writes and reconciliation. Tests hold a submitted save, lock, deliver the response, and verify no success/cache release; offline reopen remains locked. Server-side atomicity after a lost connection is not promised. **Update 2026-11-10 ([59](59-sync-integrity.md)):** the review flags now follow the marker on every unlock and guarded entry point, also when another process (the AutoFill extension) cleared it first. A still-blocked save shows an error. |
 | 28 | **Fixed.** Chrome requires native presence. The SDK reports verification only for a ceremony-specific unlock or authentication. Required verification fails closed. Mac AutoFill requires interaction. See [62](62-mac-host-and-passkey-flow.md). |
-| 29 | **Fixed.** Every selected Conn username, password, database password and one-time code requires a separate native approval. The app checks the entry and session again. A release does not extend the idle timer. |
+| 29 | **Partly accepted 2026-12-30.** Built-in Conn no longer needs a native approval for each username, password, database password or one-time code while Vault is unlocked, so it can request an entry again. The opt-in, live signature, capability, exact site, entry and session checks remain. A release still does not extend the idle timer. See [2026-12-30-trusted-conn-direct-release.md](2026-12-30-trusted-conn-direct-release.md). |
 | 30 | **Accepted user-requested metadata.** Ranking retains up to 100 HTTPS hostnames and opaque item IDs in the App Group across ordinary locks. Sign-out and confirmed remote revocation clear the rankings. |
 | 31 | **Fixed in XcodeGen.** Mac AutoFill Release enables hardened runtime and disables injected debugger entitlements. The signed Release main app and appex show `runtime`; the appex has no `get-task-allow`. |
 
@@ -74,7 +74,7 @@ and unconfirmed Conn access.
 | H3 | A page gesture cannot sign. Required verification and all Conn passkeys need fresh authentication. Preferred and discouraged requests report the actual result. | ChromePasskeyCeremonyTests, MacSDKTests, PasskeyUpdateTests, ConnPasskeyCeremonyTests |
 | H5 | Safari cannot offer or release cards, even through a stale picker. | Safari background tests, SafariBrokerTests |
 | M3 | Chrome names the recipient and fills one HTTPS origin, including its port. | [64](64-card-fill-in-provider-frames.md), worker and picker tests |
-| M4 | Conn starts off. Release excludes the dev identity and temporary sandbox exceptions. Each secret release needs native approval. | ChromeProtocolTests, MacSessionBridgeTests, test-hardening.py, check-release.py |
+| M4 | Conn starts off. Release excludes the dev identity and temporary sandbox exceptions. Since 2026-12-30 an unlocked Vault releases to built-in Conn without a prompt for each secret ([note](2026-12-30-trusted-conn-direct-release.md)). Other apps still need approval. | ChromeProtocolTests, MacSessionBridgeTests, ConnectedAppsXPCTests, test-hardening.py, check-release.py |
 
 ### Fresh Review #3
 
@@ -93,7 +93,8 @@ and unconfirmed Conn access.
 - **04, 08, 29 and M4.** The [sandbox socket](04-browser-socket-is-outside-the-sandbox.md)
   binds each authenticated peer to one protocol. The desktop repeats capability
   and generation checks. Conn retains its compiled browser privileges and
-  one-field approvals. See [the Mac host review](62-mac-host-and-passkey-flow.md).
+  one-field requests, [without a prompt for each](2026-12-30-trusted-conn-direct-release.md).
+  See [the Mac host review](62-mac-host-and-passkey-flow.md).
 - **Phase 3B.** [Pairing](../CONNECTED_APPS.md) requires a user-opened window,
   a verified XPC sender, a live same-user audit token and fresh user verification.
   Production clients require Hardened Runtime. Only a native server may omit

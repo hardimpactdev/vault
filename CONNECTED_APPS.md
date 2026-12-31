@@ -23,6 +23,35 @@ pairing or changing access.
 Conn starts off and preserves its existing opt-in. The [Conn protocol](security-review/62-mac-host-and-passkey-flow.md)
 and `--conn-bridge` remain available. Generic clients use XPC only.
 
+## Direct release for built-in Conn
+
+While Vault is unlocked, built-in Conn receives a requested website `username`,
+`password` or `otp` (`login-credential`) or a database connection
+(`database-credential`) without a **Share once** prompt. Turning on
+**Settings → Connected apps → Conn** is the consent. Turning it off ends
+pending requests at once.
+
+Only the compiled Conn entry qualifies: unpaired, with Conn's ID and the
+trusted browser tier, on a live connection whose signature Vault verified.
+Every other app keeps its prompt. Paired apps and servers always need the
+picker and **Share once**.
+
+Vault skips only the prompt. For each request it still checks:
+
+- the running process, its signature, the grant and the capability for that field
+- the exact HTTPS site, or a database entry with its connection details
+- that the entry is viewable and needs no master-password reprompt
+- the account, unlocked session, entry revision and synced data, again at delivery
+
+A one-time code with less than three seconds left waits for the next one.
+A lock, revocation, account or entry change, disconnect or timeout during
+the wait cancels the request. Newly synced data found after the wait does too.
+
+If Vault is locked, a request without `allowUnlock: true` returns `locked` and
+shows nothing. With it, the user unlocks with Touch ID or the master password.
+Vault waits for the initial sync and releases without a second prompt. A
+release never restarts the idle timer.
+
 ## XPC version 1
 
 1. Connect to the per-user Mach service `group.com.nckrtl.vault.connected-apps`.

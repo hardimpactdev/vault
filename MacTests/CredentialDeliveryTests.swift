@@ -94,6 +94,11 @@ import XCTest
         XCTAssertTrue(desktop.canReleaseCredentials())
     }
 
+    /// Signs the account out from another process.
+    func revoke() throws {
+        try VaultRevocations(directory: file.deletingLastPathComponent()).revoke(XCTUnwrap(desktop.cache))
+    }
+
     func commit() async {
         SyncProtocol.handler = { [changed] request in
             if request.url?.path == "/identity/connect/token" { return (200, Data(#"{"access_token":"public-token"}"#.utf8)) }

@@ -29,6 +29,9 @@ struct ConnectedApp: Identifiable, Codable, Equatable, Sendable {
     fileprivate(set) var pairedAt: Date?
 
     var paired: Bool { accountBinding != nil }
+    /// The compiled Conn entry, the only app whose releases need no **Share once**.
+    /// This names the grant. `authorized` proves that a live, enabled caller holds it.
+    var isBuiltInConn: Bool { !paired && id == Self.conn.id && tier == .trustedBrowser }
     var signerKey: String { teamIdentifier + "/" + signingIdentifier }
     var historyClient: AccessClient { .paired(id: id, server: clientKind == .server) }
 
