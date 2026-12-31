@@ -78,6 +78,36 @@ The display name is limited to 64 UTF-8 bytes. Vault selects the permissions.
   A refusal or expiry ends the request without credentials. A throttled
   request returns `rate-limited`.
 
+## Conditional passkey sign-in (Conn)
+
+Conn adds `"conditional": true` to a `passkey-get` request when a page calls
+`navigator.credentials.get()` with conditional mediation. The other fields are
+those of an explicit request; see [the Conn passkey bridge](security-review/65-conn-bridge-passkeys.md).
+
+```json
+{"version":1,"id":"5f0c2c1e-6a43-4a55-9a53-0a4f4f0f7c11","kind":"passkey","mode":"passkey-get","url":"https://example.com/login","options":"{\"publicKey\":{…}}","conditional":true}
+```
+
+- `conditional` is an optional JSON boolean. Any other type, including `null`,
+  and `true` on `passkey-create` refuse the request. Omitted and `false` mean an
+  explicit ceremony.
+- A locked Vault, no matching passkey and a failed lookup end with status
+  `error` and `NotAllowedError`. Vault shows no window, never asks to unlock and
+  adds nothing to Recent access. All three replies carry the same message. A
+  disabled or unauthorized caller is still recorded as denied.
+- A match opens Vault's panel at `anchor` without taking the keyboard. With one
+  match and Touch ID available, the panel asks for Touch ID at once. Otherwise
+  the identities wait for a click.
+- If that first Touch ID fails, is cancelled or becomes unavailable, the panel
+  returns to the identities. The master password appears, and takes the keyboard,
+  only after the user clicks an identity or **Use master password**. Closing the
+  panel returns the keyboard to Conn.
+- Every sign-in needs fresh Touch ID or the master password, also with
+  `userVerification: "discouraged"`.
+- Conn closes the connection to cancel, for example when the page navigates.
+  It should keep the page's promise pending after `NotAllowedError`, so that a
+  site cannot learn whether Vault is locked or has a passkey.
+
 ## Security and revocation
 
 The kernel checks the exact team, signing identifier and validation category

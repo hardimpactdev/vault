@@ -198,6 +198,69 @@ final class ConnPasskeyRequestTests: XCTestCase {
         XCTAssertEqual(form.id, value.id)
     }
 
+    // MARK: Conditional sign-in
+
+    private func wire(_ mode: String, conditional: Any?) throws -> Data {
+        var object: [String: Any] = ["version": 1, "id": UUID().uuidString, "kind": "passkey", "mode": mode,
+                                     "url": "https://example.com/login", "options": mode == "passkey-get" ? get() : create()]
+        if let conditional { object["conditional"] = conditional }
+        return try frame(object)
+    }
+
+    @MainActor func testConditionalSignInIsAcceptedAndNeverUnlocksOrTakesTheKeyboard() throws {
+        let data = try wire("passkey-get", conditional: true)
+        XCTAssertTrue(ChromeNativeHost.accepts(data, from: .conn))
+        XCTAssertFalse(ChromeNativeHost.accepts(data, from: .chrome))
+        let value = try JSONDecoder().decode(VaultPasskeyRequest.self, from: data)
+        XCTAssertTrue(value.isConditional)
+        XCTAssertTrue(value.hasValidEnvelope)
+        XCTAssertTrue(value.isValid)
+        XCTAssertTrue(value.ceremony.choose)
+        XCTAssertEqual(value.ceremony.allowUnlock, false)
+        XCTAssertEqual(value.ceremony.focusPanel, false)
+        XCTAssertNil(value.ceremony.panel)
+    }
+
+    @MainActor func testConditionalCreationIsRefused() throws {
+        let data = try wire("passkey-create", conditional: true)
+        XCTAssertFalse(ChromeNativeHost.accepts(data, from: .conn))
+        let value = try JSONDecoder().decode(VaultPasskeyRequest.self, from: data)
+        XCTAssertFalse(value.isConditional)
+        XCTAssertFalse(value.hasValidEnvelope)
+        XCTAssertFalse(value.isValid)
+        XCTAssertEqual(rejection(value), .unsupported)
+        var payload = data
+        XCTAssertThrowsError(try ConnectedAppRegistry.enabledFixture().fixtureConnection.decode(&payload))
+    }
+
+    @MainActor func testOmittedOrFalseConditionalKeepsTheExplicitCeremony() throws {
+        for mode in ["passkey-get", "passkey-create"] {
+            for conditional in [nil, false] as [Bool?] {
+                let data = try wire(mode, conditional: conditional)
+                XCTAssertTrue(ChromeNativeHost.accepts(data, from: .conn), mode)
+                let value = try JSONDecoder().decode(VaultPasskeyRequest.self, from: data)
+                XCTAssertFalse(value.isConditional, mode)
+                XCTAssertTrue(value.isValid, mode)
+                XCTAssertFalse(value.ceremony.choose, mode)
+                XCTAssertEqual(value.ceremony.allowUnlock, true, mode)
+                XCTAssertNil(value.ceremony.focusPanel, mode)
+            }
+        }
+    }
+
+    @MainActor func testConditionalMustBeABooleanAndUnknownFieldsStayRefused() throws {
+        for value in ["true", 1, 0, NSNull(), [true], ["value": true]] as [Any] {
+            let data = try wire("passkey-get", conditional: value)
+            XCTAssertThrowsError(try JSONDecoder().decode(VaultPasskeyRequest.self, from: data), "\(value)")
+            XCTAssertFalse(ChromeNativeHost.accepts(data, from: .conn), "\(value)")
+        }
+        for name in ["mediation", "Conditional", "allowUnlock", "focusPanel"] {
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: try wire("passkey-get", conditional: true)) as? [String: Any])
+            object[name] = true
+            XCTAssertThrowsError(try JSONDecoder().decode(VaultPasskeyRequest.self, from: try frame(object)), name)
+        }
+    }
+
     // MARK: The reply
 
     func testFailureRepliesCarryTheWebAuthnErrorName() throws {

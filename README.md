@@ -356,7 +356,7 @@ quit can interrupt that timer. On iPhone and iPad, the system enforces expiry.
 
 Conn lists Database entries and fetches their credentials through `Vault --conn-bridge`.
 See [DATABASE.md](DATABASE.md#conn).
-Conn's browser also signs in with and creates passkeys through the same relay (`kind: "passkey"`). Vault is the authenticator and shows its own panel; every sign-in and creation needs Touch ID or the master password. See [security note 65](security-review/65-conn-bridge-passkeys.md). Demo captures: `VAULT_UI_DEMO=1 VAULT_UI_SCREEN=conn-passkey-<choose|one|verify|verify-password|locked|none|error|create|create-verify|create-verify-password> VAULT_PASSKEY_SNAPSHOTS=1`, or `python3 Scripts/mac-browser-snapshots.py --surface conn-passkey <Vault.app> <new-dir>`.
+Conn's browser also signs in with and creates passkeys through the same relay (`kind: "passkey"`). Vault is the authenticator and shows its own panel; every sign-in and creation needs Touch ID or the master password. See [security note 65](security-review/65-conn-bridge-passkeys.md). A page's conditional sign-in shows the panel only when an unlocked Vault has a match, and leaves the keyboard in Conn; see [Connected apps](CONNECTED_APPS.md#conditional-passkey-sign-in-conn). Demo captures: `VAULT_UI_DEMO=1 VAULT_UI_SCREEN=conn-passkey-<choose|one|verify|verify-password|locked|none|error|create|create-verify|create-verify-password> VAULT_PASSKEY_SNAPSHOTS=1`, or `python3 Scripts/mac-browser-snapshots.py --surface conn-passkey <Vault.app> <new-dir>`.
 
 The Mac uses one desktop/Chrome unlock session with authenticated local
 IPC. Settings offers app-switch, 5-minute, 15-minute (default), 1-hour, or explicit

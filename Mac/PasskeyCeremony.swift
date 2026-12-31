@@ -174,6 +174,7 @@ extension ChromeFillController {
             guard usingPasskey || pairing != nil, let approval = activeApproval,
                   approval.mode == .biometric, approval.result == nil else { return }
             passkeyPasswordChosen = true
+            passiveAttempt = false
             approval.cancel()
             return
         }
@@ -270,6 +271,7 @@ extension ChromeFillController {
             selectedPasskey = selected
         }
         usingPasskey = true; message = nil; vault.error = nil
+        passiveAttempt = automatic && isConditional
         operationTask = Task {
             do {
                 let sessionAuthorized = try vault.passkeySessionAuthorization()
@@ -280,6 +282,7 @@ extension ChromeFillController {
                         return
                     }
                 }
+                passiveAttempt = false
                 // The user may have changed tabs while the sensor was waiting.
                 guard await (confirmDocument ?? { await self.confirmPasskeyDocument() })(), !finished, !Task.isCancelled else {
                     if !finished { passkeyFailed("The Chrome tab is not active. Return to it and choose a passkey.") }
@@ -346,6 +349,7 @@ extension ChromeFillController {
     /// about to sign or be created. Cancelling it does not lock Vault.
     /// "Use master password", or a Touch ID that ends without a result (cancelled, failed
     /// or its control detached), falls back to the password field in the same panel.
+    /// A passive attempt does not fall back: only "Use master password" leads to the password.
     /// Close, Cancel, Escape, a hidden panel and expiry end it.
     func verifyUserForCeremony() async -> Bool {
         var touchIDEnded = false
@@ -354,17 +358,29 @@ extension ChromeFillController {
             let owner = VaultUnlockRequest()
             owner.validate = { [weak self] in self?.finished == false && self?.authorized == true }
             let reason = pairing != nil ? "pair a connected app with Vault" : "\(request?.mode == "passkey-create" ? "create a passkey" : "sign in") on \(request?.host ?? "this website") with Vault"
-            let approval = SSHApproval(request: owner,
-                biometric: !touchIDEnded && !passkeyPasswordChosen && vault.biometricEnabled && canAuthenticate(owner.context),
+            let biometric = !touchIDEnded && !passkeyPasswordChosen && vault.biometricEnabled && canAuthenticate(owner.context)
+            guard biometric || !passiveAttempt else { break }
+            weak var current: SSHApproval?
+            let approval = SSHApproval(request: owner, biometric: biometric,
                 lifetime: authenticationLifetime,
                 authorize: { [weak self] password, request in
-                    guard let self, !finished, request.isValid, vault.isUnlocked else { return false }
-                    if let verifyUserRequest { return await verifyUserRequest(vault, password, request) }
-                    if let password { return await vault.verifyMasterPassword(password, request: request) }
-                    request.setEvaluating(true)
-                    defer { request.setEvaluating(false) }
-                    return (try? await request.context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)) ?? false
+                    guard let self, !finished, request.isValid else { return false }
+                    let verified: Bool
+                    if !vault.isUnlocked { verified = false }
+                    else if let verifyUserRequest { verified = await verifyUserRequest(vault, password, request) }
+                    else if let password { verified = await vault.verifyMasterPassword(password, request: request) }
+                    else {
+                        request.setEvaluating(true)
+                        defer { request.setEvaluating(false) }
+                        verified = (try? await request.context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)) ?? false
+                    }
+                    // A failed approval turns into the password field by itself. End it instead, so
+                    // the loop below decides between the identities and a password with the keyboard.
+                    if !verified, password == nil, isConditional { current?.cancel() }
+                    return verified
                 }, revoke: { _ in })
+            current = approval
+            if !biometric, isConditional { passkeyPanel.takeFocus() }
             activeApproval = approval
             #if DEBUG
             approval.debugSurface = "conn-passkey-verify"
@@ -380,6 +396,7 @@ extension ChromeFillController {
                 if activeApproval === approval { activeApproval = nil }
                 return false
             }
+            guard !passiveAttempt else { break }
             touchIDEnded = true
         }
         activeApproval = nil
@@ -389,7 +406,10 @@ extension ChromeFillController {
     func passkeyFailed(_ text: String) {
         guard !finished else { return }
         usingPasskey = false
-        message = text; operationTask = nil; showWindow()
+        // Nobody asked for this attempt, so its end is no error: the identities wait for a click.
+        if passiveAttempt { passiveAttempt = false; selectedPasskey = nil; message = nil }
+        else { message = text }
+        operationTask = nil; showWindow()
     }
     /// A trusted browser app has no other provider to go back to: leaving ends the request as a cancel.
     func useBrowser() {

@@ -69,7 +69,7 @@ extension ChromeFillController {
         passkeyPanel.anchor = value.anchor
         passkeyPanel.browserBundleIdentifier = source.bundleIdentifier ?? app.signingIdentifier
         observeLockAndTimeout()
-        await unlockIfAllowed(true)
+        await unlockIfAllowed(!value.isConditional)
     }
 
     func startLogin(_ value: VaultLoginRequest) async {

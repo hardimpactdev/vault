@@ -256,8 +256,11 @@ struct VaultPasskeyRequest: Decodable, Sendable {
     let options: String
     /// Placement only. Nil when absent or not valid (`VaultPasskeyAnchor.isValid`).
     let anchor: VaultPasskeyAnchor?
+    /// A page's conditional `get()`: offer a match quietly, or end without any window.
+    /// Only `passkey-get` may set it. Absent and false both mean an explicit ceremony.
+    let conditional: Bool?
 
-    private enum Key: String, CodingKey, CaseIterable { case version, id, kind, mode, url, options, anchor }
+    private enum Key: String, CodingKey, CaseIterable { case version, id, kind, mode, url, options, anchor, conditional }
     private struct AnyKey: CodingKey {
         var stringValue: String; var intValue: Int? { nil }
         init?(stringValue: String) { self.stringValue = stringValue }
@@ -281,19 +284,25 @@ struct VaultPasskeyRequest: Decodable, Sendable {
         // A wrong type, an unknown inner field or a bad number never fails the request.
         let decoded = (try? container.decodeIfPresent(VaultPasskeyAnchor.self, forKey: .anchor)) ?? nil
         anchor = decoded?.isValid == true ? decoded : nil
+        // Unlike the anchor, this changes the ceremony. An explicit null is not an omission.
+        conditional = container.contains(.conditional) ? try container.decode(Bool.self, forKey: .conditional) : nil
     }
 
-    init(id: String = UUID().uuidString, mode: String, url: String, options: String, anchor: VaultPasskeyAnchor? = nil) {
+    init(id: String = UUID().uuidString, mode: String, url: String, options: String, anchor: VaultPasskeyAnchor? = nil,
+         conditional: Bool? = nil) {
         version = 1; self.id = id; kind = Self.kind; self.mode = mode; self.url = url; self.options = options
         self.anchor = anchor?.isValid == true ? anchor : nil
+        self.conditional = conditional
     }
 
     var creating: Bool { mode == "passkey-create" }
+    var isConditional: Bool { mode == "passkey-get" && conditional == true }
 
     /// The request is shaped right. The relay checks this much before it connects.
     var hasValidEnvelope: Bool {
         version == 1 && UUID(uuidString: id) != nil && kind == Self.kind && Self.modes.contains(mode) &&
-            url.utf8.count <= Self.maxURLBytes && options.utf8.count <= Self.maxOptionsBytes
+            url.utf8.count <= Self.maxURLBytes && options.utf8.count <= Self.maxOptionsBytes &&
+            (conditional != true || mode == "passkey-get")
     }
 
     /// The web request, or the WebAuthn error name to answer with. The HTTPS page, the RP ID
@@ -311,8 +320,8 @@ struct VaultPasskeyRequest: Decodable, Sendable {
     /// The request in the shape the shared passkey ceremony works on. It has no browser
     /// tab: Vault's own panel stands in for it (`panel` stays nil).
     var ceremony: ChromeFillRequest {
-        ChromeFillRequest(version: 1, id: id, url: url, mode: mode, recentItemID: nil, choose: false,
-                          allowUnlock: true, passkeyOptions: options)
+        ChromeFillRequest(version: 1, id: id, url: url, mode: mode, recentItemID: nil, choose: isConditional,
+                          allowUnlock: !isConditional, passkeyOptions: options, focusPanel: isConditional ? false : nil)
     }
 }
 
