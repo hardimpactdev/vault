@@ -68,7 +68,12 @@ mac_skips=(
 
     -skip-testing:VaultMacTests/AccessRequesterTests/testRunningSignedHostResolvesFromItsKernelAuditToken # Resolving the audit token requires a team-signed host.
 
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testAccessChangeDuringRolloverCancelsBuiltInConnBeforeDelivery # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testAccountRevocationDuringIdentityCheckRejectsLateChallengeReply # XPC requires a team-signed host.
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testBuiltInConnCodeWaitsForRolloverAndRechecksTheOffer # XPC requires a team-signed host.
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testBuiltInConnNeedsItsGrantSignatureAndCapabilityForEachRelease # XPC requires a team-signed host.
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testBuiltInConnReleasesEachFieldAndDatabaseWithoutAWindowOrIdleReset # XPC requires a team-signed host.
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testBuiltInConnStillNeedsAnExactSiteAndAnEligibleItem # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testConsentAndPickerSurviveEquivalentSync # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testDatabaseReleaseRechecksItemAndReturnsOnlyOneApprovedSecret # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testDeadlinesAutomaticallyDismissPairingAndPickerWithoutAnyUserAction # XPC requires a team-signed host.
@@ -77,8 +82,11 @@ mac_skips=(
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testEachMessageRequiresTheExactTeamIdentifierPairAndCategory # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testLockDuringIdentityCheckRejectsLateChallengeReply # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testLockedServerNeedsLocalGestureAndNeverRefreshesIdle # XPC requires a team-signed host.
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testLockedVaultRefusesBuiltInConnOrUnlocksOnceAndReleases # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testOneShareBindsSignerGrantRequestAndConnectionWithoutResettingIdleLock # XPC requires a team-signed host.
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testOtherAppsStillNeedShareOnceForEveryRelease # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testPairDenialCancelAndDisconnectDuringVerificationDoNotPersist # XPC requires a team-signed host.
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testPairedAppStillNeedsThePickerAndShareOnce # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testPickerDisconnectLockRevisionExpiryAndAccessChangesCancelSelection # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testPickerRefusesStaleSelectionAndFinalDeliveryForLoginAndDatabase # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testPickerSurvivesUnrelatedCatalogAndFavoriteChanges # XPC requires a team-signed host.
@@ -89,6 +97,7 @@ mac_skips=(
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testStandardPickerRefusesLegacyModesAndReturnsOneApprovedFieldOnce # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testTypedMetadataAndPasskeyRequests # XPC requires a team-signed host.
     -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testUnconfirmedWriteOrUnreadableMarkerCancelsShareOnce # XPC requires a team-signed host.
+    -skip-testing:VaultMacTests/ConnectedAppsXPCTests/testVaultChangeDuringRolloverCancelsBuiltInConnBeforeDelivery # XPC requires a team-signed host.
 
     -skip-testing:VaultMacTests/ExternalBoundaryTests/testAcceptRecoversAfterTransientAndFatalFailure # The socket client verifies the Vault team signature on connect.
     -skip-testing:VaultMacTests/ExternalBoundaryTests/testSignedBundledBridgeRoundTripAndResignedCopyRejected # The bundled bridge must carry a trusted team signature.

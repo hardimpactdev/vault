@@ -15,10 +15,12 @@ import XPC
     private lazy var coordinator = MacVaultCoordinator(vault: isolatedVaultSession(), defaults: nil)
     private var presentations = 0
 
-    private func fixture(team: String = "9SVJ4SYB9B", signingID: String = "com.nckrtl.vault.mac",
+    /// `appID` names the grant. Every fixture is signed as this test host, so the
+    /// transport and signature checks stay real for `ConnectedApp.conn.id` too.
+    private func fixture(appID: String = "fixture", team: String = "9SVJ4SYB9B", signingID: String = "com.nckrtl.vault.mac",
                          enabled: Bool = true, populate: Bool = true, capabilities: Set<ConnectedAppCapability> = ConnectedApp.conn.permittedCapabilities)
         -> (ConnectedAppsXPC, ConnectedAppRegistry) {
-        let app = ConnectedApp(id: "fixture", displayName: "Public fixture", signingIdentifier: signingID,
+        let app = ConnectedApp(id: appID, displayName: "Public fixture", signingIdentifier: signingID,
                                teamIdentifier: team, permittedCapabilities: capabilities, executionPolicy: .nativeTool)
         let registry = ConnectedAppRegistry(fixture: app)
         registry.setEnabled(enabled, for: app.id)
@@ -1009,5 +1011,334 @@ extension ConnectedAppsXPCTests {
         XCTAssertNil(pending.window)
         XCTAssertNil(pending.selection)
         XCTAssertEqual(history.entries.first?.outcome, .cancelled)
+    }
+}
+
+// Built-in Conn releases without a prompt. `presentations` counts every window the
+// service asks to show, so zero proves that none opened, not only that none is left.
+extension ConnectedAppsXPCTests {
+    private func login(_ field: String, url: String = "https://example.com", item: String? = nil, extra: String = "") -> String {
+        #"{"version":1,"id":"\#(id)","kind":"login","mode":"login-credential","url":"\#(url)","itemID":"\#(item ?? itemID)","field":"\#(field)"\#(extra)}"#
+    }
+
+    private func database(item: String? = nil, extra: String = "") -> String {
+        #"{"version":1,"id":"\#(id)","kind":"database","mode":"database-credential","itemID":"\#(item ?? databaseID)"\#(extra)}"#
+    }
+
+    private func release(_ kind: String, extra: String = "") -> String {
+        kind == "database" ? database(extra: extra) : login(kind, extra: extra)
+    }
+
+    /// Exactly the requested secret, from the encrypted fixture.
+    private func assertReleased(_ reply: ChromeFillResponse?, _ kind: String, line: UInt = #line) {
+        XCTAssertEqual(reply?.status, "ok", kind, line: line)
+        XCTAssertEqual(reply?.id, id, line: line)
+        XCTAssertEqual(reply?.itemID, kind == "database" ? databaseID : itemID, line: line)
+        XCTAssertEqual(reply?.credential?.username, kind == "username" ? "public" : nil, line: line)
+        XCTAssertEqual(reply?.credential?.password, kind == "password" ? "public-password" : nil, line: line)
+        XCTAssertEqual(reply?.credential?.code?.count, kind == "otp" ? 6 : nil, line: line)
+        XCTAssertEqual(reply?.database?.password, kind == "database" ? "public-db-password" : nil, line: line)
+        XCTAssertEqual(reply?.database?.host, kind == "database" ? "db.invalid" : nil, line: line)
+    }
+
+    private func assertWithheld(_ reply: ChromeFillResponse?, _ label: String, line: UInt = #line) {
+        XCTAssertNotEqual(reply?.status, "ok", label, line: line)
+        XCTAssertNil(reply?.credential, label, line: line)
+        XCTAssertNil(reply?.database, label, line: line)
+    }
+
+    private func call(_ service: ConnectedAppsXPC, _ json: String) async throws -> ChromeFillResponse? {
+        let session = try open(service.listen())
+        defer { session.cancel(reason: "Done") }
+        let reply = try send(json, on: session)
+        try await waitFor { reply.complete }
+        return reply.value
+    }
+
+    private func encryptedFixture() async throws -> CredentialDeliveryFixture {
+        let storage = try await CredentialDeliveryFixture(self, loginID: itemID, databaseID: databaseID)
+        coordinator = MacVaultCoordinator(vault: storage.desktop, defaults: nil)
+        return storage
+    }
+
+    func testBuiltInConnReleasesEachFieldAndDatabaseWithoutAWindowOrIdleReset() async throws {
+        _ = try await encryptedFixture()
+        let (service, _) = fixture(appID: ConnectedApp.conn.id, populate: false)
+        defer { service.stop() }
+        coordinator.policy = .fiveMinutes
+        coordinator.activity(now: Date.now.addingTimeInterval(-240))
+        for kind in ["username", "password", "otp", "database"] {
+            assertReleased(try await call(service, release(kind)), kind)
+            XCTAssertEqual(presentations, 0, kind)
+            XCTAssertTrue(service.requests.isEmpty, kind)
+        }
+        XCTAssertEqual(history.entries.map(\.operation), [.database, .otp, .login, .login])
+        XCTAssertTrue(history.entries.allSatisfy { $0.outcome == .allowed })
+        // The last activity is still the one from before the releases.
+        coordinator.checkTimeout(now: Date.now.addingTimeInterval(61))
+        XCTAssertFalse(coordinator.vault.isUnlocked)
+    }
+
+    func testLockedVaultRefusesBuiltInConnOrUnlocksOnceAndReleases() async throws {
+        let storage = try await encryptedFixture()
+        let vault = storage.desktop
+        let (service, _) = fixture(appID: ConnectedApp.conn.id, populate: false)
+        defer { service.stop() }
+        vault.readUnlockKey = { _, _, _ in XCTFail("A request without allowUnlock asked for the key"); return nil }
+        for kind in ["username", "password", "otp", "database"] {
+            for extra in ["", #","allowUnlock":false"#] {
+                vault.lock()
+                vault.biometricEnabled = true
+                let reply = try await call(service, release(kind, extra: extra))
+                XCTAssertEqual(reply?.status, "locked", kind)
+                assertWithheld(reply, kind)
+                XCTAssertEqual(history.entries.first?.outcome, .denied, kind)
+                XCTAssertFalse(vault.isUnlocked, kind)
+            }
+        }
+        XCTAssertEqual(presentations, 0)
+
+        // Touch ID has its own system prompt, so Vault opens no window at all.
+        vault.readUnlockKey = { _, _, _ in TEST_USER_KEY }
+        for kind in ["username", "password", "otp", "database"] {
+            vault.lock()
+            vault.biometricEnabled = true
+            assertReleased(try await call(service, release(kind, extra: #","allowUnlock":true"#)), kind)
+            XCTAssertTrue(vault.isUnlocked, kind)
+            XCTAssertEqual(presentations, 0, kind)
+        }
+
+        // The master password needs the unlock window. The release adds no second one.
+        for (index, kind) in ["password", "database"].enumerated() {
+            vault.lock()
+            vault.biometricEnabled = false
+            let session = try open(service.listen())
+            defer { session.cancel(reason: "Done") }
+            let reply = try send(release(kind, extra: #","allowUnlock":true"#), on: session)
+            try await waitFor { self.presentations == index + 1 || reply.complete }
+            let controller = try XCTUnwrap(service.requests.values.first)
+            XCTAssertFalse(vault.isUnlocked)
+            XCTAssertNil(controller.confirmation)
+            XCTAssertFalse(reply.complete)
+            await controller.unlock(password: TEST_PASSWORD)
+            try await waitFor { reply.complete }
+            assertReleased(reply.value, kind)
+            XCTAssertEqual(presentations, index + 1, kind)
+        }
+    }
+
+    /// A four-second code reaches its last three seconds at once. Returns the end of the
+    /// current code, with enough of the wait left to change something during it.
+    private func startOfRolloverWait(_ vault: VaultSession) async throws -> Date {
+        let index = try XCTUnwrap(vault.items.firstIndex { $0.id == itemID })
+        vault.items[index].totp = "otpauth://totp/Public:public?secret=JBSWY3DPEHPK3PXP&issuer=Public&period=4"
+        while true {
+            let left = 4 - Date.now.timeIntervalSince1970.truncatingRemainder(dividingBy: 4)
+            if (2.4..<2.9).contains(left) { return Date.now.addingTimeInterval(left) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// Sends an OTP request that has to wait for the next code.
+    private func waitingCode(_ service: ConnectedAppsXPC, _ vault: VaultSession) async throws
+        -> (session: XPCSession, reply: Response, controller: ChromeFillController, rollover: Date) {
+        let session = try open(service.listen())
+        let rollover = try await startOfRolloverWait(vault)
+        let reply = try send(login("otp"), on: session)
+        try await waitFor { service.requests.values.first?.operationTask != nil || reply.complete }
+        let controller = try XCTUnwrap(service.requests.values.first)
+        XCTAssertFalse(reply.complete)
+        XCTAssertNotNil(controller.confirmation)
+        XCTAssertNil(controller.window)
+        XCTAssertLessThan(Date.now, rollover)
+        return (session, reply, controller, rollover)
+    }
+
+    func testBuiltInConnCodeWaitsForRolloverAndRechecksTheOffer() async throws {
+        let storage = try await encryptedFixture()
+        let (service, _) = fixture(appID: ConnectedApp.conn.id, populate: false)
+        defer { service.stop() }
+        let (session, reply, controller, rollover) = try await waitingCode(service, storage.desktop)
+        defer { session.cancel(reason: "Done") }
+        try await waitFor { reply.complete }
+        XCTAssertGreaterThanOrEqual(Date.now, rollover)
+        assertReleased(reply.value, "otp")
+        XCTAssertGreaterThan(try XCTUnwrap(reply.value?.credential?.expiresAt) / 1000, rollover.timeIntervalSince1970 + 1)
+        XCTAssertTrue(controller.finished)
+        XCTAssertEqual(presentations, 0)
+        XCTAssertEqual(history.entries.map(\.outcome), [.allowed])
+    }
+
+    func testVaultChangeDuringRolloverCancelsBuiltInConnBeforeDelivery() async throws {
+        try await checkRolloverCancelled(by: ["lock", "session", "sync", "account", "revision", "removed"])
+    }
+
+    func testAccessChangeDuringRolloverCancelsBuiltInConnBeforeDelivery() async throws {
+        try await checkRolloverCancelled(by: ["revocation", "disable", "disconnect", "second", "stop"])
+    }
+
+    private func checkRolloverCancelled(by actions: [String]) async throws {
+        for action in actions {
+            let storage = try await encryptedFixture()
+            let vault = storage.desktop
+            let (service, registry) = fixture(appID: ConnectedApp.conn.id, populate: false)
+            defer { service.stop() }
+            let (session, reply, controller, rollover) = try await waitingCode(service, vault)
+            defer { if action != "disconnect" { session.cancel(reason: "Done") } }
+            switch action {
+            case "lock": coordinator.lock()
+            case "session":
+                coordinator.lock()
+                let reopened = await vault.unlockFixture()
+                XCTAssertTrue(reopened)
+            case "revocation":
+                try storage.revoke()
+                vault.checkRevocation()
+                XCTAssertEqual(vault.syncIssue, .signInRequired)
+            case "disable":
+                registry.setEnabled(false, for: ConnectedApp.conn.id)
+                registry.setEnabled(true, for: ConnectedApp.conn.id)
+            case "sync": await storage.commit()
+            case "account": vault.cache = cache(account: UUID().uuidString)
+            case "revision":
+                let index = try XCTUnwrap(vault.items.firstIndex { $0.id == itemID })
+                vault.items[index].cipherRevision = "new-revision"
+            case "removed": vault.items.removeAll { $0.id == itemID }
+            case "disconnect": session.cancel(reason: "Client quit")
+            case "second": try session.send(Frame(payload: Data(login("otp").utf8)))
+            default: service.stop()
+            }
+            try await waitFor { controller.finished && reply.complete }
+            // Another process's commit has no notice here. The recheck after the wait finds it.
+            if action != "sync" { XCTAssertLessThan(Date.now, rollover, action) }
+            // Let the old wait end: it must not revive the request.
+            try await Task.sleep(for: .seconds(max(0, rollover.timeIntervalSinceNow) + 0.2))
+            controller.confirmRelease()
+            assertWithheld(reply.value, action)
+            XCTAssertNil(controller.confirmation, action)
+            XCTAssertTrue(service.requests.isEmpty, action)
+            XCTAssertEqual(presentations, 0, action)
+            XCTAssertFalse(history.entries.contains { $0.operation == .otp && $0.outcome == .allowed }, action)
+        }
+    }
+
+    func testBuiltInConnStillNeedsAnExactSiteAndAnEligibleItem() async throws {
+        _ = try await encryptedFixture()
+        let vault = coordinator.vault
+        let items = vault.items
+        let (service, _) = fixture(appID: ConnectedApp.conn.id, populate: false)
+        defer { service.stop() }
+        for field in ["username", "password", "otp"] {
+            for json in [login(field, url: "https://example.org"), login(field, url: "https://login.example.com"),
+                         login(field, url: "https://example.com:8443"), login(field, item: UUID().uuidString),
+                         login(field, item: databaseID)] {
+                let reply = try await call(service, json)
+                XCTAssertEqual(reply?.status, "item-not-found", json)
+                assertWithheld(reply, json)
+                XCTAssertEqual(history.entries.first?.outcome, .denied, json)
+            }
+            // Plain HTTP is not a valid request, so it gets no reply.
+            let plain = try await call(service, login(field, url: "http://example.com"))
+            XCTAssertNil(plain, field)
+        }
+        for state in ["hidden", "reprompt", "missing"] {
+            for id in [itemID, databaseID] {
+                let missing = state == "missing"
+                vault.items = items.map { original in
+                    guard original.id == id else { return original }
+                    var item = VaultItem(id: original.id, name: original.name, username: missing ? nil : original.username,
+                        password: missing ? nil : original.password, notes: nil, uris: original.uris,
+                        requiresMasterPassword: state == "reprompt", totp: missing ? nil : original.totp, isLogin: original.isLogin)
+                    item.database = missing ? nil : original.database
+                    item.canViewSecrets = state != "hidden"
+                    return item
+                }
+                for kind in id == databaseID ? ["database"] : ["username", "password", "otp"] {
+                    let reply = try await call(service, release(kind))
+                    assertWithheld(reply, "\(state) \(kind)")
+                    XCTAssertEqual(history.entries.first?.outcome, .denied, "\(state) \(kind)")
+                }
+            }
+        }
+        vault.items = items
+        for item in [UUID().uuidString, itemID] {
+            assertWithheld(try await call(service, database(item: item)), "unknown database")
+            XCTAssertEqual(history.entries.first?.outcome, .denied)
+        }
+        XCTAssertEqual(presentations, 0)
+        XCTAssertFalse(history.entries.contains { $0.outcome == .allowed })
+    }
+
+    func testBuiltInConnNeedsItsGrantSignatureAndCapabilityForEachRelease() async throws {
+        _ = try await encryptedFixture()
+        let conn = ConnectedApp.conn.id
+        let needed: [String: ConnectedAppCapability] = ["username": .loginRelease, "password": .loginRelease,
+                                                        "otp": .otpRelease, "database": .databaseRelease]
+        for (kind, capability) in needed {
+            let others = ConnectedApp.conn.permittedCapabilities.subtracting([capability])
+            for (service, _) in [fixture(appID: conn, populate: false, capabilities: others),
+                                 fixture(appID: conn, enabled: false, populate: false),
+                                 fixture(appID: conn, team: "0000000000", populate: false)] {
+                defer { service.stop() }
+                assertWithheld(try await call(service, release(kind)), kind)
+                XCTAssertTrue(service.requests.isEmpty, kind)
+            }
+            let (service, registry) = fixture(appID: conn, populate: false)
+            defer { service.stop() }
+            _ = try service.listen()
+            registry.setEnabled(false, for: conn)
+            assertWithheld(try await call(service, release(kind)), "revoked " + kind)
+        }
+        XCTAssertEqual(presentations, 0)
+        XCTAssertFalse(history.entries.contains { $0.operation != .revoke && $0.outcome == .allowed })
+    }
+
+    func testOtherAppsStillNeedShareOnceForEveryRelease() async throws {
+        _ = try await encryptedFixture()
+        var expected = 0
+        // An unpaired app is not enough, and neither is a name close to Conn's.
+        for appID in ["fixture", ConnectedApp.retiredConnID, ConnectedApp.conn.id + ".dev"] {
+            let (service, _) = fixture(appID: appID, populate: false)
+            defer { service.stop() }
+            for kind in ["username", "password", "otp", "database"] {
+                let session = try open(service.listen())
+                defer { session.cancel(reason: "Done") }
+                let reply = try send(release(kind), on: session)
+                try await waitFor { service.requests.values.first?.confirmation != nil || reply.complete }
+                expected += 1
+                let controller = try XCTUnwrap(service.requests.values.first)
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertFalse(reply.complete, kind)
+                XCTAssertNotNil(controller.window, kind)
+                XCTAssertEqual(presentations, expected, kind)
+                controller.confirmRelease()
+                try await waitFor { reply.complete }
+                assertReleased(reply.value, kind)
+            }
+        }
+    }
+
+    func testPairedAppStillNeedsThePickerAndShareOnce() async throws {
+        let registry = ConnectedAppRegistry()
+        registry.setEnabled(true, for: ConnectedApp.conn.id)
+        let service = try await pairingFixture(registry)
+        defer { service.stop() }
+        let app = try await pair(service, registry, kind: "app")
+        XCTAssertFalse(app.isBuiltInConn)
+        for kind in ["username", "password", "otp", "database"] {
+            let reply = try await call(service, release(kind))
+            XCTAssertEqual(reply?.status, "unauthorized", kind)
+            assertWithheld(reply, kind)
+        }
+        XCTAssertEqual(presentations, 0)
+        let (session, reply, controller) = try await picker(service, pickerJSON())
+        defer { session.cancel(reason: "Done") }
+        XCTAssertEqual(presentations, 1)
+        controller.choose(itemID)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(reply.complete)
+        controller.shareSelection(link: false)
+        try await waitFor { reply.complete }
+        XCTAssertEqual(reply.value?.credential?.password, "fixture-secret")
     }
 }

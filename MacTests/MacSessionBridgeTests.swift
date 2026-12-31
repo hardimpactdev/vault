@@ -296,7 +296,7 @@ final class MacSessionBridgeTests: XCTestCase {
         XCTAssertFalse(ConnectedAppRegistry(defaults: defaults, domain: domain).apps[0].enabled)
     }
 
-    @MainActor func testConnSecretsRequireOneNativeApprovalAndNeverResetIdleLock() async throws {
+    @MainActor func testOtherAppSecretsRequireOneNativeApprovalAndNeverResetIdleLock() async throws {
         let id = UUID().uuidString
         var login = VaultItem(id: id, name: "Public login", username: "public", password: "public-password", notes: nil,
             uris: [LoginUriView(uri: "https://example.com", match: .host, uriChecksum: nil)], requiresMasterPassword: false, isLogin: true)
@@ -305,7 +305,9 @@ final class MacSessionBridgeTests: XCTestCase {
             notes: nil, uris: [], requiresMasterPassword: false)
         database.database = DatabaseConnection(driver: "postgres", host: "127.0.0.1", port: 5432, database: "public",
             username: "public", password: "public-db-password", tls: "disabled")
-        let integration = ConnectedAppRegistry()
+        let app = ConnectedApp(id: "fixture", displayName: "Public fixture", signingIdentifier: "org.example.fixture",
+            teamIdentifier: "ABCD123456", permittedCapabilities: ConnectedApp.conn.permittedCapabilities, executionPolicy: .regularGUIApp)
+        let integration = ConnectedAppRegistry(fixture: app)
         for kind in ["username", "password", "otp", "database"] {
             for outcome in ["cancel", "changed", "revision", "account", "off", "lock", "disconnect", "allow", "allow"] {
                 let vault = browserFixture()
@@ -318,7 +320,7 @@ final class MacSessionBridgeTests: XCTestCase {
                 await vault.unlockFixture()
                 XCTAssertTrue(vault.isUnlocked)
                 vault.items = [login, database]
-                integration.setEnabled(true, for: ConnectedApp.conn.id)
+                integration.setEnabled(true, for: app.id)
                 let history = AccessHistory(defaults: nil)
                 let controller = ChromeFillController(connection: integration.fixtureConnection, registry: integration, history: history,
                     input: input.fileHandleForReading, output: output.fileHandleForWriting,
@@ -334,14 +336,14 @@ final class MacSessionBridgeTests: XCTestCase {
                 let pending = try XCTUnwrap(controller.confirmation)
                 XCTAssertFalse(finished)
                 XCTAssertEqual(presentations, 1)
-                XCTAssertTrue(pending.title.contains("Conn"))
+                XCTAssertTrue(pending.title.contains("Public fixture"))
                 XCTAssertTrue(pending.title.contains(kind == "otp" ? "one-time code" : kind == "username" ? "username" : "password"))
                 XCTAssertEqual(pending.name, kind == "database" ? database.name : login.name)
                 XCTAssertEqual(pending.destination, kind == "database" ? "127.0.0.1:5432/public" : "https://example.com")
                 if outcome == "cancel" {
                     for (scheme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                         let capture = try await renderConnFixture(ChromeFillView(controller: controller),
-                            width: ChromeFillView.width, label: "conn-share-\(kind)-\(scheme)", appearance: appearance)
+                            width: ChromeFillView.width, label: "app-share-\(kind)-\(scheme)", appearance: appearance)
                         XCTAssertFalse(capture.hasPasswordField)
                     }
                 }
@@ -350,7 +352,7 @@ final class MacSessionBridgeTests: XCTestCase {
                 case "changed": vault.items = []
                 case "revision": vault.invalidateAuthorization()
                 case "account": vault.cache = nil
-                case "off": integration.setEnabled(false, for: ConnectedApp.conn.id); integration.setEnabled(true, for: ConnectedApp.conn.id)
+                case "off": integration.setEnabled(false, for: app.id); integration.setEnabled(true, for: app.id)
                 case "lock": vault.lock()
                 case "disconnect":
                     try input.fileHandleForWriting.close()
@@ -384,6 +386,79 @@ final class MacSessionBridgeTests: XCTestCase {
                     XCTAssertNil(reply.credential); XCTAssertNil(reply.database)
                 }
                 XCTAssertEqual(activity, 0)
+                try? input.fileHandleForWriting.close(); try? output.fileHandleForReading.close()
+                vault.lock()
+            }
+        }
+    }
+
+    /// Conn's signed relay takes the same direct path as XPC.
+    @MainActor func testConnRelayReleasesDirectlyAndOnlyAnUnlockCountsAsActivity() async throws {
+        var login = VaultItem(id: UUID().uuidString, name: "Public login", username: "public", password: "public-password", notes: nil,
+            uris: [LoginUriView(uri: "https://example.com", match: .host, uriChecksum: nil)], requiresMasterPassword: false, isLogin: true)
+        login.totp = "JBSWY3DPEHPK3PXP"
+        var database = VaultItem(id: UUID().uuidString, name: "Public database", username: nil, password: nil,
+            notes: nil, uris: [], requiresMasterPassword: false)
+        database.database = DatabaseConnection(driver: "postgres", host: "127.0.0.1", port: 5432, database: "public",
+            username: "public", password: "public-db-password", tls: "disabled")
+        let items = [login, database]
+        let integration = ConnectedAppRegistry.enabledFixture()
+        for kind in ["username", "password", "otp", "database", "timeout"] {
+            for locked in kind == "timeout" ? [false] : [false, true] {
+                let vault = browserFixture()
+                vault.cache = EncryptedVault(version: 1, server: "https://public.invalid", email: TEST_EMAIL,
+                    kdf: KDFSettings(kdf: 0, kdfIterations: 100_000, kdfMemory: nil, kdfParallelism: nil),
+                    encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY,
+                    sync: Data(#"{"profile":{"id":"00000000-0000-0000-0000-000000000001"},"ciphers":[]}"#.utf8), syncedAt: .now)
+                if !locked {
+                    await vault.unlockFixture()
+                    XCTAssertTrue(vault.isUnlocked)
+                    vault.items = items
+                }
+                // With biometrics on, the request unlocks without Vault's own window.
+                vault.biometricEnabled = true
+                let input = Pipe(), output = Pipe()
+                var activity = 0, presentations = 0, finished = false
+                let history = AccessHistory(defaults: nil)
+                let controller = ChromeFillController(connection: integration.fixtureConnection, registry: integration, history: history,
+                    input: input.fileHandleForReading, output: output.fileHandleForWriting, vault: vault,
+                    unlockVault: { session, _ in
+                        XCTAssertTrue(locked, "An unlocked release must not ask to unlock")
+                        await session.unlockFixture()
+                        session.items = items
+                    },
+                    noteActivity: { activity += 1 }, presentWindow: { _ in presentations += 1 }) { finished = true }
+                if kind == "timeout" {
+                    // Every one-second-period code ends too soon, so this request can only wait.
+                    vault.items[0].totp = "otpauth://totp/Public:public?secret=JBSWY3DPEHPK3PXP&issuer=Public&period=1"
+                    controller.requestLifetime = .milliseconds(500)
+                }
+                let requestID = UUID().uuidString
+                let json = kind == "database"
+                    ? #"{"version":1,"id":"\#(requestID)","kind":"database","mode":"database-credential","itemID":"\#(database.id)","allowUnlock":\#(locked)}"#
+                    : #"{"version":1,"id":"\#(requestID)","kind":"login","url":"https://example.com/login","mode":"login-credential","itemID":"\#(login.id)","field":"\#(kind == "timeout" ? "otp" : kind)","allowUnlock":\#(locked)}"#
+                try ChromeFraming.write(Data(json.utf8), to: input.fileHandleForWriting)
+                controller.start()
+                try await browserWait { finished }
+                guard finished else { controller.finish(); return }
+                let reply = try VaultLocalSocket.read(ChromeFillResponse.self, from: output.fileHandleForReading)
+                XCTAssertEqual(reply.id, requestID)
+                XCTAssertEqual(presentations, 0, kind)
+                XCTAssertEqual(activity, locked ? 1 : 0, kind)
+                if kind == "timeout" {
+                    XCTAssertEqual(reply.message, "Request timed out.")
+                    XCTAssertNil(reply.credential)
+                    XCTAssertEqual(history.entries.map(\.outcome), [.cancelled])
+                } else {
+                    XCTAssertEqual(reply.status, "ok", kind)
+                    XCTAssertEqual(reply.credential?.username, kind == "username" ? "public" : nil)
+                    XCTAssertEqual(reply.credential?.password, kind == "password" ? "public-password" : nil)
+                    XCTAssertEqual(reply.credential?.code?.count, kind == "otp" ? 6 : nil)
+                    XCTAssertEqual(reply.database?.password, kind == "database" ? "public-db-password" : nil)
+                    let operation: AccessOperation = kind == "otp" ? .otp : kind == "database" ? .database : .login
+                    XCTAssertEqual(history.entries.map(\.operation), locked ? [operation, .unlock] : [operation])
+                    XCTAssertTrue(history.entries.allSatisfy { $0.outcome == .allowed })
+                }
                 try? input.fileHandleForWriting.close(); try? output.fileHandleForReading.close()
                 vault.lock()
             }

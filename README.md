@@ -15,9 +15,10 @@
 - **Connected apps.** On Mac, turn on **Settings → Connected apps → Conn**
   to allow Conn requests. Conn starts off. Vault
   preserves an existing opt-in. Release accepts only production Conn signed
-  by the expected team. Review the destination and account and choose
-  **Share once** for each requested username, password, code or database
-  password. Each passkey ceremony requires fresh authentication.
+  by the expected team. While Vault is unlocked, Conn receives the username,
+  password, code or database password it requests without another prompt,
+  after Vault checks the exact site and entry. Each passkey ceremony requires
+  fresh authentication.
   Use **Add app** to pair another signed Mac app or native server for this
   account. You have 60 seconds to start pairing. Check the verified signer
   and confirm with Touch ID or your master password. Paired clients can ask
@@ -212,10 +213,10 @@ The audit does not install software or grant access.
 
 **Conn browser logins** use the signed local bridge. On an HTTPS sign-in
 page, open Conn's key menu and choose a matching Vault login. After opt-in,
-Conn can list matching names, usernames and optional icons. A request to
-fill a specific field needs a separate **Share once** in Vault, even if Vault
-is already unlocked. Vault checks the exact site, entry, permissions and
-session again before returning that field. Personal logins stay in Vault.
+Conn can list matching names, usernames and optional icons. While Vault is
+unlocked, a request to fill a specific field needs no further prompt. Vault
+checks the exact site, entry, permissions and session again before returning
+that field. Personal logins stay in Vault.
 
 The existing `Vault --conn-bridge` command keeps its framed JSON for
 `database`, `login` and `passkey`. `--app-bridge` is an alias. Vault checks
