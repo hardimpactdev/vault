@@ -112,6 +112,11 @@ enum ConnPasskeyPlacement {
     @ObservationIgnored var present: @MainActor (NSWindow, Bool) -> Void = { window, takingKey in
         MacPopupWindow.present(window, takingKey: takingKey)
     }
+    /// Gives the keyboard back to the browser, injectable for fixtures.
+    @ObservationIgnored var activateBrowser: @MainActor (String) -> Void = { bundleIdentifier in
+        guard !MacVaultCoordinator.isTestHost else { return }
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first?.activate()
+    }
     /// The move draws nothing new, so it asks for no redisplay. Tests count moves here.
     @ObservationIgnored var move: @MainActor (NSWindow, NSRect) -> Void = { window, frame in
         window.setFrame(frame, display: false)
@@ -248,6 +253,13 @@ enum ConnPasskeyPlacement {
         }
     }
 
+    /// The user chose to type here. A panel that opened without the keyboard takes it now.
+    func takeFocus() {
+        guard let window, window.isVisible, !window.isKeyWindow else { return }
+        tookKey = true
+        present(window, true)
+    }
+
     /// Less than half a point is the window server's rounding, not a move.
     static func needsMove(_ current: NSRect, to target: NSRect) -> Bool {
         abs(current.minX - target.minX) >= 0.5 || abs(current.minY - target.minY) >= 0.5 ||
@@ -264,7 +276,8 @@ enum ConnPasskeyPlacement {
     }
 
     func close() {
-        let returnFocus = tookKey && window?.isKeyWindow == true
+        // A click can make a passive panel key without `takeFocus`.
+        let returnFocus = (tookKey || controller?.isConditional == true) && window?.isKeyWindow == true
         tookKey = false
         timer?.cancel(); timer = nil
         for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
@@ -274,10 +287,7 @@ enum ConnPasskeyPlacement {
         controller = nil
         hasPresented = false
         // Give the keyboard back to the browser. Never raise Vault's own window.
-        if returnFocus, !MacVaultCoordinator.isTestHost,
-           let browser = NSRunningApplication.runningApplications(withBundleIdentifier: browserBundleIdentifier).first {
-            browser.activate()
-        }
+        if returnFocus { activateBrowser(browserBundleIdentifier) }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { controller?.finish(); return false }

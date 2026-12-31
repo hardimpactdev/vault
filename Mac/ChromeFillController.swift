@@ -22,6 +22,12 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
     var releaseOperation: AccessOperation?
     var confirmation: ConnectedAppConfirmation?
     var passkeyRequest: VaultPasskeyRequest?
+    /// Conn asks for a page's conditional `get()`. No one acted yet, so it never unlocks,
+    /// and it shows a window only for a match.
+    var isConditional: Bool { passkeyRequest?.isConditional == true }
+    /// Touch ID of a conditional request that started by itself. Until the user acts,
+    /// its end returns to the identities and never asks for the master password.
+    var passiveAttempt = false
     var ceremonyPolicy: PasskeyCeremonyPolicy {
         if let app = connection.app, passkeyRequest != nil { return .trustedBrowserApp(app) }
         return .chromeExtension
@@ -298,7 +304,7 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
 
     /// Reuse an unlocked session; native passkey requests own their authentication surface.
     func unlockIfAllowed(_ allowUnlock: Bool) async {
-        if hasNativePasskeyPanel { passkeyPanel.show(controller: self) }
+        if hasNativePasskeyPanel, !isConditional { passkeyPanel.show(controller: self) }
 
         // A creation request must confirm its destination even after unlocking.
         if request?.mode == "passkey-create", vault?.isUnlocked == true { showWindow() }
@@ -307,9 +313,18 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
             if request != nil, vault?.hasSavedVault == true { await unlock() }
             else if vault?.biometricEnabled == true { await unlock() }
             else { showWindow() }
+        } else if isConditional {
+            finishUnoffered()
         } else {
             finish(response: ChromeFillResponse(id: requestID ?? "", status: "locked"), outcome: .denied)
         }
+    }
+
+    /// Ends a conditional request that has nothing to offer. A locked Vault, no match and
+    /// a failed lookup give Conn the same answer.
+    private func finishUnoffered() {
+        finish(response: ChromeFillResponse(id: requestID ?? "", status: "error",
+            message: "Vault has no passkey to offer for this page.", error: "NotAllowedError"))
     }
 
     func unlock(password: String? = nil) async {
@@ -332,6 +347,8 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
             }
         }
         guard !finished, authorized else { finish(outcome: .cancelled); return }
+        // Vault can lock while this waits. That is no reason to prompt for a passive request.
+        guard vault.isUnlocked || !isConditional else { finishUnoffered(); return }
         let interactiveUnlock = !vault.isUnlocked
         if !vault.isUnlocked, request != nil, unlockVault == nil {
             guard vault.prepareUnlockCache() else { showWindow(); return }
@@ -375,7 +392,10 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
             else { showWindow() }
             return
         }
-        guard vault.isUnlocked else { showWindow(); return }
+        guard vault.isUnlocked else {
+            if isConditional { finishUnoffered() } else { showWindow() }
+            return
+        }
         guard let request else { finish(); return }
         if request.mode.hasPrefix("passkey-") {
             do {
@@ -399,11 +419,12 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
                     completePasskeyLookup(keys, in: vault, revision: revision)
                 }
                 guard !finished else { return }
+                if isConditional, browserPasskeys.isEmpty { finishUnoffered(); return }
                 showWindow()
                 // Preselect only when the ceremony has proof or can ask for it.
-                // Without Touch ID, Chrome still needs a native row click.
+                // Without Touch ID, a passive offer still needs a native row click.
                 if !web.creating, browserPasskeys.count == 1,
-                   (unlockedByCeremony && userVerified) || ceremonyPolicy.standalone ||
+                   (unlockedByCeremony && userVerified) || (ceremonyPolicy.standalone && !isConditional) ||
                    (vault.biometricEnabled && canAuthenticate(LAContext())) {
                     signWhenShown(browserPasskeys[0])
                 }
@@ -412,6 +433,7 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
                     finish(outcome: .cancelled)
                     return
                 }
+                if isConditional { finishUnoffered(); return }
                 passkeyLookup = .failed
                 passkeyFailed(ceremonyPolicy.standalone ? "Could not load this passkey request. Try again, or cancel."
                                             : "Could not load this passkey request. Try again or use another provider.")
@@ -496,6 +518,9 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
         ChromeNativeHost.note("app: mode=\(request?.mode ?? loginRequest?.mode ?? databaseRequest?.mode ?? "?") reply=\(response?.status ?? "message") unlocked=\(vault?.isUnlocked == true) busy=\(vault?.busy == true)")
         unlockRequest?.endPresentation()
         finished = true
+        // A page load that offered nothing asked the user nothing, so it leaves no entry.
+        // A refused caller ends before `passkeyRequest` is set and still records its denial.
+        let unoffered = isConditional && passkeyPanel.window == nil
         passkeyLookup = .finished
         confirmation = nil
         confirmationID = nil
@@ -530,7 +555,7 @@ final class ChromeFillController: NSObject, NSWindowDelegate {
             unlockRequest = nil
         }
         vault = nil
-        if let operation = releaseOperation {
+        if let operation = releaseOperation, !unoffered {
             let success = result.status == "ok" || result.status == "paired"
             let decision: AccessOutcome = success ? (sent ? .allowed : .failed) : outcome
             recordAccess(operation, decision)

@@ -26,6 +26,8 @@ import XCTest
     /// How many Touch ID checks had passed when the SDK was asked to sign or create.
     private var verifiedAtWork: [Int] = []
     private var windows: [NSWindow] = []
+    /// Whether each presentation of the sign-in panel took the keyboard.
+    private var presentations: [Bool] = []
 
     private static let challenge = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
     private static let getOptions = #"{"publicKey":{"rpId":"example.com","challenge":"\#(challenge)"}}"#
@@ -41,7 +43,9 @@ import XCTest
     /// recorded, never performed. `verify` answers the ceremony's own Touch ID check.
     private func ceremony(unlocked: Bool = true, keys: [VaultPasskey] = [], mode: String = "passkey-get",
                           url: String = "https://example.com/login", options: String? = nil, anchor: Any? = nil,
-                          enabled: Bool = true, verify: (@MainActor (String?) async -> Bool)? = nil,
+                          enabled: Bool = true, conditional: Bool? = nil, biometric: Bool = true,
+                          load: (@MainActor () async throws -> [VaultPasskey])? = nil,
+                          verify: (@MainActor (String?) async -> Bool)? = nil,
                           presentWindow: @escaping @MainActor (NSWindow) -> Void = { $0.orderFront(nil) }) throws -> Harness {
         let input = Pipe(), output = Pipe(), vault = isolatedVaultSession()
         pipes += [input, output]
@@ -50,7 +54,7 @@ import XCTest
             encryptedKey: MASTER_KEY_WRAPPED_USER_KEY, encryptedPrivateKey: PRIVATE_KEY,
             sync: Data("{\"ciphers\":[]}".utf8), syncedAt: .now)
         vault.isUnlocked = unlocked
-        vault.biometricEnabled = true
+        vault.biometricEnabled = biometric
         let integration = enabled ? ConnectedAppRegistry.enabledFixture() : ConnectedAppRegistry()
         let controller = ChromeFillController(connection: integration.fixtureConnection, registry: integration, history: history,
             input: input.fileHandleForReading, output: output.fileHandleForWriting,
@@ -58,9 +62,13 @@ import XCTest
                 windows.append(window); presentWindow(window)
             }) {}
         controller.canAuthenticate = { _ in true }
+        controller.passkeyPanel.present = { [unowned self] window, takingKey in
+            presentations.append(takingKey)
+            MacPopupWindow.present(window, takingKey: takingKey)
+        }
         vault.items = keys.map { VaultItem(id: $0.info.cipherId, name: $0.title, username: nil,
             password: nil, notes: nil, uris: [], requiresMasterPassword: false, isLogin: true) }
-        controller.loadPasskeys = { _ in keys }
+        controller.loadPasskeys = { _ in try await load?() ?? keys }
         controller.authenticateRequest = { [unowned self] vault, _, _ in
             unlocks += 1
             vault.isUnlocked = true
@@ -87,6 +95,7 @@ import XCTest
         var object: [String: Any] = ["version": 1, "id": id, "kind": "passkey", "mode": mode,
             "url": url, "options": options ?? (mode == "passkey-get" ? Self.getOptions : Self.createOptions)]
         if let anchor { object["anchor"] = anchor }
+        if let conditional { object["conditional"] = conditional }
         let payload = try JSONSerialization.data(withJSONObject: object)
         try input.fileHandleForWriting.write(contentsOf: ChromeFraming.frame(payload))
         let harness = Harness(controller: controller, send: input.fileHandleForWriting,
@@ -362,6 +371,339 @@ import XCTest
         XCTAssertEqual(answer["status"] as? String, "cancelled", "An unknown field is not a passkey request at all")
         XCTAssertNil(answer["passkey"])
         XCTAssertFalse(controller.ceremonyPolicy.standalone)
+    }
+
+    // MARK: Conditional sign-in (a page load, not a user action)
+
+    private func step(_ harness: Harness) -> ChromePasskeyView.Step {
+        ChromePasskeyView(controller: harness.controller, panel: harness.controller.passkeyPanel).step
+    }
+
+    private func options(verification: String) -> String {
+        #"{"publicKey":{"userVerification":"\#(verification)","rpId":"example.com","challenge":"\#(Self.challenge)"}}"#
+    }
+
+    private func assertNothingShown(_ harness: Harness, _ label: String) {
+        XCTAssertEqual(presentations, [], "\(label): no panel is presented")
+        XCTAssertNil(harness.controller.passkeyPanel.window, "\(label): no panel is created")
+        XCTAssertTrue(windows.isEmpty, "\(label): no other window")
+        XCTAssertEqual(unlocks, 0, "\(label): no unlock")
+        XCTAssertEqual(verifications, 0, "\(label): no Touch ID")
+        XCTAssertTrue(signed.isEmpty, label)
+    }
+
+    /// The offer waits on the identities: no prompt, no password, no keyboard.
+    private func assertWaitingForAChoice(_ harness: Harness, _ label: String) {
+        XCTAssertEqual(step(harness), .choose, label)
+        XCTAssertNil(harness.controller.activeApproval, label)
+        XCTAssertNil(harness.controller.selectedPasskey, label)
+        XCTAssertNil(harness.controller.message, label)
+        XCTAssertFalse(harness.controller.usingPasskey, label)
+        XCTAssertEqual(presentations, [false], "\(label): shown once, without the keyboard")
+        XCTAssertEqual(harness.controller.passkeyPanel.window?.isKeyWindow, false, label)
+        XCTAssertTrue(signed.isEmpty, label)
+    }
+
+    func testConditionalRequestWithNothingToOfferShowsAndRecordsNothing() async throws {
+        struct LookupFailure: Error {}
+        let work = key("work")
+        var messages: Set<String> = []
+        let cases: [(String, () throws -> Harness)] = [
+            ("locked", { try self.ceremony(unlocked: false, keys: [work], conditional: true) }),
+            ("no match", { try self.ceremony(keys: [], conditional: true) }),
+            ("failed lookup", { try self.ceremony(keys: [work], conditional: true, load: { throw LookupFailure() }) })]
+        for (label, start) in cases {
+            let harness = try start()
+            let vault = try XCTUnwrap(harness.controller.vault)
+            let wasUnlocked = vault.isUnlocked
+            let answer = try await reply(harness)
+            XCTAssertEqual(answer["id"] as? String, harness.id, label)
+            XCTAssertEqual(answer["status"] as? String, "error", label)
+            XCTAssertEqual(answer["error"] as? String, "NotAllowedError", label)
+            XCTAssertNil(answer["passkey"], label)
+            messages.insert(try XCTUnwrap(answer["message"] as? String))
+            try await wait("\(label): ends") { ended(harness) }
+            assertNothingShown(harness, label)
+            XCTAssertEqual(vault.isUnlocked, wasUnlocked, label)
+            XCTAssertTrue(history.entries.isEmpty, "\(label): a page load leaves no entry")
+        }
+        XCTAssertEqual(messages.count, 1, "The three endings look the same")
+    }
+
+    func testConditionalRequestNeverPromptsWhenVaultLocksBeforeItsLookup() async throws {
+        let harness = try ceremony(keys: [key("work")], conditional: true)
+        let vault = try XCTUnwrap(harness.controller.vault)
+        vault.busy = true
+        try await wait("The request reached the busy Vault") { harness.controller.passkeyRequest != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(harness.controller.finished)
+        vault.isUnlocked = false
+        vault.busy = false
+        let answer = try await reply(harness)
+        XCTAssertEqual(answer["error"] as? String, "NotAllowedError")
+        try await wait("It ends") { ended(harness) }
+        assertNothingShown(harness, "Locked while waiting")
+        XCTAssertTrue(history.entries.isEmpty)
+    }
+
+    func testDisabledConditionalRequestStillRecordsItsDenial() async throws {
+        let harness = try ceremony(keys: [key("work")], enabled: false, conditional: true)
+        let answer = try await reply(harness)
+        XCTAssertEqual(answer["error"] as? String, "NotAllowedError")
+        try await wait("It ends") { ended(harness) }
+        assertNothingShown(harness, "Disabled")
+        assertAccess(harness, .passkeySignIn, .denied)
+    }
+
+    func testUnauthorizedConditionalCallerStillRecordsItsDenial() async throws {
+        let input = Pipe(), output = Pipe()
+        pipes += [input, output]
+        let vault = isolatedVaultSession()
+        vault.isUnlocked = true
+        let controller = ChromeFillController(connection: .chromeFixture, history: history,
+            input: input.fileHandleForReading, output: output.fileHandleForWriting, vault: vault,
+            presentWindow: { _ in XCTFail("Nothing is shown") }) {}
+        controller.passkeyPanel.present = { _, _ in XCTFail("Nothing is shown") }
+        await controller.startAppRequest(.passkey(VaultPasskeyRequest(mode: "passkey-get", url: "https://example.com/login",
+                                                                      options: Self.getOptions, conditional: true)))
+        XCTAssertTrue(controller.finished)
+        XCTAssertNil(controller.passkeyPanel.window)
+        XCTAssertEqual(history.entries.map(\.operation), [.passkeySignIn])
+        XCTAssertEqual(history.entries.map(\.outcome), [.denied])
+    }
+
+    func testConditionalSoleMatchOpensWithoutTheKeyboardAndSignsOnlyAfterTouchID() async throws {
+        let (content, json) = try browserContent()
+        let github = key("GitHub")
+        for verification in ["required", "preferred", "discouraged"] {
+            signed = []; presentations = []
+            var scan: CheckedContinuation<Bool, Never>?
+            let harness = try ceremony(keys: [github], options: options(verification: verification), anchor: json,
+                conditional: true, verify: { password in
+                    XCTAssertNil(password, "Touch ID, not a password")
+                    return await withCheckedContinuation { scan = $0 }
+                })
+            try await wait("\(verification): Touch ID is asked") { scan != nil }
+            let window = try XCTUnwrap(harness.controller.passkeyPanel.window)
+            XCTAssertEqual(presentations, [false], verification)
+            XCTAssertFalse(window.isKeyWindow, verification)
+            XCTAssertEqual(window.frame.maxX, content.maxX - 12, accuracy: 1)
+            XCTAssertEqual(window.frame.maxY, content.maxY - 12, accuracy: 1)
+            XCTAssertEqual(step(harness), .verifying, verification)
+            XCTAssertFalse(harness.controller.userVerified, verification)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertTrue(signed.isEmpty, "\(verification): nothing signs before Touch ID")
+            scan?.resume(returning: true)
+            try await wait("\(verification): it signs after Touch ID") { signed == [github.id] }
+            let answer = try await reply(harness)
+            XCTAssertEqual(answer["status"] as? String, "ok", verification)
+            XCTAssertEqual(presentations, [false], "\(verification): never takes the keyboard")
+        }
+        XCTAssertEqual(history.entries.map(\.outcome), [.allowed, .allowed, .allowed])
+    }
+
+    func testConditionalTouchIDThatEndsWithoutProofReturnsToTheIdentities() async throws {
+        let github = key("GitHub")
+        for ending in ["failed", "cancelled", "expired", "unavailable"] {
+            signed = []; presentations = []
+            var passwords = 0, asked = 0
+            let harness = try ceremony(keys: [github], conditional: true, verify: { password in
+                if password != nil { passwords += 1; return false }
+                asked += 1
+                if ending == "failed" { return false }
+                try? await Task.sleep(for: .seconds(30))
+                return false
+            })
+            if ending == "expired" { harness.controller.authenticationLifetime = .milliseconds(150) }
+            if ending == "unavailable" {
+                // Touch ID is there when the offer starts and gone when it is asked.
+                var checks = 0
+                harness.controller.canAuthenticate = { _ in checks += 1; return checks == 1 }
+            }
+            if ending == "cancelled" {
+                try await wait("Touch ID is asked") { asked == 1 }
+                harness.controller.activeApproval?.cancel()
+            }
+            var sawPassword = false
+            try await wait("\(ending): back to the identities") {
+                sawPassword = sawPassword || harness.controller.activeApproval?.mode == .password
+                return presentations == [false] && step(harness) == .choose && !harness.controller.usingPasskey
+                    && (ending == "unavailable" || asked == 1)
+            }
+            for _ in 0..<30 {
+                sawPassword = sawPassword || harness.controller.activeApproval?.mode == .password
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertFalse(sawPassword, "\(ending): no password field")
+            assertWaitingForAChoice(harness, ending)
+            XCTAssertEqual(asked, ending == "unavailable" ? 0 : 1, "\(ending): Touch ID does not start again by itself")
+            XCTAssertEqual(passwords, 0, ending)
+            harness.controller.finish()
+            let answer = try await reply(harness)
+            XCTAssertEqual(answer["error"] as? String, "NotAllowedError", ending)
+        }
+    }
+
+    func testARowClickAfterFailedConditionalTouchIDMayAskForThePasswordWithTheKeyboard() async throws {
+        let github = key("GitHub")
+        var asked = 0
+        let harness = try ceremony(keys: [github], conditional: true, verify: { password in
+            guard let password else { asked += 1; return false }
+            return password == "public-fixture-password"
+        })
+        try await wait("Back to the identities") { asked == 1 && !harness.controller.usingPasskey && step(harness) == .choose }
+        assertWaitingForAChoice(harness, "Before the click")
+        harness.controller.choosePasskey(github)
+        try await wait("The click asks Touch ID, then the password") { harness.controller.activeApproval?.mode == .password }
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(presentations, [false, true], "The password field gets the keyboard")
+        XCTAssertTrue(signed.isEmpty)
+        harness.controller.activeApproval?.password = "public-fixture-password"
+        harness.controller.activeApproval?.submitPassword()
+        try await wait("The password signs") { signed == [github.id] }
+        _ = try await reply(harness)
+        assertAccess(harness, .passkeySignIn, .allowed)
+    }
+
+    func testChoosingTheMasterPasswordInAConditionalPanelTakesTheKeyboard() async throws {
+        let github = key("GitHub")
+        var asked = 0
+        let harness = try ceremony(keys: [github], conditional: true, verify: { password in
+            guard let password else { asked += 1; try? await Task.sleep(for: .seconds(30)); return false }
+            return password == "public-fixture-password"
+        })
+        try await wait("Touch ID is asked") { asked == 1 }
+        let window = harness.controller.passkeyPanel.window
+        XCTAssertEqual(presentations, [false])
+        harness.controller.passkeyPassword()
+        try await wait("The password field shows") { harness.controller.activeApproval?.mode == .password }
+        XCTAssertEqual(presentations, [false, true])
+        XCTAssertTrue(harness.controller.passkeyPanel.window === window, "The same panel")
+        XCTAssertTrue(signed.isEmpty)
+        harness.controller.activeApproval?.password = "wrong"
+        harness.controller.activeApproval?.submitPassword()
+        try await wait("A wrong password stays on the field") { harness.controller.activeApproval?.error != nil }
+        XCTAssertTrue(signed.isEmpty)
+        harness.controller.activeApproval?.password = "public-fixture-password"
+        harness.controller.activeApproval?.submitPassword()
+        try await wait("The password signs") { signed == [github.id] }
+    }
+
+    func testAConditionalPanelReturnsTheKeyboardItTook() async throws {
+        let harness = try ceremony(keys: [key("GitHub")], conditional: true, biometric: false)
+        var returned: [String] = []
+        harness.controller.passkeyPanel.activateBrowser = { returned.append($0) }
+        try await wait("The identity waits") { step(harness) == .choose && presentations == [false] }
+        harness.controller.choosePasskey(key("GitHub"))
+        try await wait("The password field shows") { harness.controller.activeApproval?.mode == .password }
+        let window = try XCTUnwrap(harness.controller.passkeyPanel.window)
+        try XCTSkipUnless(window.isKeyWindow, "This session gives the test host no key window.")
+        harness.controller.finish()
+        XCTAssertEqual(returned, [ConnectedApp.conn.signingIdentifier])
+
+        presentations = []
+        let untouched = try ceremony(keys: [key("work"), key("personal")], conditional: true)
+        untouched.controller.passkeyPanel.activateBrowser = { returned.append($0) }
+        try await wait("The identities wait") { step(untouched) == .choose && presentations == [false] }
+        untouched.controller.finish()
+        XCTAssertEqual(returned.count, 1, "A panel that never had the keyboard activates nothing")
+    }
+
+    func testConditionalOfferWithoutTouchIDOrWithSeveralMatchesWaitsForAChoice() async throws {
+        let work = key("work"), personal = key("personal")
+        for (label, keys, biometric, available) in [("Touch ID off", [work], false, true), ("no sensor", [work], true, false),
+                                                    ("two matches", [work, personal], true, true)] {
+            signed = []; presentations = []
+            var tried: [String?] = []
+            let harness = try ceremony(keys: keys, options: options(verification: "discouraged"), conditional: true,
+                biometric: biometric, verify: { password in
+                    tried.append(password)
+                    return password == nil || password == "public-fixture-password"
+                })
+            harness.controller.canAuthenticate = { _ in available }
+            try await wait("\(label): the panel shows") { presentations == [false] }
+            try await Task.sleep(for: .milliseconds(300))
+            assertWaitingForAChoice(harness, label)
+            XCTAssertTrue(tried.isEmpty, "\(label): nothing is asked before a click")
+            harness.controller.choosePasskey(work)
+            if biometric && available {
+                try await wait("\(label): the click asks Touch ID and signs") { signed == [work.id] }
+                XCTAssertEqual(tried, [nil])
+                XCTAssertEqual(presentations, [false], label)
+            } else {
+                try await wait("\(label): the click asks the password") { harness.controller.activeApproval?.mode == .password }
+                XCTAssertEqual(presentations, [false, true], label)
+                XCTAssertTrue(signed.isEmpty, "\(label): a click alone does not verify")
+                harness.controller.activeApproval?.password = "public-fixture-password"
+                harness.controller.activeApproval?.submitPassword()
+                try await wait("\(label): the password signs") { signed == [work.id] }
+            }
+        }
+    }
+
+    func testEndingAConditionalRequestDuringTouchIDNeverSigns() async throws {
+        let github = key("GitHub")
+        let endings: [(String, (Harness) throws -> Void)] = [
+            ("disconnect", { try $0.send.close() }),
+            ("second frame", { try $0.send.write(contentsOf: ChromeFraming.frame(Data(#"{"x":1}"#.utf8))) }),
+            ("lock", { harness in
+                harness.controller.vault?.lock()
+                NotificationCenter.default.post(name: .vaultDidLock, object: nil)
+            }),
+            ("revocation", { $0.controller.registry.setEnabled(false, for: ConnectedApp.conn.id) }),
+            ("authorization change", { $0.controller.vault?.invalidateAuthorization() }),
+            ("item change", { $0.controller.vault?.items = [] }),
+            ("close", { $0.controller.finish() })]
+        for (label, end) in endings {
+            presentations = []
+            var scan: CheckedContinuation<Bool, Never>?
+            let harness = try ceremony(keys: [github], conditional: true, verify: { _ in await withCheckedContinuation { scan = $0 } })
+            try await wait("\(label): Touch ID is asked") { scan != nil }
+            try end(harness)
+            scan?.resume(returning: true)
+            try await wait("\(label): the request ends") { ended(harness) }
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(signed.isEmpty, "\(label): a late Touch ID signs nothing")
+            XCTAssertNil(harness.controller.passkeyPanel.window, "\(label): the panel is gone")
+            XCTAssertEqual(presentations, [false], label)
+            let answer = try await reply(harness)
+            XCTAssertEqual(answer["error"] as? String, "NotAllowedError", label)
+        }
+        XCTAssertFalse(history.entries.contains { $0.operation == .passkeySignIn && $0.outcome == .allowed })
+    }
+
+    func testAConditionalRequestForABadOriginOrRPShowsNothing() async throws {
+        for (label, url, rp) in [("http page", "http://example.com/login", "example.com"),
+                                 ("RP mismatch", "https://example.com/login", "other.example"),
+                                 ("public suffix", "https://example.com/login", "com")] {
+            let harness = try ceremony(keys: [key("work")], url: url,
+                options: #"{"publicKey":{"rpId":"\#(rp)","challenge":"\#(Self.challenge)"}}"#, conditional: true)
+            let answer = try await reply(harness)
+            XCTAssertEqual(answer["error"] as? String, "SecurityError", label)
+            assertNothingShown(harness, label)
+        }
+    }
+
+    func testConditionalFalseKeepsTheExplicitCeremony() async throws {
+        let github = key("GitHub")
+        for conditional in [nil, false] as [Bool?] {
+            presentations = []; signed = []
+            let harness = try ceremony(keys: [github], conditional: conditional, biometric: false,
+                                       verify: { $0 == "public-fixture-password" })
+            try await wait("One match without Touch ID asks the password at once") { harness.controller.activeApproval?.mode == .password }
+            XCTAssertEqual(presentations, [true], "The panel opens with the keyboard")
+            XCTAssertEqual(harness.controller.selectedPasskey?.id, github.id)
+            harness.controller.finish()
+            _ = try await reply(harness)
+
+            presentations = []
+            let before = unlocks
+            let locked = try ceremony(unlocked: false, keys: [github], conditional: conditional)
+            try await wait("A locked Vault unlocks in the panel and signs") { signed == [github.id] }
+            XCTAssertEqual(unlocks, before + 1)
+            XCTAssertEqual(presentations, [true])
+            _ = try await reply(locked)
+        }
     }
 
     // MARK: Creation
